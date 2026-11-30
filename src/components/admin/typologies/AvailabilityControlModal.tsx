@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -19,6 +19,10 @@ import {
   type ConfigurationAvailabilityStatus,
 } from '@/src/domain/projects/dto/newBookingDto';
 import { getAdminHeaders } from '@/src/lib/adminAuth';
+import {
+  ConfigurationTypology,
+  formatStructuredTypologyDisplay,
+} from '@/src/domain/projects/typology';
 
 export interface AvailabilityStatusMeta {
   value: ConfigurationAvailabilityStatus;
@@ -105,6 +109,7 @@ export function AvailabilityStatusBadge({
 export interface AvailabilityControlTargetConfig {
   id: string;
   name: string;
+  typology?: ConfigurationTypology;
   bedroomCount?: number | null;
   availability?: string | null;
   availabilityLastVerifiedAt?: string | null;
@@ -142,15 +147,35 @@ export function AvailabilityControlModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const initializedConfigIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (isOpen && configuration) {
-      setSelectedStatus(normalizeAvailabilityStatus(configuration.availability));
-      setInternalNotes(configuration.availabilityInternalNotes || '');
-      setAvailableFrom('');
-      setConfirmed(false);
-      setErrorMsg(null);
+    if (!isOpen || !configuration) {
+      initializedConfigIdRef.current = null;
+      return;
     }
+    if (initializedConfigIdRef.current === configuration.id) {
+      return;
+    }
+    initializedConfigIdRef.current = configuration.id;
+    setSelectedStatus(normalizeAvailabilityStatus(configuration.availability));
+    setInternalNotes(configuration.availabilityInternalNotes || '');
+    setAvailableFrom('');
+    setConfirmed(false);
+    setErrorMsg(null);
   }, [isOpen, configuration]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, saving, onClose]);
 
   if (!isOpen || !configuration) return null;
 
@@ -197,9 +222,14 @@ export function AvailabilityControlModal({
       }
 
       const label = AVAILABILITY_STATUS_META[selectedStatus].label;
+      const structuredLabel = formatStructuredTypologyDisplay({
+        bedroomCount: configuration.bedroomCount,
+        typology: configuration.typology,
+      });
+      const configHeading = configuration.name?.trim() || structuredLabel;
       await onSaved(
         selectedStatus,
-        `Availability for "${configuration.name}" updated to ${label}.`
+        `Availability for "${configHeading}" updated to ${label}.`
       );
       onClose();
     } catch (err: any) {
@@ -209,17 +239,35 @@ export function AvailabilityControlModal({
     }
   };
 
+  const structuredLabel = formatStructuredTypologyDisplay({
+    bedroomCount: configuration.bedroomCount,
+    typology: configuration.typology,
+  });
+  const modalConfigTitle = configuration.name?.trim()
+    ? `${configuration.name.trim()} (${structuredLabel})`
+    : structuredLabel;
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-neutral-200 space-y-5 max-h-[92vh] overflow-y-auto">
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={() => {
+        if (!saving) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Availability control for ${modalConfigTitle}`}
+    >
+      <div
+        className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-neutral-200 space-y-5 max-h-[92vh] overflow-y-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-start justify-between gap-3 border-b border-neutral-200 pb-4">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-400 font-display">
               New Booking Availability Control
             </p>
             <h3 className="text-base font-bold text-neutral-900 font-display mt-0.5">
-              {configuration.name}
-              {configuration.bedroomCount ? ` (${configuration.bedroomCount} BHK)` : ''}
+              {modalConfigTitle}
             </h3>
             <p className="text-xs text-neutral-500 font-sans mt-0.5">
               Project: <span className="font-medium text-neutral-700">{projectName}</span>

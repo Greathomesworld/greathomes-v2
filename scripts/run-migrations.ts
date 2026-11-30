@@ -1,98 +1,64 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import dotenv from 'dotenv';
 import { Client } from 'pg';
+import {
+  ADVISORY_LOCK_KEY,
+  analyzeMigrationSql,
+  loadAndValidateJournal,
+  normalizeDatabaseUrl,
+  reconcileLedgerWithJournal,
+  redactSecretsInText,
+  resolveAndClassifyMigrationTarget,
+  runReadOnlyPreflightReport,
+  selectMigrationsForExecution,
+  splitMigrationStatements,
+  type LoadedMigration,
+  type MigrationMode,
+  type MigrationTargetKind,
+  type PreflightReport,
+  type QueryableClient,
+  type TargetClassification,
+} from './lib/migration-safety';
 
-const ADVISORY_LOCK_KEY = 625629901;
+export { loadAndValidateJournal, splitMigrationStatements };
 
-interface JournalEntry {
-  idx: number;
-  version: string;
-  when: number;
-  tag: string;
-  breakpoints: boolean;
+export interface MigrationClient extends QueryableClient {
+  connect?: () => Promise<unknown>;
+  end?: () => Promise<unknown>;
 }
 
-interface JournalFile {
-  version: string;
-  dialect: string;
-  entries: JournalEntry[];
+export interface RunMigrationsOptions {
+  preflightOnly?: boolean;
+  dryRun?: boolean;
+  planOnly?: boolean;
+  verifyOnly?: boolean;
+  target?: MigrationTargetKind;
+  urlEnvName?: string;
+  to?: string;
+  only?: string;
+  allowProductionMigrations?: boolean;
+  allowProductionRead?: boolean;
+  approve0014?: boolean;
+  json?: boolean;
+  drizzleDirOverride?: string;
+  envOverride?: Partial<NodeJS.ProcessEnv> & Record<string, string | undefined>;
+  clientFactory?: (connectionString: string) => MigrationClient;
 }
 
-function normalizeDatabaseUrl(rawUrl: string): string {
-  if (
-    rawUrl.includes('sslmode=') &&
-    !rawUrl.includes('uselibpqcompat=') &&
-    !rawUrl.includes('sslmode=verify-full')
-  ) {
-    return rawUrl.replace(/sslmode=(require|prefer|verify-ca)/g, 'sslmode=verify-full');
-  }
-  return rawUrl;
+export interface RunMigrationsResult {
+  mode: MigrationMode;
+  target: TargetClassification;
+  applied: number;
+  pending: string[];
+  selected: string[];
+  report?: PreflightReport;
 }
 
-function splitMigrationStatements(sqlContent: string): string[] {
-  return sqlContent
-    .split(/-->\s*statement-breakpoint/g)
-    .map((chunk) => chunk.trim())
-    .filter((chunk) => {
-      if (!chunk) return false;
-      const withoutLineComments = chunk
-        .split('\n')
-        .filter((line) => !line.trim().startsWith('--'))
-        .join('\n')
-        .trim();
-      return withoutLineComments.length > 0;
-    });
-}
-
-function loadAndValidateJournal(drizzleDir: string): Array<JournalEntry & { filePath: string; sql: string; hash: string }> {
-  const journalPath = path.join(drizzleDir, 'meta', '_journal.json');
-  if (!fs.existsSync(journalPath)) {
-    throw new Error(`Migration journal not found at ${journalPath}`);
-  }
-  const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8')) as JournalFile;
-  if (!Array.isArray(journal.entries) || journal.entries.length === 0) {
-    throw new Error('Migration journal has no entries.');
-  }
-
-  const seenIdx = new Set<number>();
-  const seenTags = new Set<string>();
-  let prevWhen = -1;
-
-  return journal.entries.map((entry, position) => {
-    if (typeof entry.idx !== 'number' || entry.idx !== position || seenIdx.has(entry.idx)) {
-      throw new Error(`Invalid or non-contiguous journal idx at position ${position}: ${entry.idx}`);
-    }
-    seenIdx.add(entry.idx);
-
-    if (typeof entry.tag !== 'string' || !entry.tag.trim() || seenTags.has(entry.tag)) {
-      throw new Error(`Invalid or duplicate migration tag at idx ${entry.idx}: ${entry.tag}`);
-    }
-    seenTags.add(entry.tag);
-
-    if (typeof entry.when !== 'number' || entry.when <= prevWhen) {
-      throw new Error(`Non-increasing journal timestamp at idx ${entry.idx} (${entry.tag}): ${entry.when}`);
-    }
-    prevWhen = entry.when;
-
-    const filePath = path.join(drizzleDir, `${entry.tag}.sql`);
-    if (!fs.existsSync(filePath)) {
-      throw new Error(`Missing migration SQL file for journal entry ${entry.tag}`);
-    }
-    const sql = fs.readFileSync(filePath, 'utf8');
-    const hash = crypto.createHash('sha256').update(sql).digest('hex');
-
-    return {
-      ...entry,
-      filePath,
-      sql,
-      hash,
-    };
-  });
-}
-
-async function verifySchemaIntegrity(client: Client): Promise<void> {
+export async function verifySchemaIntegrity(client: QueryableClient): Promise<void> {
   const requiredTables = [
+    'projects',
+    'project_configurations',
     'customers',
     'customer_otp_challenges',
     'customer_auth_sessions',
@@ -173,7 +139,9 @@ async function verifySchemaIntegrity(client: Client): Promise<void> {
   `);
   const foundTriggers = new Set(trgRes.rows.map((r) => r.tgname));
   if (foundTriggers.size < 6) {
-    throw new Error(`Post-migration verification failed: expected 6 immutability triggers, found ${foundTriggers.size}`);
+    throw new Error(
+      `Post-migration verification failed: expected 6 immutability triggers, found ${foundTriggers.size}`
+    );
   }
 
   // Verify plot_area numeric(12,2) on resale_listings and rental_listings
@@ -192,19 +160,89 @@ async function verifySchemaIntegrity(client: Client): Promise<void> {
   if (
     plotColRes.rows.length !== 2 ||
     plotColRes.rows.some(
-      (r) => r.data_type !== 'numeric' || r.numeric_precision !== 12 || r.numeric_scale !== 2
+      (r) => r.data_type !== 'numeric' || Number(r.numeric_precision) !== 12 || Number(r.numeric_scale) !== 2
     )
   ) {
-    throw new Error('Post-migration verification failed: plot_area must be numeric(12,2) on resale_listings and rental_listings');
+    throw new Error(
+      'Post-migration verification failed: plot_area must be numeric(12,2) on resale_listings and rental_listings'
+    );
   }
 
-  // Verify required unique indexes
+  // Phase 3 (0014): Verify project_configurations.bedroom_count numeric(4,1) and typology NOT NULL
+  const configColRes = await client.query<{
+    column_name: string;
+    data_type: string;
+    numeric_precision: number | null;
+    numeric_scale: number | null;
+    is_nullable: string;
+  }>(`
+    SELECT column_name, data_type, numeric_precision, numeric_scale, is_nullable
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'project_configurations'
+      AND column_name IN ('bedroom_count', 'typology')
+  `);
+
+  const bedroomCol = configColRes.rows.find((r) => r.column_name === 'bedroom_count');
+  if (
+    !bedroomCol ||
+    bedroomCol.data_type !== 'numeric' ||
+    Number(bedroomCol.numeric_precision) !== 4 ||
+    Number(bedroomCol.numeric_scale) !== 1
+  ) {
+    throw new Error(
+      `Post-migration verification failed: project_configurations.bedroom_count must be numeric(4,1), found ${
+        bedroomCol
+          ? `${bedroomCol.data_type}(${bedroomCol.numeric_precision},${bedroomCol.numeric_scale})`
+          : 'MISSING'
+      }`
+    );
+  }
+
+  const typologyCol = configColRes.rows.find((r) => r.column_name === 'typology');
+  if (!typologyCol || typologyCol.is_nullable !== 'NO') {
+    throw new Error(
+      `Post-migration verification failed: project_configurations.typology must exist and be NOT NULL (found ${
+        typologyCol ? `nullable=${typologyCol.is_nullable}` : 'MISSING'
+      })`
+    );
+  }
+
+  // Phase 3 (0014): Verify CHECK constraints on project_configurations
+  const requiredConfigChecks = [
+    'chk_project_configurations_typology',
+    'chk_project_configurations_bedroom_count_half_step',
+  ];
+  const checkRes = await client.query<{ conname: string }>(
+    `
+    SELECT c.conname
+    FROM pg_constraint c
+    JOIN pg_class cls ON cls.oid = c.conrelid
+    JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+    WHERE ns.nspname = 'public'
+      AND cls.relname = 'project_configurations'
+      AND c.contype = 'c'
+      AND c.conname = ANY($1::text[])
+    `,
+    [requiredConfigChecks]
+  );
+  const foundChecks = new Set(checkRes.rows.map((r) => r.conname));
+  const missingChecks = requiredConfigChecks.filter((name) => !foundChecks.has(name));
+  if (missingChecks.length > 0) {
+    throw new Error(
+      `Post-migration verification failed: missing Phase 3 CHECK constraint(s) on project_configurations: ${missingChecks.join(', ')}`
+    );
+  }
+
+  // Verify required unique and performance/Phase 3 indexes
   const requiredIndexes = [
     'idx_customers_canonical_phone_unique',
     'uq_resale_listings_slug_not_null',
     'uq_rental_listings_slug_not_null',
     'uq_site_visits_active_enquiry_slot',
     'uq_enquiries_idempotency_key',
+    'idx_property_submissions_customer_status_updated',
+    'idx_project_configurations_typology_bhk',
   ];
   const idxRes = await client.query<{ indexname: string }>(
     `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = ANY($1::text[])`,
@@ -213,56 +251,276 @@ async function verifySchemaIntegrity(client: Client): Promise<void> {
   const foundIndexes = new Set(idxRes.rows.map((r) => r.indexname));
   const missingIndexes = requiredIndexes.filter((i) => !foundIndexes.has(i));
   if (missingIndexes.length > 0) {
-    throw new Error(`Post-migration verification failed: missing unique indexes: ${missingIndexes.join(', ')}`);
+    throw new Error(
+      `Post-migration verification failed: missing required indexes: ${missingIndexes.join(', ')}`
+    );
   }
 }
 
-export async function runMigrations(options?: { preflightOnly?: boolean }) {
-  const preflightOnly = options?.preflightOnly ?? process.argv.includes('--preflight-only');
+export function parseMigrationCliArgs(argv: string[]): RunMigrationsOptions {
+  const opts: RunMigrationsOptions = {};
+  for (const arg of argv) {
+    if (arg === '--preflight-only') opts.preflightOnly = true;
+    else if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--plan') opts.planOnly = true;
+    else if (arg === '--verify-only' || arg === '--verify') opts.verifyOnly = true;
+    else if (arg === '--allow-production-read') opts.allowProductionRead = true;
+    else if (arg === '--approve-0014') opts.approve0014 = true;
+    else if (arg === '--json') opts.json = true;
+    else if (arg.startsWith('--target=')) {
+      const val = arg.slice('--target='.length).trim().toLowerCase();
+      if (val !== 'preview' && val !== 'production') {
+        throw new Error(`Invalid --target="${val}". Expected "preview" or "production".`);
+      }
+      opts.target = val;
+    } else if (arg.startsWith('--url-env=')) {
+      opts.urlEnvName = arg.slice('--url-env='.length).trim();
+    } else if (arg.startsWith('--to=')) {
+      opts.to = arg.slice('--to='.length).trim();
+    } else if (arg.startsWith('--only=')) {
+      opts.only = arg.slice('--only='.length).trim();
+    }
+  }
+  return opts;
+}
 
-  if (!preflightOnly && process.env.ALLOW_DB_MIGRATIONS !== 'true') {
-    throw new Error('MIGRATION ABORTED: ALLOW_DB_MIGRATIONS="true" is strictly required.');
+async function applySingleMigration(
+  client: MigrationClient,
+  migration: LoadedMigration
+): Promise<void> {
+  const analysis = analyzeMigrationSql(migration.sql, migration.idx);
+  const statements = splitMigrationStatements(migration.sql);
+
+  if (analysis.requiresNonTransactional) {
+    console.log(
+      `[db:migrate] Applying ${migration.tag} (${migration.when}) [NON_TRANSACTIONAL: ${analysis.nonTransactionalReasons.join('; ')}]...`
+    );
+    await client.query(`SET lock_timeout = '10s'`);
+    await client.query(`SET statement_timeout = '120s'`);
+    try {
+      for (const stmt of statements) {
+        await client.query(stmt);
+      }
+      await client.query('BEGIN');
+      try {
+        await client.query(
+          `INSERT INTO "drizzle"."__drizzle_migrations" ("hash", "created_at") VALUES ($1, $2)`,
+          [migration.hash, migration.when]
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
+    } finally {
+      await client.query(`RESET lock_timeout`).catch(() => undefined);
+      await client.query(`RESET statement_timeout`).catch(() => undefined);
+    }
+    console.log(`[db:migrate] Applied & recorded ${migration.tag} (non-transactional DDL).`);
+    return;
   }
 
-  const rawDatabaseUrl = process.env.DATABASE_URL?.trim();
-  if (!rawDatabaseUrl) {
-    throw new Error('MIGRATION ABORTED: DATABASE_URL environment variable is missing.');
+  console.log(`[db:migrate] Applying ${migration.tag} (${migration.when}) [TRANSACTIONAL]...`);
+  await client.query('BEGIN');
+  try {
+    await client.query(`SET LOCAL lock_timeout = '10s'`);
+    await client.query(`SET LOCAL statement_timeout = '60s'`);
+
+    if (migration.idx === 11) {
+      await client.query(`
+        DO $$
+        BEGIN
+          IF to_regclass('public.site_visits') IS NOT NULL THEN
+            SET LOCAL lock_timeout = '5s';
+            LOCK TABLE public.site_visits IN EXCLUSIVE MODE;
+          END IF;
+        END $$;
+      `);
+    }
+
+    for (let i = 0; i < statements.length; i++) {
+      await client.query(statements[i]);
+    }
+
+    await client.query(
+      `INSERT INTO "drizzle"."__drizzle_migrations" ("hash", "created_at") VALUES ($1, $2)`,
+      [migration.hash, migration.when]
+    );
+
+    await client.query('COMMIT');
+    console.log(`[db:migrate] Committed ${migration.tag}`);
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    const msg = redactSecretsInText(err instanceof Error ? err.message : String(err));
+    throw new Error(`Migration ${migration.tag} failed and was rolled back cleanly: ${msg}`);
+  }
+}
+
+export async function runMigrations(options: RunMigrationsOptions = {}): Promise<RunMigrationsResult> {
+  const env = options.envOverride ?? process.env;
+  const cliArgs = options.envOverride ? {} : parseMigrationCliArgs(process.argv.slice(2));
+  const merged: RunMigrationsOptions = { ...cliArgs, ...options };
+
+  const mode: MigrationMode = merged.verifyOnly
+    ? 'VERIFY'
+    : merged.planOnly
+      ? 'PLAN'
+      : merged.dryRun
+        ? 'DRY_RUN'
+        : merged.preflightOnly
+          ? 'PREFLIGHT'
+          : 'APPLY';
+
+  const approve0014 =
+    merged.approve0014 ?? (env.APPROVE_MIGRATION_0014 || '').trim().toLowerCase() === 'true';
+
+  if (mode === 'APPLY' && env.ALLOW_DB_MIGRATIONS !== 'true') {
+    throw new Error('MIGRATION ABORTED: ALLOW_DB_MIGRATIONS="true" is strictly required for write execution.');
   }
 
-  const drizzleDir = path.resolve(process.cwd(), 'drizzle');
+  // Step 1: Pre-connection static target classification
+  const preCheck = resolveAndClassifyMigrationTarget({
+    target: merged.target,
+    urlEnvName: merged.urlEnvName,
+    mode,
+    env,
+    allowProductionMigrations: merged.allowProductionMigrations,
+    allowProductionRead: merged.allowProductionRead,
+  });
+
+  if (!preCheck.resolvedUrl || !preCheck.classification.allowedForMode) {
+    throw new Error(
+      preCheck.classification.blockReason ||
+        `MIGRATION ABORTED: Target classified as ${preCheck.classification.classification} and is not permitted for mode ${mode}.`
+    );
+  }
+
+  // Step 2: Validate journal and SQL files cleanly BEFORE touching network/DB
+  const drizzleDir = merged.drizzleDirOverride ?? path.resolve(process.cwd(), 'drizzle');
+  if (!fs.existsSync(drizzleDir)) {
+    throw new Error(`MIGRATION ABORTED: Drizzle directory not found at ${drizzleDir}`);
+  }
   const migrations = loadAndValidateJournal(drizzleDir);
-  const client = new Client({ connectionString: normalizeDatabaseUrl(rawDatabaseUrl) });
+
+  const client: MigrationClient = merged.clientFactory
+    ? merged.clientFactory(normalizeDatabaseUrl(preCheck.resolvedUrl))
+    : new Client({ connectionString: normalizeDatabaseUrl(preCheck.resolvedUrl) });
 
   let advisoryLockAcquired = false;
-  await client.connect();
+  if (client.connect) {
+    await client.connect();
+  }
 
   try {
-    const metaRes = await client.query<{ db_name: string; db_user: string; pg_version: string }>(
-      `SELECT current_database() AS db_name, current_user AS db_user, version() AS pg_version`
-    );
+    // Query live database identity
+    const metaRes = await client.query<{
+      db_name: string;
+      db_user: string;
+      pg_version?: string;
+    }>(`SELECT current_database() AS db_name, current_user AS db_user, version() AS pg_version`);
+
     const meta = metaRes.rows[0];
     const dbName = String(meta?.db_name || '').trim();
     if (!dbName) {
       throw new Error('MIGRATION ABORTED: current_database() returned an empty identifier.');
     }
 
-    const isProdDb = dbName.toLowerCase().includes('production');
-    if (isProdDb && process.env.ALLOW_PRODUCTION_MIGRATIONS !== 'true' && !preflightOnly) {
+    // Step 3: Post-connection target verification (never trust DB name alone)
+    const verifiedTarget = resolveAndClassifyMigrationTarget({
+      target: merged.target,
+      urlEnvName: merged.urlEnvName,
+      mode,
+      env,
+      dbMetadata: {
+        currentDatabase: dbName,
+        currentUser: meta?.db_user,
+        serverVersion: meta?.pg_version,
+      },
+      allowProductionMigrations: merged.allowProductionMigrations,
+      allowProductionRead: merged.allowProductionRead,
+    });
+
+    if (!verifiedTarget.classification.allowedForMode) {
       throw new Error(
-        `MIGRATION ABORTED: Target database "${dbName}" is a production database and ALLOW_PRODUCTION_MIGRATIONS="true" is not set.`
+        verifiedTarget.classification.blockReason ||
+          `MIGRATION ABORTED: Verified target classified as ${verifiedTarget.classification.classification}.`
       );
     }
 
+    const tc = verifiedTarget.classification;
     console.log(
-      `[db:migrate] Target database: ${dbName} | user: ${meta?.db_user} | mode: ${preflightOnly ? 'PREFLIGHT_ONLY' : 'APPLY'}`
+      `[db:migrate] Mode: ${mode} | Classification: ${tc.classification} | Host: ${tc.hostname} | DB: ${dbName} | User: ${meta?.db_user || 'unknown'}`
     );
+    for (const w of tc.warnings) {
+      console.log(`[db:migrate] Note: ${w}`);
+    }
 
+    // Step 4: Strictly read-only execution for PREFLIGHT, DRY_RUN, PLAN, VERIFY
+    if (mode !== 'APPLY') {
+      await client.query('BEGIN TRANSACTION READ ONLY');
+      try {
+        const report = await runReadOnlyPreflightReport({
+          client,
+          target: tc,
+          drizzleDir,
+          mode,
+          to: merged.to,
+          only: merged.only,
+          approve0014,
+        });
+        await client.query('ROLLBACK');
+
+        const selection = selectMigrationsForExecution(
+          migrations,
+          {
+            trackingTableExists: report.ledger.trackingTableExists,
+            recordedCount: report.ledger.recordedCount,
+            appliedMigrations: report.ledger.appliedTags.map((tag) => {
+              const m = migrations.find((x) => x.tag === tag)!;
+              return { idx: m.idx, tag: m.tag, when: m.when, id: 0, hash: m.hash };
+            }),
+            pendingMigrations: report.ledger.pendingTags.map(
+              (tag) => migrations.find((x) => x.tag === tag)!
+            ),
+            checksumMismatches: report.ledger.checksumMismatches,
+            duplicateTimestamps: report.ledger.duplicateTimestamps,
+            outOfOrderTags: report.ledger.outOfOrderTags,
+            unknownTimestamps: report.ledger.unknownTimestamps,
+          },
+          { to: merged.to, only: merged.only, approve0014 }
+        );
+
+        if (selection.blockedReason && mode === 'DRY_RUN') {
+          throw new Error(`DRY-RUN ABORTED: ${selection.blockedReason}`);
+        }
+
+        if (mode === 'VERIFY' && report.readiness === 'BLOCKED') {
+          throw new Error(`SCHEMA VERIFICATION FAILED: ${report.blockers.join(' | ')}`);
+        }
+
+        return {
+          mode,
+          target: tc,
+          applied: 0,
+          pending: report.ledger.pendingTags,
+          selected: selection.selected.map((m) => m.tag),
+          report,
+        };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
+    }
+
+    // Step 5: APPLY mode — acquire PostgreSQL advisory lock first
     const lockRes = await client.query<{ locked: boolean }>(
       `SELECT pg_try_advisory_lock($1) AS locked`,
       [ADVISORY_LOCK_KEY]
     );
     if (!lockRes.rows[0]?.locked) {
-      throw new Error('MIGRATION ABORTED: Another migration runner holds the PostgreSQL advisory lock.');
+      throw new Error(
+        'MIGRATION ABORTED: Another migration runner currently holds the PostgreSQL advisory lock.'
+      );
     }
     advisoryLockAcquired = true;
 
@@ -271,63 +529,41 @@ export async function runMigrations(options?: { preflightOnly?: boolean }) {
     );
     const trackingTableExists = Boolean(trackingExistsRes.rows[0]?.reg);
 
-    let appliedRows: Array<{ id: number; hash: string; created_at: string | number }> = [];
-    if (trackingTableExists) {
-      const res = await client.query<{ id: number; hash: string; created_at: string | number }>(
-        `SELECT id, hash, created_at FROM "drizzle"."__drizzle_migrations" ORDER BY created_at ASC, id ASC`
-      );
-      appliedRows = res.rows;
+    const appliedRows = trackingTableExists
+      ? (
+          await client.query<{ id: number; hash: string; created_at: string | number }>(
+            `SELECT id, hash, created_at FROM "drizzle"."__drizzle_migrations" ORDER BY created_at ASC, id ASC`
+          )
+        ).rows
+      : [];
+
+    const ledgerAudit = reconcileLedgerWithJournal(migrations, appliedRows, trackingTableExists);
+    const selection = selectMigrationsForExecution(migrations, ledgerAudit, {
+      to: merged.to,
+      only: merged.only,
+      approve0014,
+    });
+
+    if (selection.blockedReason) {
+      throw new Error(`MIGRATION ABORTED: ${selection.blockedReason}`);
+    }
+    for (const w of selection.warnings) {
+      console.log(`[db:migrate] Note: ${w}`);
     }
 
-    // Verify applied history integrity and contiguous sequence
-    const appliedByWhen = new Map<number, { id: number; hash: string }>();
-    for (const row of appliedRows) {
-      const whenNum = Number(row.created_at);
-      if (appliedByWhen.has(whenNum)) {
-        throw new Error(`MIGRATION ABORTED: Duplicate applied migration timestamp ${whenNum} in __drizzle_migrations.`);
-      }
-      appliedByWhen.set(whenNum, { id: row.id, hash: row.hash });
-    }
-
-    let seenPending = false;
-    const pendingMigrations: typeof migrations = [];
-
-    for (const entry of migrations) {
-      const recorded = appliedByWhen.get(entry.when);
-      if (recorded) {
-        if (seenPending) {
-          throw new Error(
-            `MIGRATION ABORTED: Out-of-order migration history detected. Pending migration precedes applied migration ${entry.tag} (${entry.when}).`
-          );
-        }
-        if (recorded.hash !== entry.hash) {
-          throw new Error(
-            `MIGRATION ABORTED: Checksum mismatch for already-applied migration ${entry.tag}. Expected ${entry.hash}, recorded ${recorded.hash}.`
-          );
-        }
-        appliedByWhen.delete(entry.when);
-      } else {
-        seenPending = true;
-        pendingMigrations.push(entry);
-      }
-    }
-
-    if (appliedByWhen.size > 0) {
-      const unknownTimestamps = Array.from(appliedByWhen.keys()).join(', ');
-      throw new Error(
-        `MIGRATION ABORTED: Database contains unknown migration record(s) not present in _journal.json: ${unknownTimestamps}`
-      );
-    }
-
+    const toApply = selection.selected;
     console.log(
-      `[db:migrate] Journal entries: ${migrations.length} | Already applied: ${migrations.length - pendingMigrations.length} | Pending: ${pendingMigrations.length}`
+      `[db:migrate] Journal: ${migrations.length} | Recorded: ${ledgerAudit.appliedMigrations.length} | Pending: ${ledgerAudit.pendingMigrations.length} | Selected: ${toApply.map((m) => m.tag).join(', ') || 'NONE'}`
     );
 
-    if (preflightOnly) {
-      console.log(
-        `[db:migrate] Preflight passed. Pending migrations: ${pendingMigrations.map((m) => m.tag).join(', ') || 'NONE'}`
-      );
-      return { applied: 0, pending: pendingMigrations.map((m) => m.tag) };
+    if (toApply.length === 0) {
+      return {
+        mode,
+        target: tc,
+        applied: 0,
+        pending: ledgerAudit.pendingMigrations.map((m) => m.tag),
+        selected: [],
+      };
     }
 
     if (!trackingTableExists) {
@@ -342,61 +578,66 @@ export async function runMigrations(options?: { preflightOnly?: boolean }) {
     }
 
     let appliedCount = 0;
-    for (const migration of pendingMigrations) {
-      console.log(`[db:migrate] Applying ${migration.tag} (${migration.when})...`);
-      await client.query('BEGIN');
-      try {
-        await client.query(`SET LOCAL lock_timeout = '10s'`);
-
-        if (migration.idx === 11) {
-          await client.query(`
-            DO $$
-            BEGIN
-              IF to_regclass('public.site_visits') IS NOT NULL THEN
-                SET LOCAL lock_timeout = '5s';
-                LOCK TABLE public.site_visits IN EXCLUSIVE MODE;
-              END IF;
-            END $$;
-          `);
-        }
-
-        const statements = splitMigrationStatements(migration.sql);
-        for (let i = 0; i < statements.length; i++) {
-          await client.query(statements[i]);
-        }
-
-        await client.query(
-          `INSERT INTO "drizzle"."__drizzle_migrations" ("hash", "created_at") VALUES ($1, $2)`,
-          [migration.hash, migration.when]
-        );
-
-        await client.query('COMMIT');
-        appliedCount++;
-        console.log(`[db:migrate] Committed ${migration.tag}`);
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => undefined);
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(`Migration ${migration.tag} failed and was rolled back cleanly: ${msg}`);
-      }
+    for (const migration of toApply) {
+      await applySingleMigration(client, migration);
+      appliedCount++;
     }
 
-    await verifySchemaIntegrity(client);
-    console.log(`[db:migrate] All ${appliedCount} pending migration(s) applied and post-migration verification passed.`);
-    return { applied: appliedCount, pending: pendingMigrations.map((m) => m.tag) };
+    // Run full post-migration verification ONLY if all migrations up through 0014 are expected to be present;
+    // when stopping early via --to=0013, run targeted verification of ledger consistency instead of asserting 0014 objects.
+    const maxAppliedIdx = Math.max(
+      ...ledgerAudit.appliedMigrations.map((m) => m.idx),
+      ...toApply.map((m) => m.idx),
+      -1
+    );
+    if (maxAppliedIdx >= 14) {
+      await verifySchemaIntegrity(client);
+      console.log(
+        `[db:migrate] All ${appliedCount} selected migration(s) applied and full post-migration verification passed.`
+      );
+    } else {
+      console.log(
+        `[db:migrate] Applied ${appliedCount} selected migration(s) up to idx ${maxAppliedIdx}. Migration 0014 remains pending (full Phase 3 verifySchemaIntegrity deferred until 0014 is approved and applied).`
+      );
+    }
+
+    return {
+      mode,
+      target: tc,
+      applied: appliedCount,
+      pending: ledgerAudit.pendingMigrations.map((m) => m.tag),
+      selected: toApply.map((m) => m.tag),
+    };
   } finally {
     if (advisoryLockAcquired) {
       await client.query(`SELECT pg_advisory_unlock($1)`, [ADVISORY_LOCK_KEY]).catch(() => undefined);
     }
-    await client.end().catch(() => undefined);
+    if (client.end) {
+      await client.end().catch(() => undefined);
+    }
   }
 }
 
 const isCliEntry = process.argv[1] && path.resolve(process.argv[1]).endsWith('run-migrations.ts');
 if (isCliEntry) {
+  for (const envFile of ['.env.local', '.env']) {
+    const envPath = path.resolve(process.cwd(), envFile);
+    if (fs.existsSync(envPath)) {
+      dotenv.config({ path: envPath, override: false });
+    }
+  }
   runMigrations()
-    .then(() => process.exit(0))
+    .then((res) => {
+      if (process.argv.includes('--json') && res.report) {
+        console.log(JSON.stringify(res.report, null, 2));
+      }
+      process.exit(0);
+    })
     .catch((err) => {
-      console.error('[db:migrate] ERROR:', err instanceof Error ? err.message : err);
+      console.error(
+        '[db:migrate] ERROR:',
+        redactSecretsInText(err instanceof Error ? err.message : String(err))
+      );
       process.exit(1);
     });
 }

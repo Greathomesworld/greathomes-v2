@@ -24,6 +24,15 @@ export interface SetAvailabilityContext {
   availableFrom?: Date | null;
 }
 
+export function formatNewBookingAuditResourceLabel(
+  projectName: string,
+  configurationName?: string | null
+): string {
+  const cleanProject = (projectName || '').trim();
+  const cleanConfig = (configurationName || '').trim();
+  return cleanConfig ? `${cleanProject} · ${cleanConfig}` : cleanProject;
+}
+
 export class NewBookingService {
   constructor(
     private availabilityRepo: NewBookingAvailabilityRepository = newBookingAvailabilityRepository,
@@ -96,7 +105,8 @@ export class NewBookingService {
         id: av!.id,
         configurationId: config.id,
         name: config.name,
-        bedroomCount: config.bedroomCount,
+        bedroomCount: config.bedroomCount ?? null,
+        typology: config.typology,
         carpetArea: config.carpetArea,
         builtUpArea: config.builtUpArea,
         superBuiltUpArea: config.superBuiltUpArea,
@@ -173,6 +183,8 @@ export class NewBookingService {
       internalNotes: resolvedNotes,
     });
 
+    const auditResourceLabel = formatNewBookingAuditResourceLabel(project.name, targetConfig.name);
+
     await auditService.record(
       context?.req ?? null,
       context?.staff
@@ -182,7 +194,7 @@ export class NewBookingService {
         action: 'STATUS_CHANGED',
         resourceType: 'PROJECT_CONFIGURATION',
         resourceId: configurationId,
-        resourceLabel: `${project.name} · ${targetConfig.name}`,
+        resourceLabel: auditResourceLabel,
         before: {
           availabilityStatus: existing?.availabilityStatus ?? 'NOT_AVAILABLE',
           internalNotes: existing?.internalNotes ?? null,

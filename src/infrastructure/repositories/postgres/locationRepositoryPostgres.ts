@@ -1,6 +1,6 @@
 import { Location, LocationType, LocationStatus } from '@/src/domain/locations/entities';
 import { LocationRepository } from '@/src/domain/repositories/locationRepository';
-import { getDb } from '@/src/db/client';
+import { requirePostgresDb } from '@/src/lib/persistenceGuard';
 import { locations } from '@/src/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
@@ -23,8 +23,7 @@ export class LocationRepositoryPostgres implements LocationRepository {
     }
 
     if (!this.inflightAll) {
-      const db = getDb();
-      if (!db) throw new Error('PostgreSQL database not initialized.');
+      const db = requirePostgresDb('Location');
       this.inflightAll = db
         .select()
         .from(locations)
@@ -46,8 +45,7 @@ export class LocationRepositoryPostgres implements LocationRepository {
   }
 
   async create(data: Omit<Location, 'id' | 'createdAt' | 'updatedAt'>): Promise<Location> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Location');
 
     const id = uuidv4();
     const now = new Date();
@@ -101,8 +99,7 @@ export class LocationRepositoryPostgres implements LocationRepository {
   }
 
   async update(id: string, data: Partial<Location>): Promise<Location | null> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Location');
 
     const now = new Date();
     const updateValues: any = { updatedAt: now };
@@ -127,8 +124,7 @@ export class LocationRepositoryPostgres implements LocationRepository {
   }
 
   async delete(id: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Location');
 
     const result = await db.delete(locations).where(eq(locations.id, id)).returning();
     this.invalidateCache();

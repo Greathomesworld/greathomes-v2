@@ -1,5 +1,6 @@
 import pkg from 'pg';
 import { validateTestDatabaseUrl } from '../../../scripts/lib/db-safety-validation.mjs';
+import { resolveDatabaseConnection } from '../../db/client.ts';
 
 const { Pool } = pkg;
 
@@ -118,6 +119,7 @@ export async function getOtpProvider(apiKey: string): Promise<OtpProvider> {
   // 1. Static validation when OTP_TEST_ISOLATED=true
   const testUrl = process.env.TEST_DATABASE_URL?.trim();
   const prodUrl = process.env.DATABASE_URL?.trim();
+  const resolvedActiveDb = resolveDatabaseConnection();
   const allowDisposable = process.env.ALLOW_DISPOSABLE_DB_TESTS?.trim() || '1';
 
   const validation = validateTestDatabaseUrl({
@@ -130,6 +132,20 @@ export async function getOtpProvider(apiKey: string): Promise<OtpProvider> {
     throw new Error(
       `[FATAL SAFETY VIOLATION] OTP_TEST_ISOLATED=true activated without a valid isolated TEST_DATABASE_URL: ${validation.error}. Aborting safely. Live SMS is strictly prohibited.`
     );
+  }
+
+  // Also prevent collision against the active resolved application database (e.g., PREVIEW_DATABASE_URL in AI Studio/Preview/Staging)
+  if (resolvedActiveDb.url && resolvedActiveDb.url !== prodUrl) {
+    const activeValidation = validateTestDatabaseUrl({
+      testUrl,
+      prodUrl: resolvedActiveDb.url,
+      allowDisposable,
+    });
+    if (!activeValidation.valid) {
+      throw new Error(
+        `[FATAL SAFETY VIOLATION] OTP_TEST_ISOLATED=true detected collision between TEST_DATABASE_URL and active ${resolvedActiveDb.expectedEnvVar}: ${activeValidation.error}. Aborting safely. Live SMS is strictly prohibited.`
+      );
+    }
   }
 
   // 2. Verify compute host is explicitly non-production

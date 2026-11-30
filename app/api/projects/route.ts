@@ -10,6 +10,7 @@ import { ensureSeedData } from '@/src/infrastructure/seed';
 import { auditService } from '@/src/domain/audit/auditService';
 import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/requestContext';
 import { getDb } from '@/src/db/client';
+import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
 import { getProjectOptionsForLocation } from '@/src/domain/postProperty/page1Data';
 
 function hasStaffAuthCandidate(request: NextRequest): boolean {
@@ -113,6 +114,13 @@ export async function GET(request: NextRequest) {
     response.headers.set('Cache-Control', isInternalStaff ? 'no-store, max-age=0' : 's-maxage=60, stale-while-revalidate=300');
     return withCorrelationHeaders(response, requestId);
   } catch (error: any) {
+    if (isPersistenceUnavailableError(error)) {
+      const errRes = NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: 503 }
+      );
+      return withCorrelationHeaders(errRes, requestId);
+    }
     const errRes = NextResponse.json(
       { error: error.message || 'Internal server error' },
       { status: 500 }
@@ -143,8 +151,18 @@ export async function POST(request: NextRequest) {
       after: { name: project.name, slug: project.slug, status: project.status, lifecycleStatus: project.lifecycleStatus },
       success: true,
     });
+    const { revalidateProjectLifecyclePaths } = await import('@/src/lib/revalidateListingPaths');
+    await revalidateProjectLifecyclePaths({
+      projectId: project.id,
+      projectSlug: project.slug,
+      developerId: project.developerId,
+      locationId: project.locationId,
+    });
     return NextResponse.json(project, { status: 201 });
   } catch (error: any) {
+    if (isPersistenceUnavailableError(error)) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 503 });
+    }
     if (error instanceof ValidationError) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }

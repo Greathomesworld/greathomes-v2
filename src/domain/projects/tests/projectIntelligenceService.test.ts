@@ -235,6 +235,7 @@ async function runProjectIntelligenceTests() {
     async () => {
       await service.createConfiguration(project1.id, {
         name: '2 BHK Classic',
+        bedroomCount: 2,
         carpetArea: 650,
         price: 4900000,
         priceBasis: 'CARPET_AREA',

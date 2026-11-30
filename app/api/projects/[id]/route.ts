@@ -9,6 +9,7 @@ import {
 import { verifyInternalStaff } from '@/src/domain/auth/authorizationBoundary';
 import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
 import { ensureSeedData } from '@/src/infrastructure/seed';
+import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -34,6 +35,9 @@ export async function GET(
 
     return NextResponse.json(project);
   } catch (error: any) {
+    if (isPersistenceUnavailableError(error)) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 503 });
+    }
     return NextResponse.json(
       { error: error.message || 'Internal server error' },
       { status: 500 }
@@ -76,6 +80,9 @@ export async function PATCH(
 
     return NextResponse.json(updated);
   } catch (error: any) {
+    if (isPersistenceUnavailableError(error)) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 503 });
+    }
     if (error instanceof NotFoundError) {
       return NextResponse.json({ error: error.message }, { status: 404 });
     }

@@ -115,8 +115,10 @@ export class InMemoryStaffRepository implements StaffRepository {
 }
 
 import { StaffRepositoryPostgres } from '@/src/infrastructure/repositories/postgres/staffRepositoryPostgres';
+import { createDualPersistenceRepository } from '@/src/lib/persistenceGuard';
 
-export const staffRepository: StaffRepository =
-  process.env.PERSISTENCE_PROVIDER === 'postgres' || !process.env.PERSISTENCE_PROVIDER
-    ? new StaffRepositoryPostgres()
-    : new InMemoryStaffRepository();
+export const staffRepository: StaffRepository = createDualPersistenceRepository<StaffRepository>({
+  key: 'staff',
+  createPostgres: () => new StaffRepositoryPostgres(),
+  createMemory: () => new InMemoryStaffRepository(),
+});

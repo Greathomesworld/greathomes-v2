@@ -8,6 +8,7 @@ import { DiscoveryEmptyState } from '@/src/components/discovery/DiscoveryEmptySt
 
 import { Metadata } from 'next';
 import { buildPageMetadata } from '@/src/domain/seo/metadataBuilder';
+import { parseBhkQueryParamStrict } from '@/src/domain/projects/typology';
 
 export const revalidate = 60;
 
@@ -46,10 +47,13 @@ export default async function BuyPage({
   const params = await searchParams;
   const qParam = typeof params.q === 'string' ? params.q : typeof params.query === 'string' ? params.query : undefined;
   const location = typeof params.location === 'string' ? params.location : undefined;
-  const bhkParam = typeof params.bedroomCount === 'string' ? params.bedroomCount : typeof params.bhk === 'string' ? params.bhk : undefined;
-  const bhkParsed = bhkParam ? parseInt(bhkParam, 10) : NaN;
-  const bedroomCount = Number.isFinite(bhkParsed) ? bhkParsed : undefined;
-  const propertyType = typeof params.propertyType === 'string' ? params.propertyType : undefined;
+  const rawBedroomCount = typeof params.bedroomCount === 'string' ? params.bedroomCount : undefined;
+  const rawBhk = typeof params.bhk === 'string' ? params.bhk : undefined;
+  const bhkParam = rawBedroomCount !== undefined && rawBedroomCount.trim() !== '' ? rawBedroomCount : rawBhk;
+  const parsedBhk = parseBhkQueryParamStrict(bhkParam);
+  const invalidBhkFilter = parsedBhk.status === 'invalid';
+  const bedroomCount = parsedBhk.status === 'valid' ? parsedBhk.value : undefined;
+  const propertyType = typeof params.typology === 'string' ? params.typology : typeof params.propertyType === 'string' ? params.propertyType : undefined;
   const minPriceParsed = typeof params.minPrice === 'string' ? parseInt(params.minPrice, 10) : NaN;
   const maxPriceParsed = typeof params.maxPrice === 'string' ? parseInt(params.maxPrice, 10) : NaN;
   const minPrice = Number.isFinite(minPriceParsed) ? minPriceParsed : undefined;
@@ -63,6 +67,7 @@ export default async function BuyPage({
   const filters = {
     location,
     bedroomCount,
+    invalidBhkFilter,
     propertyType,
     minPrice,
     maxPrice,
@@ -131,10 +136,18 @@ export default async function BuyPage({
         {/* Results Grid or Empty State */}
         {properties.length === 0 ? (
           <DiscoveryEmptyState
-            title={dataUnavailable ? "Listings temporarily unavailable" : "No homes found"}
+            title={
+              dataUnavailable
+                ? "Listings temporarily unavailable"
+                : invalidBhkFilter
+                ? "Invalid BHK filter"
+                : "No homes found"
+            }
             description={
               dataUnavailable
                 ? "We are having trouble loading live property listings right now. Please refresh shortly."
+                : parsedBhk.status === 'invalid'
+                ? parsedBhk.error
                 : "No homes matched your current search filters. Try clearing or expanding your budget, location, or bedroom configuration."
             }
           />

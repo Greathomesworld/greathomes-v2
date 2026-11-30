@@ -12,6 +12,14 @@ import {
 import { PublicProjectDto, calculateEffectivePricePerSqft, deriveProjectPricingSummary } from '../dto/projectDto';
 import { isConfigurationPriceOnRequest, comparePricesWithPorLast } from '@/src/lib/priceUtils';
 import { PropertyType } from '../entities';
+import {
+  ConfigurationTypology,
+  formatBhkNumber,
+  formatTypologyLabel,
+  getTypologySortOrder,
+  isValidHalfBedroomIncrement,
+  resolveConfigurationTypology,
+} from '../typology';
 import { resaleListingService, isKnownTestResaleListing } from './resaleService';
 import { rentalListingService, isKnownTestRentalListing } from './rentalService';
 import { projectRepository, projectConfigurationRepository, projectMediaRepository, projectReraRepository, newBookingAvailabilityRepository } from '../../../infrastructure/repositories/projectProvider';
@@ -22,12 +30,14 @@ import { isValidCoordinate, resolveProjectCoordinates } from '../viewModels/proj
 import { calculateGeodesicDistanceKm, formatDistanceKm } from '../../places/spatial/distance';
 import { normalizeMediaPublicUrl } from '@/src/lib/mediaUtils';
 import { isKnownTestDeveloperSlug } from '../../developers/services/developerService';
+import { isPostgresConfigured } from '@/src/db/client';
 export { calculateGeodesicDistanceKm, formatDistanceKm };
 
 export interface DiscoveryFilters {
   location?: string; // slug
   scope?: 'DIRECT' | 'DESCENDANT';
   bedroomCount?: number;
+  invalidBhkFilter?: boolean;
   propertyType?: string;
   minPrice?: number;
   maxPrice?: number;
@@ -62,7 +72,7 @@ export class PropertyDiscoveryService {
   ): Promise<Set<string>> {
     const cleanSlug = locationSlug.toLowerCase().trim();
     const cacheKey = `${cleanSlug}::${scope}`;
-    const isPg = Boolean(process.env.DATABASE_URL && process.env.PERSISTENCE_PROVIDER === 'postgres');
+    const isPg = isPostgresConfigured();
     const now = Date.now();
     if (isPg) {
       const cached = this.locationTreeCache.get(cacheKey);
@@ -106,7 +116,7 @@ export class PropertyDiscoveryService {
   private inflightReferenceMaps: Promise<any> | null = null;
 
   public async getReferenceMaps() {
-    const isPg = Boolean(process.env.DATABASE_URL && process.env.PERSISTENCE_PROVIDER === 'postgres');
+    const isPg = isPostgresConfigured();
     const now = Date.now();
     if (isPg && this.referenceMapsCache && this.referenceMapsCache.expiresAt > now) {
       return this.referenceMapsCache.data;
@@ -202,10 +212,8 @@ export class PropertyDiscoveryService {
       return true;
     }
 
-    const bhkText =
-      typeof fields.bedroomCount === 'number' && fields.bedroomCount > 0
-        ? `${fields.bedroomCount} bhk ${fields.bedroomCount}bhk`
-        : '';
+    const formattedBhk = formatBhkNumber(fields.bedroomCount);
+    const bhkText = formattedBhk ? `${formattedBhk} bhk ${formattedBhk}bhk` : '';
     const plotText =
       typeof fields.plotArea === 'number' && fields.plotArea > 0
         ? `${fields.plotArea} sq.ft ${fields.plotArea} sqft`
@@ -241,6 +249,44 @@ export class PropertyDiscoveryService {
     return false;
   }
 
+  private hasInvalidBhkFilter(filters: DiscoveryFilters): boolean {
+    if (filters.invalidBhkFilter) return true;
+    if (filters.bedroomCount !== undefined && !isValidHalfBedroomIncrement(filters.bedroomCount)) {
+      return true;
+    }
+    return false;
+  }
+
+  private matchesBhkFilter(filterBhk: number, candidateBhk: number | null | undefined): boolean {
+    if (!isValidHalfBedroomIncrement(filterBhk)) {
+      return false;
+    }
+    if (typeof candidateBhk !== 'number' || !Number.isFinite(candidateBhk) || candidateBhk <= 0) {
+      return false;
+    }
+    if (filterBhk === 5) {
+      return candidateBhk >= 5;
+    }
+    return candidateBhk === filterBhk;
+  }
+
+  private matchesPropertyTypeFilter(
+    filterType: string,
+    candidateTypes: Array<string | null | undefined>
+  ): boolean {
+    const target = filterType.trim().toUpperCase();
+    const normalizedTarget = target === 'FLAT' ? 'APARTMENT' : target;
+    return candidateTypes.some((candidate) => {
+      if (!candidate) return false;
+      const normalizedCandidate = candidate.trim().toUpperCase();
+      return (
+        normalizedCandidate === target ||
+        normalizedCandidate === normalizedTarget ||
+        (normalizedCandidate === 'FLAT' && normalizedTarget === 'APARTMENT')
+      );
+    });
+  }
+
   private assembleBoundedProject(
     proj: any,
     maps: Awaited<ReturnType<PropertyDiscoveryService['getReferenceMaps']>>
@@ -266,13 +312,21 @@ export class PropertyDiscoveryService {
     const featuredImg = media.find(m => m.isFeatured) || media[0];
     const propertyTypes = proj.propertyType ? [proj.propertyType] : [];
     const bhkSet = new Set<number>();
+    const typologySet = new Set<ConfigurationTypology>();
     for (const c of configs) {
       const b = Number(c.bedroomCount);
       if (!Number.isNaN(b) && b > 0) {
         bhkSet.add(b);
       }
+      typologySet.add(resolveConfigurationTypology(c.typology, proj.propertyType));
+    }
+    if (typologySet.size === 0 && proj.propertyType) {
+      typologySet.add(resolveConfigurationTypology(null, proj.propertyType));
     }
     const bhks: number[] = Array.from(bhkSet).sort((a, b) => a - b);
+    const typologies: ConfigurationTypology[] = Array.from(typologySet).sort(
+      (a, b) => getTypologySortOrder(a) - getTypologySortOrder(b)
+    );
     
     const pricing = deriveProjectPricingSummary(proj, configs);
 
@@ -285,6 +339,7 @@ export class PropertyDiscoveryService {
       startingPrice: pricing.startingPrice,
       priceOnRequest: Boolean(pricing.priceOnRequest),
       propertyTypes,
+      typologies,
       bhkSummary: bhks,
       reraVerified: rera ? (rera.status === 'VERIFIED') : (proj.reraStatus === 'VERIFIED'),
       featuredImageUrl: featuredImg ? normalizeMediaPublicUrl(featuredImg.url) : null,
@@ -293,6 +348,9 @@ export class PropertyDiscoveryService {
   }
 
   async discoverProjects(filters: DiscoveryFilters, page: number = 1, pageSize: number = 20): Promise<DiscoveryResponse<ProjectDiscoveryCardDto>> {
+    if (this.hasInvalidBhkFilter(filters)) {
+      return this.paginate([], page, pageSize);
+    }
     const maps = await this.getReferenceMaps();
     let projects = maps.projectsList.filter(p => this.isProjectPublishedEligible(p, maps.devMap));
     
@@ -327,8 +385,14 @@ export class PropertyDiscoveryService {
         const projConfigs = maps.configsByProject.get(proj.id) || [];
         const configSummary = [
           ...projConfigs.map(c => c.name),
-          ...bp.bhkSummary.map(b => `${b} bhk ${b}bhk`),
-        ].join(' ');
+          ...bp.bhkSummary.map(b => {
+            const formatted = formatBhkNumber(b);
+            return formatted ? `${formatted} bhk ${formatted}bhk` : '';
+          }),
+          ...(bp.typologies || []).map(t => formatTypologyLabel(t)),
+        ]
+          .filter(Boolean)
+          .join(' ');
         const matched = this.matchesKeywordQuery(q, matchedLocIds, {
           locationId: proj.locationId,
           locationName: bp.location?.name,
@@ -343,8 +407,21 @@ export class PropertyDiscoveryService {
         if (!matched) continue;
       }
 
-      if (filters.bedroomCount !== undefined && !bp.bhkSummary.includes(filters.bedroomCount)) continue;
-      if (filters.propertyType && !bp.propertyTypes.includes(filters.propertyType as PropertyType)) continue;
+      if (
+        filters.bedroomCount !== undefined &&
+        !bp.bhkSummary.some((b) => this.matchesBhkFilter(filters.bedroomCount!, b))
+      ) {
+        continue;
+      }
+      if (
+        filters.propertyType &&
+        !this.matchesPropertyTypeFilter(filters.propertyType, [
+          ...bp.propertyTypes,
+          ...(bp.typologies || []),
+        ])
+      ) {
+        continue;
+      }
       if (filters.minPrice !== undefined || filters.maxPrice !== undefined) {
         if (bp.priceOnRequest || !bp.startingPrice || bp.startingPrice <= 0) continue;
         if (filters.minPrice !== undefined && bp.startingPrice < filters.minPrice) continue;
@@ -359,6 +436,7 @@ export class PropertyDiscoveryService {
         developer: bp.developer,
         location: bp.location,
         propertyTypes: bp.propertyTypes,
+        typologies: bp.typologies,
         bhkSummary: bp.bhkSummary,
         startingPrice: bp.startingPrice,
         priceOnRequest: bp.priceOnRequest,
@@ -388,6 +466,12 @@ export class PropertyDiscoveryService {
   }
 
   async discoverBuy(filters: DiscoveryFilters, page: number = 1, pageSize: number = 20): Promise<DiscoveryResponse<PropertyDiscoveryCardDto>> {
+    if (this.hasInvalidBhkFilter(filters)) {
+      return {
+        ...this.paginate([], page, pageSize),
+        countsByType: { newBooking: 0, resale: 0 },
+      };
+    }
     const results: PropertyDiscoveryCardDto[] = [];
     const maps = await this.getReferenceMaps();
 
@@ -420,9 +504,25 @@ export class PropertyDiscoveryService {
         if (proj.status === 'SOLD_OUT') continue;
 
         const isPor = isConfigurationPriceOnRequest(config, proj);
+        const configTypology = resolveConfigurationTypology(config.typology, proj.propertyType);
         if (allowedLocationIds && (!proj.locationId || !allowedLocationIds.has(proj.locationId))) continue;
-        if (filters.bedroomCount !== undefined && config.bedroomCount !== filters.bedroomCount) continue;
-        if (filters.propertyType && proj.propertyType !== filters.propertyType) continue;
+        if (
+          filters.bedroomCount !== undefined &&
+          !this.matchesBhkFilter(filters.bedroomCount, config.bedroomCount)
+        ) {
+          continue;
+        }
+        if (
+          filters.propertyType &&
+          !this.matchesPropertyTypeFilter(
+            filters.propertyType,
+            proj.propertyType === 'PLOT' || proj.propertyType === 'COMMERCIAL'
+              ? [configTypology, proj.propertyType]
+              : [configTypology]
+          )
+        ) {
+          continue;
+        }
         if (filters.minPrice !== undefined || filters.maxPrice !== undefined) {
           if (isPor || typeof config.price !== 'number' || config.price <= 0) continue;
           if (filters.minPrice !== undefined && config.price < filters.minPrice) continue;
@@ -440,9 +540,9 @@ export class PropertyDiscoveryService {
             projectName: bp.name,
             projectSlug: bp.slug,
             developerName: bp.developer?.name,
-            configuration: config.name,
+            configuration: [config.name, formatTypologyLabel(configTypology)].filter(Boolean).join(' '),
             bedroomCount: config.bedroomCount,
-            propertyType: proj.propertyType,
+            propertyType: configTypology,
           });
           if (!matched) continue;
         }
@@ -466,6 +566,7 @@ export class PropertyDiscoveryService {
           project: bp,
           configurationName: config.name,
           bedroomCount: config.bedroomCount,
+          typology: configTypology,
           carpetArea: config.carpetArea,
           price: isPor ? 0 : (config.price ?? 0),
           priceOnRequest: isPor,
@@ -487,8 +588,18 @@ export class PropertyDiscoveryService {
         .catch(() => []);
       for (const r of resale) {
         if (isKnownTestResaleListing(r)) continue;
-        if (filters.bedroomCount !== undefined && r.bedroomCount !== filters.bedroomCount) continue;
-        if (filters.propertyType && r.propertyType !== filters.propertyType) continue;
+        if (
+          filters.bedroomCount !== undefined &&
+          !this.matchesBhkFilter(filters.bedroomCount, r.bedroomCount)
+        ) {
+          continue;
+        }
+        if (
+          filters.propertyType &&
+          !this.matchesPropertyTypeFilter(filters.propertyType, [r.propertyType])
+        ) {
+          continue;
+        }
         if (filters.minPrice !== undefined && r.askingPrice < filters.minPrice) continue;
         if (filters.maxPrice !== undefined && r.askingPrice > filters.maxPrice) continue;
 
@@ -605,6 +716,9 @@ export class PropertyDiscoveryService {
   }
 
   async discoverRent(filters: DiscoveryFilters, page: number = 1, pageSize: number = 20): Promise<DiscoveryResponse<RentDiscoveryCardDto>> {
+    if (this.hasInvalidBhkFilter(filters)) {
+      return this.paginate([], page, pageSize);
+    }
     const results: RentDiscoveryCardDto[] = [];
     const maps = await this.getReferenceMaps();
 
@@ -629,8 +743,18 @@ export class PropertyDiscoveryService {
 
     for (const r of rent) {
       if (isKnownTestRentalListing(r)) continue;
-      if (filters.bedroomCount !== undefined && r.bedroomCount !== filters.bedroomCount) continue;
-      if (filters.propertyType && r.propertyType !== filters.propertyType) continue;
+      if (
+        filters.bedroomCount !== undefined &&
+        !this.matchesBhkFilter(filters.bedroomCount, r.bedroomCount)
+      ) {
+        continue;
+      }
+      if (
+        filters.propertyType &&
+        !this.matchesPropertyTypeFilter(filters.propertyType, [r.propertyType])
+      ) {
+        continue;
+      }
       if (filters.minPrice !== undefined && r.monthlyRent < filters.minPrice) continue;
       if (filters.maxPrice !== undefined && r.monthlyRent > filters.maxPrice) continue;
       if (filters.furnishing && r.furnishing !== filters.furnishing) continue;
@@ -900,6 +1024,7 @@ export class PropertyDiscoveryService {
         developer: bp.developer,
         location: bp.location,
         propertyTypes: bp.propertyTypes,
+        typologies: bp.typologies,
         bhkSummary: bp.bhkSummary,
         startingPrice: bp.startingPrice,
         priceOnRequest: bp.priceOnRequest,
@@ -1040,7 +1165,7 @@ export class PropertyDiscoveryService {
       if (matchingBhks.length > 0) {
         score += 22;
         if (reasons.length === 0) {
-          reasons.push(`${matchingBhks.join(', ')} BHK Options`);
+          reasons.push(`${matchingBhks.map((b) => formatBhkNumber(b) || b).join(', ')} BHK Options`);
         }
       }
 
@@ -1098,6 +1223,7 @@ export class PropertyDiscoveryService {
           developer: bp.developer,
           location: bp.location,
           propertyTypes: bp.propertyTypes,
+          typologies: bp.typologies,
           bhkSummary: bp.bhkSummary,
           startingPrice: bp.startingPrice,
           reraVerified: bp.reraVerified,
@@ -1634,9 +1760,10 @@ export class PropertyDiscoveryService {
         }
         // 3. Matching BHK & Property Type
         if (typeof r.bedroomCount === 'number' && typeof params.bedroomCount === 'number' && params.bedroomCount > 0) {
-          if (r.bedroomCount === params.bedroomCount) {
+          const bhkDiff = Math.abs(r.bedroomCount - params.bedroomCount);
+          if (bhkDiff === 0) {
             score += 28;
-          } else if (Math.abs(r.bedroomCount - params.bedroomCount) === 1) {
+          } else if (bhkDiff > 0 && bhkDiff <= 1) {
             score += 10;
           }
         }
@@ -1734,9 +1861,10 @@ export class PropertyDiscoveryService {
         }
         // 3. Matching BHK & Property Type
         if (typeof r.bedroomCount === 'number' && typeof params.bedroomCount === 'number' && params.bedroomCount > 0) {
-          if (r.bedroomCount === params.bedroomCount) {
+          const bhkDiff = Math.abs(r.bedroomCount - params.bedroomCount);
+          if (bhkDiff === 0) {
             score += 28;
-          } else if (Math.abs(r.bedroomCount - params.bedroomCount) === 1) {
+          } else if (bhkDiff > 0 && bhkDiff <= 1) {
             score += 10;
           }
         }
@@ -1837,6 +1965,7 @@ export class PropertyDiscoveryService {
           location: bp.location,
           startingPrice: bp.startingPrice,
           propertyTypes: bp.propertyTypes,
+          typologies: bp.typologies,
           bhkSummary: bp.bhkSummary,
           reraVerified: bp.reraVerified,
           featuredImageUrl: bp.featuredImageUrl,

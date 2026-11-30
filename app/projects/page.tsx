@@ -8,6 +8,7 @@ import { DiscoveryEmptyState } from '@/src/components/discovery/DiscoveryEmptySt
 
 import { Metadata } from 'next';
 import { buildPageMetadata } from '@/src/domain/seo/metadataBuilder';
+import { parseBhkQueryParamStrict } from '@/src/domain/projects/typology';
 
 export const revalidate = 60;
 
@@ -46,10 +47,13 @@ export default async function ProjectsPage({
   const params = await searchParams;
   const qParam = typeof params.q === 'string' ? params.q : typeof params.query === 'string' ? params.query : undefined;
   const location = typeof params.location === 'string' ? params.location : undefined;
-  const bhkParam = typeof params.bedroomCount === 'string' ? params.bedroomCount : typeof params.bhk === 'string' ? params.bhk : undefined;
-  const bhkParsed = bhkParam ? parseInt(bhkParam, 10) : NaN;
-  const bedroomCount = Number.isFinite(bhkParsed) ? bhkParsed : undefined;
-  const propertyType = typeof params.propertyType === 'string' ? params.propertyType : undefined;
+  const rawBedroomCount = typeof params.bedroomCount === 'string' ? params.bedroomCount : undefined;
+  const rawBhk = typeof params.bhk === 'string' ? params.bhk : undefined;
+  const bhkParam = rawBedroomCount !== undefined && rawBedroomCount.trim() !== '' ? rawBedroomCount : rawBhk;
+  const parsedBhk = parseBhkQueryParamStrict(bhkParam);
+  const invalidBhkFilter = parsedBhk.status === 'invalid';
+  const bedroomCount = parsedBhk.status === 'valid' ? parsedBhk.value : undefined;
+  const propertyType = typeof params.typology === 'string' ? params.typology : typeof params.propertyType === 'string' ? params.propertyType : undefined;
   const minPriceParsed = typeof params.minPrice === 'string' ? parseInt(params.minPrice, 10) : NaN;
   const maxPriceParsed = typeof params.maxPrice === 'string' ? parseInt(params.maxPrice, 10) : NaN;
   const minPrice = Number.isFinite(minPriceParsed) ? minPriceParsed : undefined;
@@ -63,6 +67,7 @@ export default async function ProjectsPage({
   const filters = {
     location,
     bedroomCount,
+    invalidBhkFilter,
     propertyType,
     minPrice,
     maxPrice,
@@ -123,10 +128,18 @@ export default async function ProjectsPage({
         {/* Results Grid or Empty State */}
         {projects.length === 0 ? (
           <DiscoveryEmptyState
-            title={dataUnavailable ? "Projects temporarily unavailable" : "No projects found"}
+            title={
+              dataUnavailable
+                ? "Projects temporarily unavailable"
+                : invalidBhkFilter
+                ? "Invalid BHK filter"
+                : "No projects found"
+            }
             description={
               dataUnavailable
                 ? "We are having trouble loading live project inventory right now. Please refresh shortly."
+                : parsedBhk.status === 'invalid'
+                ? parsedBhk.error
                 : activeStageLabel
                 ? `We currently have 0 published developments matching the "${activeStageLabel}" stage in our verified portfolio. Check other stages or clear your filters.`
                 : "We could not find developments matching your current search parameters. Try choosing all locations, adjusting your budget range, or clearing filters."

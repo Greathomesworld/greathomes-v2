@@ -1,5 +1,5 @@
 import { eq, desc, asc, and, or, sql, ilike, gte, lte } from 'drizzle-orm';
-import { getDbReady } from '@/src/db/client';
+import { getDbReady, isPostgresPersistenceEnabled } from '@/src/db/client';
 import { auditLogs, staffUsers } from '@/src/db/schema';
 import { AuditLogEntity, CreateAuditLogDto, AuditFilterDto } from '@/src/domain/audit/auditTypes';
 import { AuditRepository } from '@/src/domain/audit/auditRepository';
@@ -17,7 +17,7 @@ function getMemAuditLogs(): AuditLogEntity[] {
 }
 
 async function getActiveAuditDb() {
-  if (process.env.PERSISTENCE_PROVIDER === 'memory') return null;
+  if (!isPostgresPersistenceEnabled()) return null;
   return await getDbReady();
 }
 

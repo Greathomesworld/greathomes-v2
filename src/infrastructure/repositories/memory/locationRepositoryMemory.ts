@@ -53,15 +53,10 @@ export class LocationRepositoryMemory implements LocationRepository {
 }
 
 import { LocationRepositoryPostgres } from '../postgres/locationRepositoryPostgres';
+import { createDualPersistenceRepository } from '@/src/lib/persistenceGuard';
 
-const usePostgres = process.env.PERSISTENCE_PROVIDER === 'postgres';
-if (usePostgres && !process.env.DATABASE_URL) {
-  throw new Error('FATAL: PERSISTENCE_PROVIDER=postgres requires DATABASE_URL.');
-}
-
-const g = globalThis as unknown as { __ghLocationRepo?: LocationRepository };
-if (!g.__ghLocationRepo) {
-  g.__ghLocationRepo = usePostgres ? new LocationRepositoryPostgres() : new LocationRepositoryMemory();
-}
-
-export const locationRepository: LocationRepository = g.__ghLocationRepo;
+export const locationRepository: LocationRepository = createDualPersistenceRepository<LocationRepository>({
+  key: 'location',
+  createPostgres: () => new LocationRepositoryPostgres(),
+  createMemory: () => new LocationRepositoryMemory(),
+});

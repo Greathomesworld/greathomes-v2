@@ -1,6 +1,7 @@
 import { PublicNewBookingConfigurationDto, ConfigurationAvailabilityStatus } from '@/src/domain/projects/dto/newBookingDto';
 import { CheckCircle2, Clock, AlertCircle, XCircle, ShieldCheck } from 'lucide-react';
 import { formatIndianPrice } from '@/src/components/discovery/formatters';
+import { formatNewBookingConfigurationSummary } from '@/src/components/projects/typologies/typologyModel';
 
 interface NewBookingSectionProps {
   configurations: PublicNewBookingConfigurationDto[];
@@ -68,6 +69,14 @@ export function NewBookingSection({ configurations }: NewBookingSectionProps) {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {configurations.map(config => {
           const isPor = Boolean(config.priceOnRequest) || !(config.price && config.price > 0);
+          const headingLabel = formatNewBookingConfigurationSummary({
+            configurationName: config.name,
+            typology: config.typology,
+            bedroomCount: config.bedroomCount,
+            carpetArea: config.carpetArea,
+            builtUpArea: config.builtUpArea,
+            superBuiltUpArea: config.superBuiltUpArea,
+          });
           return (
           <article
             key={config.id}
@@ -77,7 +86,7 @@ export function NewBookingSection({ configurations }: NewBookingSectionProps) {
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-lg font-display font-semibold text-[var(--color-foreground)]">
-                  {config.name}
+                  {headingLabel}
                 </h3>
                 {renderAvailabilityBadge(config.availabilityStatus)}
               </div>

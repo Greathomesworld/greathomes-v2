@@ -28,6 +28,7 @@ import {
 } from '../viewModels/listingDetailViewModel';
 import { getEligibleRentalListings } from '../viewModels/projectSectionEligibility';
 import { generateNewListingSlug } from './listingSlugGenerator';
+import { isPostgresConfigured } from '@/src/db/client';
 import { parseListingDate } from './listingDateNormalizer';
 import { normalizeMediaPublicUrl } from '@/src/lib/mediaUtils';
 import {
@@ -901,7 +902,7 @@ export class RentalService {
   public async getPublishedListingsRaw(): Promise<any[]> {
     const isPg =
       this.projService === projectIntelligenceService &&
-      Boolean(process.env.DATABASE_URL && process.env.PERSISTENCE_PROVIDER === 'postgres');
+      isPostgresConfigured();
     const now = Date.now();
     if (isPg && this.pgPublishedCache && this.pgPublishedCache.expiresAt > now) {
       return this.pgPublishedCache.data;

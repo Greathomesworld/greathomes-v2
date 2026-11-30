@@ -1,3 +1,6 @@
+import type { ConfigurationTypology } from './typology';
+
+export type { ConfigurationTypology };
 export type ProjectStatus = 'UPCOMING' | 'NEW_LAUNCH' | 'UNDER_CONSTRUCTION' | 'READY_TO_MOVE' | 'COMPLETED' | 'SOLD_OUT';
 export type ProjectLifecycleStatus = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
 export type PropertyType = 'APARTMENT' | 'FLAT' | 'VILLA' | 'INDEPENDENT_HOUSE' | 'PLOT' | 'DUPLEX' | 'PENTHOUSE';
@@ -50,6 +53,7 @@ export interface ProjectConfiguration {
   projectId: string;
   name: string;
   bedroomCount?: number | null;
+  typology?: ConfigurationTypology;
   carpetArea?: number | null;
   builtUpArea?: number | null;
   superBuiltUpArea?: number | null;

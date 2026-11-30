@@ -1,4 +1,4 @@
-import { PropertyType, ProjectStatus } from '../entities';
+import { PropertyType, ProjectStatus, ConfigurationTypology } from '../entities';
 
 export interface DiscoveryPagination {
   page: number;
@@ -24,6 +24,7 @@ export interface BoundedProject {
   startingPrice?: number | null;
   priceOnRequest?: boolean;
   propertyTypes: PropertyType[];
+  typologies?: ConfigurationTypology[];
   bhkSummary: number[];
   reraVerified: boolean;
   featuredImageUrl?: string | null;
@@ -45,6 +46,7 @@ export interface ProjectDiscoveryCardDto extends BaseDiscoveryCard {
   developer: { id?: string; name: string; slug: string } | null;
   location: BoundedLocation | null;
   propertyTypes: PropertyType[];
+  typologies?: ConfigurationTypology[];
   bhkSummary: number[];
   startingPrice?: number | null;
   priceOnRequest?: boolean;
@@ -60,6 +62,7 @@ export interface NewBookingDiscoveryCardDto extends BaseDiscoveryCard {
   project: BoundedProject;
   configurationName: string;
   bedroomCount?: number | null;
+  typology?: ConfigurationTypology;
   carpetArea?: number | null;
   price: number;
   priceBasis: string;

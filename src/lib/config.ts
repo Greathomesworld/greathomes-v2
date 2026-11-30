@@ -1,3 +1,10 @@
+import {
+  isPostgresPersistenceEnabled,
+  isPreviewRuntime,
+  isProductionRuntime,
+  resolveDatabaseConnection,
+} from '../db/client.ts';
+
 export interface AppConfig {
   nodeEnv: 'development' | 'test' | 'staging' | 'production';
   persistenceProvider: 'memory' | 'postgres';
@@ -32,10 +39,12 @@ export function validateAndGetConfig(): AppConfig {
     ? rawNodeEnv
     : 'development') as AppConfig['nodeEnv'];
 
-  const rawPersistence = process.env.PERSISTENCE_PROVIDER || 'memory';
-  const persistenceProvider = (rawPersistence === 'postgres' ? 'postgres' : 'memory') as AppConfig['persistenceProvider'];
+  const persistenceProvider: AppConfig['persistenceProvider'] = isPostgresPersistenceEnabled()
+    ? 'postgres'
+    : 'memory';
 
-  const databaseUrl = process.env.DATABASE_URL || null;
+  const resolvedDb = resolveDatabaseConnection();
+  const databaseUrl = resolvedDb.url;
   const appUrl = process.env.APP_URL || 'http://localhost:3000';
   const geminiApiKey = process.env.GEMINI_API_KEY || null;
   const cartoApiKey = process.env.NEXT_PUBLIC_CARTO_API_KEY || null;
@@ -79,9 +88,16 @@ export function validateAndGetConfig(): AppConfig {
       ? Math.floor(rawDailyBudget)
       : 1500;
 
-  // Fail loud in production mode if postgres persistence is required but DATABASE_URL is missing
-  if (nodeEnv === 'production' && persistenceProvider === 'postgres' && !databaseUrl) {
-    throw new Error('FATAL CONFIG ERROR: PERSISTENCE_PROVIDER is set to "postgres" in production, but DATABASE_URL is missing.');
+  // Fail loud in production/preview production-build mode if postgres persistence is required but expected DB URL is missing
+  if (
+    (isProductionRuntime() || (nodeEnv === 'production' && isPreviewRuntime())) &&
+    persistenceProvider === 'postgres' &&
+    !databaseUrl &&
+    process.env.NEXT_PHASE !== 'phase-production-build'
+  ) {
+    throw new Error(
+      `FATAL CONFIG ERROR: PERSISTENCE_PROVIDER is set to "postgres" in ${resolvedDb.environment}, but ${resolvedDb.expectedEnvVar} is missing.`
+    );
   }
 
   // Prevent using the public OSRM demo server in production (strictly forbidden by OSRM API Usage Policy)
@@ -145,17 +161,18 @@ export function isProduction(): boolean {
  * a non-production preview/development environment (e.g., VERCEL_ENV=preview or APP_ENV=preview).
  */
 export function isProductionDeployment(env: NodeJS.ProcessEnv = process.env): boolean {
-  const vercelEnv = (env.VERCEL_ENV || '').trim().toLowerCase();
-  const appEnv = (env.APP_ENV || env.GH_DEPLOYMENT_ENV || env.NEXT_PUBLIC_APP_ENV || '').trim().toLowerCase();
-  const nodeEnv = (env.NODE_ENV || '').trim().toLowerCase();
-
-  if (vercelEnv === 'production' || appEnv === 'production') {
-    return true;
-  }
-  if (vercelEnv === 'preview' || vercelEnv === 'development' || appEnv === 'preview' || appEnv === 'development' || appEnv === 'staging') {
+  if (!isProductionRuntime(env)) {
     return false;
   }
-  return nodeEnv === 'production';
+  const publicAppEnv = (env.NEXT_PUBLIC_APP_ENV || '').trim().toLowerCase();
+  if (
+    publicAppEnv === 'preview' ||
+    publicAppEnv === 'development' ||
+    publicAppEnv === 'staging'
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isPostgresPersistence(): boolean {

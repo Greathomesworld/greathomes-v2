@@ -1,4 +1,9 @@
 import { PublicProjectDto } from '@/src/domain/projects/dto/projectDto';
+import {
+  formatBhkNumber,
+  formatTypologyPluralLabel,
+  resolveConfigurationTypology,
+} from '@/src/domain/projects/typology';
 import { CheckCircle2, Info, Compass, ShieldCheck, Building2, Home } from 'lucide-react';
 import { formatIndianPrice } from '@/src/components/discovery/formatters';
 import { getEligibleAmenities } from './ProjectAmenities';
@@ -56,17 +61,51 @@ export function ProjectConsiderations({ project }: ProjectConsiderationsProps) {
 
   if (project.configurations && project.configurations.length > 0) {
     const configCount = project.configurations.length;
-    const bedroomCounts = Array.from(new Set(project.configurations.map(c => c.bedroomCount).filter(Boolean))) as number[];
-    const bhkLabel = bedroomCounts.length > 0
-      ? bedroomCounts.length === 1
-        ? `${bedroomCounts[0]} BHK`
-        : `${Math.min(...bedroomCounts)} to ${Math.max(...bedroomCounts)} BHK`
-      : 'standard';
+    const bedroomCounts = Array.from(
+      new Set(
+        project.configurations
+          .map((c) => c.bedroomCount)
+          .filter((b): b is number => typeof b === 'number' && Number.isFinite(b) && b > 0)
+      )
+    ).sort((a, b) => a - b);
+    const hasStudio = project.configurations.some(
+      (c) =>
+        resolveConfigurationTypology(c.typology, project.propertyType) === 'STUDIO' &&
+        (c.bedroomCount == null || c.bedroomCount <= 0)
+    );
+    const distinctTypologies = Array.from(
+      new Set(
+        project.configurations.map((c) =>
+          resolveConfigurationTypology(c.typology, project.propertyType)
+        )
+      )
+    );
 
-    const countPhrase = configCount === 1 ? '1 distinct residential configuration' : `${configCount} distinct residential configurations`;
-    const desc = configCount === 1
-      ? `${countPhrase} offered in ${bhkLabel} layout.`
-      : `${countPhrase} offered across ${bhkLabel} layouts.`;
+    const bhkParts: string[] = [];
+    if (hasStudio) bhkParts.push('Studio');
+    if (bedroomCounts.length === 1) {
+      bhkParts.push(`${formatBhkNumber(bedroomCounts[0])} BHK`);
+    } else if (bedroomCounts.length > 1) {
+      bhkParts.push(
+        `${formatBhkNumber(bedroomCounts[0])} to ${formatBhkNumber(bedroomCounts[bedroomCounts.length - 1])} BHK`
+      );
+    }
+    const bhkLabel = bhkParts.length > 0 ? bhkParts.join(' & ') : 'curated';
+    const typologyPhrase =
+      distinctTypologies.length > 0
+        ? distinctTypologies
+            .map((t) => formatTypologyPluralLabel(t).toLowerCase())
+            .join(', ')
+        : 'residential layouts';
+
+    const countPhrase =
+      configCount === 1
+        ? '1 distinct residential configuration'
+        : `${configCount} distinct residential configurations`;
+    const desc =
+      configCount === 1
+        ? `${countPhrase} offered across ${bhkLabel} ${typologyPhrase}.`
+        : `${countPhrase} offered across ${bhkLabel} ${typologyPhrase}.`;
 
     whyConsiderPoints.push({
       title: configCount === 1 ? 'Curated Typology' : 'Typology Flexibility',

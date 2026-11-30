@@ -30,6 +30,10 @@ export function sanitizeAuditPayload(data: any): Record<string, any> | null {
     'private_email',
     'crmcredential',
     'crm_credential',
+    'databaseurl',
+    'previewdatabaseurl',
+    'testdatabaseurl',
+    'connectionstring',
   ];
 
   const sanitized: Record<string, any> = {};
@@ -41,10 +45,16 @@ export function sanitizeAuditPayload(data: any): Record<string, any> | null {
 
     if (isSensitive) {
       sanitized[key] = '[REDACTED]';
+    } else if (typeof value === 'string') {
+      sanitized[key] = value.replace(/postgres(?:ql)?:\/\/[^\s'"`]+/gi, '[REDACTED_DATABASE_URL]');
     } else if (value && typeof value === 'object') {
       if (Array.isArray(value)) {
         sanitized[key] = value.map((item) =>
-          typeof item === 'object' ? sanitizeAuditPayload(item) : item
+          typeof item === 'object'
+            ? sanitizeAuditPayload(item)
+            : typeof item === 'string'
+              ? item.replace(/postgres(?:ql)?:\/\/[^\s'"`]+/gi, '[REDACTED_DATABASE_URL]')
+              : item
         );
       } else {
         sanitized[key] = sanitizeAuditPayload(value);

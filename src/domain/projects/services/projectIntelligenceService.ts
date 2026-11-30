@@ -13,7 +13,17 @@ import {
   ProjectSeo,
   ProjectConsideration,
   ConsiderationSection,
+  ConfigurationTypology,
 } from "../entities";
+import {
+  CONFIGURATION_TYPOLOGIES,
+  formatStructuredTypologyDisplay,
+  mapProjectPropertyTypeToDefaultTypology,
+  parseConfigurationTypology,
+  resolveConfigurationTypology,
+  validateAreaHierarchy,
+  validateBhk,
+} from "../typology";
 import {
   ProjectRepository,
   ProjectConfigurationRepository,
@@ -137,16 +147,33 @@ export interface UpdateProjectInput {
 }
 
 export interface CreateConfigurationInput {
-  name: string;
-  bedroomCount?: number | null;
-  carpetArea?: number | null;
-  builtUpArea?: number | null;
-  superBuiltUpArea?: number | null;
+  name?: string | null;
+  bedroomCount?: number | string | null;
+  typology?: ConfigurationTypology | string | null;
+  carpetArea?: number | string | null;
+  builtUpArea?: number | string | null;
+  superBuiltUpArea?: number | string | null;
   price?: number | string | null;
   priceBasis: PriceBasis;
   priceOnRequest?: boolean;
   floorPlanMediaId?: string | null;
   availability?: string;
+  availabilityInternalNotes?: string | null;
+}
+
+export interface UpdateConfigurationInput {
+  name?: string | null;
+  bedroomCount?: number | string | null;
+  typology?: ConfigurationTypology | string | null;
+  carpetArea?: number | string | null;
+  builtUpArea?: number | string | null;
+  superBuiltUpArea?: number | string | null;
+  price?: number | string | null;
+  clearPrice?: boolean;
+  priceBasis?: PriceBasis;
+  priceOnRequest?: boolean;
+  availability?: string;
+  availabilityInternalNotes?: string | null;
 }
 
 export interface ProjectFaqWithProject {
@@ -990,7 +1017,8 @@ export class ProjectIntelligenceService {
   async createConfiguration(
     projectId: string,
     data: CreateConfigurationInput,
-    isInternalStaff = true
+    isInternalStaff = true,
+    staffId?: string | null
   ): Promise<PublicProjectConfigurationDto> {
     if (!isInternalStaff) {
       throw new UnauthorizedError("Forbidden: Only authorized internal staff may create configurations.");
@@ -1001,9 +1029,16 @@ export class ProjectIntelligenceService {
       throw new NotFoundError(`Project with id '${projectId}' not found`);
     }
 
-    // Validation
-    if (!data.name || typeof data.name !== 'string' || data.name.trim().length === 0) {
-      throw new ValidationError("Configuration name is required");
+    // Validation: Config Name is optional free-text; blank remains blank (never auto-generated)
+    let normalizedName = '';
+    if (data.name !== undefined && data.name !== null) {
+      if (typeof data.name !== 'string') {
+        throw new ValidationError("Configuration name must be a string");
+      }
+      normalizedName = data.name.trim();
+      if (normalizedName.length > 120) {
+        throw new ValidationError("Configuration name must be 120 characters or fewer");
+      }
     }
 
     const isPor = Boolean(data.priceOnRequest);
@@ -1062,18 +1097,36 @@ export class ProjectIntelligenceService {
       superBuiltUpArea = parsedSbu;
     }
 
-    let bedroomCount: number | undefined = undefined;
-    if (
-      data.bedroomCount !== undefined &&
-      data.bedroomCount !== null &&
-      !(typeof data.bedroomCount === 'string' && (data.bedroomCount as string).trim() === '')
-    ) {
-      const parsedBhk = typeof data.bedroomCount === 'number' ? data.bedroomCount : Number(data.bedroomCount);
-      if (!Number.isInteger(parsedBhk) || parsedBhk < 0) {
-        throw new ValidationError("Bedroom count cannot be negative");
-      }
-      bedroomCount = parsedBhk;
+    // Area hierarchy check: Carpet Area <= Built-up Area <= Super Built-up Area (populated fields only)
+    const areaHierarchy = validateAreaHierarchy({
+      carpetArea,
+      builtUpArea,
+      superBuiltUpArea,
+    });
+    if (!areaHierarchy.valid) {
+      throw new ValidationError(areaHierarchy.messages[0]);
     }
+
+    // Independent structured typology: validate strictly when provided, fallback deterministically from project.propertyType only when omitted
+    let typology: ConfigurationTypology;
+    if (data.typology !== undefined && data.typology !== null && String(data.typology).trim() !== '') {
+      const parsedTypology = parseConfigurationTypology(data.typology);
+      if (!parsedTypology) {
+        throw new ValidationError(
+          `Invalid typology '${String(data.typology)}'. Allowed values: ${CONFIGURATION_TYPOLOGIES.join(', ')}.`
+        );
+      }
+      typology = parsedTypology;
+    } else {
+      typology = mapProjectPropertyTypeToDefaultTypology(project.propertyType);
+    }
+
+    // Bedroom Count (BHK): supports half-bedroom increments (1, 1.5, 2, 2.5, 3, 3.5, ...) and NULL for STUDIO / OTHER
+    const bhkValidation = validateBhk(data.bedroomCount, { typology });
+    if (!bhkValidation.valid) {
+      throw new ValidationError(bhkValidation.error);
+    }
+    const bedroomCount = bhkValidation.value;
 
     // Verify required area exists for selected price basis
     if (data.priceBasis === 'BUILT_UP_AREA' && (!builtUpArea || builtUpArea <= 0)) {
@@ -1092,12 +1145,24 @@ export class ProjectIntelligenceService {
           })
         : 0;
 
-    // Check for duplicate configurations (same normalized name in this project)
-    const duplicates = await this.configurationRepository.findDuplicates(projectId, data.name);
-    if (duplicates.length > 0) {
-      throw new DuplicateConfigurationError(
-        `Potential duplicate configuration detected: A configuration named '${data.name}' already exists in this project.`
-      );
+    // Check for duplicate configurations only when a non-empty custom name is provided,
+    // scoped to the same project, BHK, and typology so blank names and distinct combinations
+    // (e.g. 3 BHK Apartment "Corner Unit" + 3 BHK Duplex "Corner Unit") are allowed.
+    if (normalizedName.length > 0) {
+      const nameMatches = await this.configurationRepository.findDuplicates(projectId, normalizedName);
+      const duplicates = nameMatches.filter((d) => {
+        const existingTypology = resolveConfigurationTypology(d.typology, project.propertyType);
+        const sameTypology = existingTypology === typology;
+        const sameBhk =
+          (d.bedroomCount ?? null) === (bedroomCount ?? null);
+        return sameTypology && sameBhk;
+      });
+      if (duplicates.length > 0) {
+        const displayLabel = formatStructuredTypologyDisplay({ bedroomCount, typology });
+        throw new DuplicateConfigurationError(
+          `Potential duplicate configuration detected: A ${displayLabel} configuration named '${normalizedName}' already exists in this project.`
+        );
+      }
     }
 
     let resolvedAvailability: ConfigurationAvailabilityStatus = 'NOT_AVAILABLE';
@@ -1111,36 +1176,73 @@ export class ProjectIntelligenceService {
       resolvedAvailability = candidateStatus;
     }
 
-    const configuration = await this.configurationRepository.create({
+    let normalizedNotes: string | null = null;
+    if (data.availabilityInternalNotes !== undefined && data.availabilityInternalNotes !== null) {
+      if (typeof data.availabilityInternalNotes !== 'string') {
+        throw new ValidationError("Internal verification notes must be a string.");
+      }
+      const trimmedNotes = data.availabilityInternalNotes.trim();
+      if (trimmedNotes.length > 1000) {
+        throw new ValidationError("Internal verification notes must be 1000 characters or fewer.");
+      }
+      normalizedNotes = trimmedNotes.length > 0 ? trimmedNotes : null;
+    }
+
+    const configCreatePayload = {
       projectId,
-      name: data.name.trim(),
+      name: normalizedName,
       bedroomCount,
+      typology,
       carpetArea,
       builtUpArea,
       superBuiltUpArea,
       price: parsedPrice,
       priceBasis: data.priceBasis,
       priceOnRequest: isPor,
-      floorPlanMediaId: data.floorPlanMediaId,
+      floorPlanMediaId: data.floorPlanMediaId ?? null,
       availability: resolvedAvailability,
-    });
+    };
 
+    const availabilityPayload = {
+      projectId,
+      availabilityStatus: resolvedAvailability,
+      lastVerifiedAt: new Date(),
+      updatedByStaffId: staffId ?? null,
+      source: 'CONFIGURATION_CREATE',
+      internalNotes: normalizedNotes,
+    };
+
+    let configuration: ProjectConfiguration;
     let avRecord: ProjectConfigurationAvailability | null = null;
-    if (this.availabilityRepository) {
-      avRecord = await this.availabilityRepository.upsert({
-        projectId,
-        configurationId: configuration.id,
-        availabilityStatus: resolvedAvailability,
-        lastVerifiedAt: new Date(),
-        source: 'CONFIGURATION_CREATE',
-        internalNotes: null,
-      });
+
+    if (this.availabilityRepository && typeof this.configurationRepository.createWithAvailability === 'function') {
+      const txResult = await this.configurationRepository.createWithAvailability(
+        configCreatePayload,
+        availabilityPayload
+      );
+      configuration = txResult.configuration;
+      avRecord = txResult.availability;
+    } else {
+      configuration = await this.configurationRepository.create(configCreatePayload);
+      if (this.availabilityRepository) {
+        try {
+          avRecord = await this.availabilityRepository.upsert({
+            ...availabilityPayload,
+            configurationId: configuration.id,
+          });
+        } catch (avErr) {
+          // Compensating rollback so failed availability persistence never leaves a half-created configuration
+          await this.configurationRepository.delete(configuration.id).catch(() => {});
+          throw avErr;
+        }
+      }
     }
 
     return {
       id: configuration.id,
       name: configuration.name,
-      bedroomCount: configuration.bedroomCount,
+      bedroomCount: configuration.bedroomCount ?? null,
+      typology: resolveConfigurationTypology(configuration.typology, project.propertyType),
       carpetArea: configuration.carpetArea,
       builtUpArea: configuration.builtUpArea,
       superBuiltUpArea: configuration.superBuiltUpArea,
@@ -1154,6 +1256,9 @@ export class ProjectIntelligenceService {
         ? {
             availabilityRecordId: avRecord.id,
             availabilityLastVerifiedAt: new Date(avRecord.lastVerifiedAt).toISOString(),
+            availabilityUpdatedByStaffId: avRecord.updatedByStaffId ?? null,
+            availabilityUpdatedByStaffName: avRecord.updatedByStaffName ?? null,
+            availabilityInternalNotes: avRecord.internalNotes ?? null,
           }
         : {}),
     };
@@ -1204,7 +1309,8 @@ export class ProjectIntelligenceService {
       const dto: PublicProjectConfigurationDto = {
         id: c.id,
         name: c.name,
-        bedroomCount: c.bedroomCount,
+        bedroomCount: c.bedroomCount ?? null,
+        typology: resolveConfigurationTypology(c.typology, project.propertyType),
         carpetArea: c.carpetArea,
         builtUpArea: c.builtUpArea,
         superBuiltUpArea: c.superBuiltUpArea,
@@ -1241,8 +1347,10 @@ export class ProjectIntelligenceService {
     projectPriceOnRequest?: boolean;
     developerName?: string | null;
     locationName?: string | null;
+    projectPropertyType?: PropertyType;
     name: string;
     bedroomCount?: number | null;
+    typology: ConfigurationTypology;
     carpetArea?: number | null;
     builtUpArea?: number | null;
     superBuiltUpArea?: number | null;
@@ -1288,12 +1396,26 @@ export class ProjectIntelligenceService {
       locMap.set(l.id, l.name);
     }
 
-    const floorPlanCountByConfigId = new Map<string, number>();
+    // Deduplicate floor plans per configuration so primary floorPlanMediaId is never double-counted
+    // when it is already represented in project_media (category = 'FLOOR_PLANS').
+    const floorPlanKeysByConfigId = new Map<string, Set<string>>();
+    const floorPlanKnownRefsByConfigId = new Map<string, Set<string>>();
     for (const m of allMedia) {
-      if (m.configurationId) {
-        const current = floorPlanCountByConfigId.get(m.configurationId) || 0;
-        floorPlanCountByConfigId.set(m.configurationId, current + 1);
+      if (!m.configurationId) continue;
+      let keys = floorPlanKeysByConfigId.get(m.configurationId);
+      if (!keys) {
+        keys = new Set<string>();
+        floorPlanKeysByConfigId.set(m.configurationId, keys);
       }
+      let refs = floorPlanKnownRefsByConfigId.get(m.configurationId);
+      if (!refs) {
+        refs = new Set<string>();
+        floorPlanKnownRefsByConfigId.set(m.configurationId, refs);
+      }
+      const canonicalKey = m.mediaId || m.id;
+      keys.add(canonicalKey);
+      refs.add(m.id);
+      if (m.mediaId) refs.add(m.mediaId);
     }
 
     return allConfigs.map(c => {
@@ -1312,7 +1434,11 @@ export class ProjectIntelligenceService {
         }
       }
 
-      const fpCount = (floorPlanCountByConfigId.get(c.id) || 0) + (c.floorPlanMediaId ? 1 : 0);
+      const uniqueMediaKeys = floorPlanKeysByConfigId.get(c.id);
+      const knownRefs = floorPlanKnownRefsByConfigId.get(c.id);
+      const baseCount = uniqueMediaKeys ? uniqueMediaKeys.size : 0;
+      const primaryAlreadyCounted = Boolean(c.floorPlanMediaId && knownRefs?.has(c.floorPlanMediaId));
+      const fpCount = baseCount + (c.floorPlanMediaId && !primaryAlreadyCounted ? 1 : 0);
 
       return {
         id: c.id,
@@ -1324,8 +1450,10 @@ export class ProjectIntelligenceService {
         projectPriceOnRequest: Boolean(project?.priceOnRequest),
         developerName: project?.developerId ? devMap.get(project.developerId) || null : null,
         locationName: project?.locationId ? locMap.get(project.locationId) || null : null,
+        projectPropertyType: project?.propertyType,
         name: c.name,
         bedroomCount: c.bedroomCount ?? null,
+        typology: resolveConfigurationTypology(c.typology, project?.propertyType),
         carpetArea: c.carpetArea ?? null,
         builtUpArea: c.builtUpArea ?? null,
         superBuiltUpArea: c.superBuiltUpArea ?? null,
@@ -1422,9 +1550,10 @@ export class ProjectIntelligenceService {
 
   async updateConfiguration(
     id: string,
-    data: Partial<ProjectConfiguration>,
+    data: UpdateConfigurationInput,
     isInternalStaff = true,
-    expectedProjectId?: string
+    expectedProjectId?: string,
+    staffId?: string | null
   ): Promise<PublicProjectConfigurationDto> {
     if (!isInternalStaff) {
       throw new UnauthorizedError("Forbidden: Only authorized internal staff may update configurations.");
@@ -1437,12 +1566,18 @@ export class ProjectIntelligenceService {
       throw new ValidationError(`Configuration '${id}' does not belong to project '${expectedProjectId}'.`);
     }
 
-    let normalizedName = existing.name;
+    let normalizedName = (existing.name || '').trim();
     if (data.name !== undefined) {
-      if (typeof data.name !== 'string' || !data.name.trim()) {
-        throw new ValidationError("Configuration name is required");
+      if (data.name === null) {
+        normalizedName = '';
+      } else if (typeof data.name !== 'string') {
+        throw new ValidationError("Configuration name must be a string");
+      } else {
+        normalizedName = data.name.trim();
+        if (normalizedName.length > 120) {
+          throw new ValidationError("Configuration name must be 120 characters or fewer");
+        }
       }
-      normalizedName = data.name.trim();
     }
 
     const targetPriceOnRequest =
@@ -1451,16 +1586,26 @@ export class ProjectIntelligenceService {
         : Boolean(existing.priceOnRequest);
 
     let price = existing.price;
-    if (data.price !== undefined) {
+    const wantsExplicitPriceClear =
+      data.clearPrice === true || (data.price === null && targetPriceOnRequest);
+
+    if (wantsExplicitPriceClear) {
+      if (!targetPriceOnRequest) {
+        throw new ValidationError(
+          "A valid positive price is required before disabling Price on Request."
+        );
+      }
+      price = 0;
+    } else if (data.price !== undefined) {
       const rawPrice = data.price as unknown;
-      const isClearingPrice =
+      const isBlankOrZero =
         rawPrice === null ||
         (typeof rawPrice === 'string' && rawPrice.trim() === '') ||
         rawPrice === 0 ||
         rawPrice === '0';
 
-      if (isClearingPrice && targetPriceOnRequest) {
-        // Preserve existing positive internal price unless none existed
+      if (isBlankOrZero && targetPriceOnRequest) {
+        // Omitting or leaving blank without explicit clearPrice preserves existing internal reference price
         price = existing.price > 0 ? existing.price : 0;
       } else {
         const parsedPrice = parseIndianCurrencyPrice(rawPrice as string | number);
@@ -1485,15 +1630,15 @@ export class ProjectIntelligenceService {
       priceBasis = data.priceBasis;
     }
 
-    let carpetArea = existing.carpetArea;
+    // Legacy support: preserve existing NULL carpetArea when carpetArea was NOT modified in this PATCH
+    // and priceBasis does not depend on CARPET_AREA. When explicitly modified, validate strictly > 0.
+    let carpetArea: number | undefined | null = existing.carpetArea;
     if (data.carpetArea !== undefined) {
       const parsedCarpet = parsePositiveAreaSqft(data.carpetArea);
       if (parsedCarpet === null) {
         throw new ValidationError("Carpet area is mandatory and must be greater than 0.");
       }
       carpetArea = parsedCarpet;
-    } else if (carpetArea === undefined || carpetArea === null || !Number.isFinite(carpetArea) || carpetArea <= 0) {
-      throw new ValidationError("Carpet area is mandatory and must be greater than 0.");
     }
 
     let builtUpArea: number | undefined | null = existing.builtUpArea;
@@ -1528,22 +1673,95 @@ export class ProjectIntelligenceService {
       }
     }
 
-    let bedroomCount: number | undefined | null = existing.bedroomCount;
-    if (data.bedroomCount !== undefined) {
-      if (
-        data.bedroomCount === null ||
-        (typeof data.bedroomCount === 'string' && (data.bedroomCount as string).trim() === '')
-      ) {
-        bedroomCount = null;
-      } else {
-        const parsedBhk = typeof data.bedroomCount === 'number' ? data.bedroomCount : Number(data.bedroomCount);
-        if (!Number.isInteger(parsedBhk) || parsedBhk < 0) {
-          throw new ValidationError("Bedroom count cannot be negative.");
-        }
-        bedroomCount = parsedBhk;
+    // Area hierarchy check: enforce Carpet <= Built-up <= Super Built-up whenever any area is modified in this PATCH,
+    // while allowing unrelated edits (e.g. availability/name) on legacy records with untouched measurements.
+    const anyAreaModified =
+      data.carpetArea !== undefined ||
+      data.builtUpArea !== undefined ||
+      data.superBuiltUpArea !== undefined;
+    if (anyAreaModified) {
+      const areaHierarchy = validateAreaHierarchy({
+        carpetArea: carpetArea ?? null,
+        builtUpArea: builtUpArea ?? null,
+        superBuiltUpArea: superBuiltUpArea ?? null,
+      });
+      if (!areaHierarchy.valid) {
+        throw new ValidationError(areaHierarchy.messages[0]);
       }
     }
 
+    const parentProject = await this.projectRepository.findById(existing.projectId);
+    const existingTypology = resolveConfigurationTypology(existing.typology, parentProject?.propertyType);
+
+    let typology: ConfigurationTypology = existingTypology;
+    if (data.typology !== undefined) {
+      if (data.typology === null || String(data.typology).trim() === '') {
+        throw new ValidationError(
+          `Typology cannot be blank. Allowed values: ${CONFIGURATION_TYPOLOGIES.join(', ')}.`
+        );
+      }
+      const parsedTypology = parseConfigurationTypology(data.typology);
+      if (!parsedTypology) {
+        throw new ValidationError(
+          `Invalid typology '${String(data.typology)}'. Allowed values: ${CONFIGURATION_TYPOLOGIES.join(', ')}.`
+        );
+      }
+      typology = parsedTypology;
+    }
+
+    // Legacy support: preserve untouched legacy NULL bedroomCount when neither bedroomCount nor typology changed.
+    let bedroomCount: number | null = existing.bedroomCount ?? null;
+    if (data.bedroomCount !== undefined) {
+      const bhkValidation = validateBhk(data.bedroomCount, { typology });
+      if (!bhkValidation.valid) {
+        throw new ValidationError(bhkValidation.error);
+      }
+      bedroomCount = bhkValidation.value;
+    } else if (data.typology !== undefined && typology !== existingTypology) {
+      if (typology === 'STUDIO' && bedroomCount != null && bedroomCount > 1) {
+        // Switching a multi-bedroom unit to STUDIO without specifying bedroomCount clears BHK to null
+        bedroomCount = null;
+      } else if (typology !== 'STUDIO' && typology !== 'OTHER' && bedroomCount == null) {
+        const bhkValidation = validateBhk(bedroomCount, { typology });
+        if (!bhkValidation.valid) {
+          throw new ValidationError(bhkValidation.error);
+        }
+      }
+    }
+
+    let nextAvailability: ConfigurationAvailabilityStatus | undefined = undefined;
+    if (
+      data.availability !== undefined &&
+      data.availability !== null &&
+      String(data.availability).trim() !== ''
+    ) {
+      const candidateStatus = String(data.availability).trim();
+      if (!isValidConfigurationAvailabilityStatus(candidateStatus)) {
+        throw new ValidationError(
+          `Invalid availability status '${candidateStatus}'. Allowed values: AVAILABLE, LIMITED, ON_REQUEST, SOLD_OUT, NOT_AVAILABLE.`
+        );
+      }
+      nextAvailability = candidateStatus;
+    }
+
+    let nextInternalNotes: string | null | undefined = undefined;
+    if (data.availabilityInternalNotes !== undefined) {
+      if (data.availabilityInternalNotes === null) {
+        nextInternalNotes = null;
+      } else if (typeof data.availabilityInternalNotes !== 'string') {
+        throw new ValidationError("Internal verification notes must be a string.");
+      } else {
+        const trimmedNotes = data.availabilityInternalNotes.trim();
+        if (trimmedNotes.length > 1000) {
+          throw new ValidationError("Internal verification notes must be 1000 characters or fewer.");
+        }
+        nextInternalNotes = trimmedNotes.length > 0 ? trimmedNotes : null;
+      }
+    }
+
+    if (priceBasis === 'CARPET_AREA' && (!carpetArea || carpetArea <= 0)) {
+      throw new ValidationError("Missing or invalid carpet area for CARPET_AREA price basis");
+    }
     if (priceBasis === 'BUILT_UP_AREA' && (!builtUpArea || builtUpArea <= 0)) {
       throw new ValidationError("Missing or invalid built-up area for BUILT_UP_AREA price basis");
     }
@@ -1552,7 +1770,7 @@ export class ProjectIntelligenceService {
     }
 
     const areas = {
-      carpetArea,
+      carpetArea: carpetArea ?? undefined,
       builtUpArea: builtUpArea ?? undefined,
       superBuiltUpArea: superBuiltUpArea ?? undefined,
     };
@@ -1560,40 +1778,146 @@ export class ProjectIntelligenceService {
     const effectiveRate =
       price > 0 ? calculateEffectivePricePerSqft(price, priceBasis, areas) : 0;
 
-    if (data.name !== undefined && normalizedName.toLowerCase() !== existing.name.trim().toLowerCase()) {
-      const duplicates = await this.configurationRepository.findDuplicates(existing.projectId, normalizedName, id);
+    const nameChanged = normalizedName.toLowerCase() !== (existing.name || '').trim().toLowerCase();
+    const bhkChanged = (bedroomCount ?? null) !== (existing.bedroomCount ?? null);
+    const typologyChanged = typology !== existingTypology;
+    if (normalizedName.length > 0 && (nameChanged || bhkChanged || typologyChanged)) {
+      const nameMatches = await this.configurationRepository.findDuplicates(
+        existing.projectId,
+        normalizedName,
+        id
+      );
+      const duplicates = nameMatches.filter((d) => {
+        const dTypology = resolveConfigurationTypology(d.typology, parentProject?.propertyType);
+        return dTypology === typology && (d.bedroomCount ?? null) === (bedroomCount ?? null);
+      });
       if (duplicates.length > 0) {
-        throw new ValidationError(`A configuration named '${normalizedName}' already exists in this project.`);
+        const displayLabel = formatStructuredTypologyDisplay({ bedroomCount, typology });
+        throw new DuplicateConfigurationError(
+          `A ${displayLabel} configuration named '${normalizedName}' already exists in this project.`
+        );
       }
     }
 
-    const updatePayload: Partial<ProjectConfiguration> = {
-      ...data,
-      name: normalizedName,
-      price,
-      priceBasis,
-      priceOnRequest: targetPriceOnRequest,
-      carpetArea,
-    };
+    // Explicit allowlist ONLY — never spread untrusted `data` (protects floorPlanMediaId, projectId, id).
+    const updatePayload: Partial<ProjectConfiguration> = {};
+    if (data.name !== undefined) {
+      updatePayload.name = normalizedName;
+    }
+    if (data.typology !== undefined) {
+      updatePayload.typology = typology;
+    }
+    if (data.bedroomCount !== undefined || bedroomCount !== (existing.bedroomCount ?? null)) {
+      updatePayload.bedroomCount = bedroomCount;
+    }
+    if (data.price !== undefined || wantsExplicitPriceClear) {
+      updatePayload.price = price;
+    }
+    if (data.priceBasis !== undefined) {
+      updatePayload.priceBasis = priceBasis;
+    }
+    if (data.priceOnRequest !== undefined) {
+      updatePayload.priceOnRequest = targetPriceOnRequest;
+    }
+    if (data.carpetArea !== undefined) {
+      updatePayload.carpetArea = carpetArea ?? undefined;
+    }
     if (data.builtUpArea !== undefined) {
       updatePayload.builtUpArea = (builtUpArea ?? null) as unknown as number | undefined;
     }
     if (data.superBuiltUpArea !== undefined) {
       updatePayload.superBuiltUpArea = (superBuiltUpArea ?? null) as unknown as number | undefined;
     }
-    if (data.bedroomCount !== undefined) {
-      updatePayload.bedroomCount = (bedroomCount ?? null) as unknown as number | undefined;
+    if (nextAvailability !== undefined) {
+      updatePayload.availability = nextAvailability;
     }
 
-    const updated = await this.configurationRepository.update(id, updatePayload);
-    if (!updated) throw new NotFoundError(`Configuration with id '${id}' not found`);
+    const existingAv = this.availabilityRepository
+      ? await this.availabilityRepository.findByConfigurationId(id)
+      : null;
 
-    const av = this.availabilityRepository ? await this.availabilityRepository.findByConfigurationId(id) : null;
+    const shouldUpsertAvailability =
+      Boolean(this.availabilityRepository) &&
+      (nextAvailability !== undefined || nextInternalNotes !== undefined) &&
+      (
+        !existingAv ||
+        (nextAvailability !== undefined && existingAv.availabilityStatus !== nextAvailability) ||
+        (nextInternalNotes !== undefined && (existingAv.internalNotes ?? null) !== nextInternalNotes)
+      );
+
+    const resolvedAvailabilityStatus: ConfigurationAvailabilityStatus =
+      nextAvailability ??
+      existingAv?.availabilityStatus ??
+      (isValidConfigurationAvailabilityStatus(existing.availability || '')
+        ? (existing.availability as ConfigurationAvailabilityStatus)
+        : 'NOT_AVAILABLE');
+
+    const availabilityUpsertPayload = shouldUpsertAvailability
+      ? {
+          projectId: existing.projectId,
+          availabilityStatus: resolvedAvailabilityStatus,
+          lastVerifiedAt: new Date(),
+          updatedByStaffId: staffId ?? existingAv?.updatedByStaffId ?? null,
+          source: 'CONFIGURATION_UPDATE',
+          internalNotes:
+            nextInternalNotes !== undefined
+              ? nextInternalNotes
+              : (existingAv?.internalNotes ?? null),
+        }
+      : undefined;
+
+    let updated: ProjectConfiguration | null = null;
+    let av: ProjectConfigurationAvailability | null = existingAv;
+
+    if (
+      this.availabilityRepository &&
+      typeof this.configurationRepository.updateWithAvailability === 'function'
+    ) {
+      const txResult = await this.configurationRepository.updateWithAvailability(
+        id,
+        updatePayload,
+        availabilityUpsertPayload
+      );
+      updated = txResult.configuration;
+      av = txResult.availability ?? existingAv;
+    } else {
+      updated = await this.configurationRepository.update(id, updatePayload);
+      if (!updated) throw new NotFoundError(`Configuration with id '${id}' not found`);
+
+      if (availabilityUpsertPayload && this.availabilityRepository) {
+        try {
+          av = await this.availabilityRepository.upsert({
+            ...availabilityUpsertPayload,
+            configurationId: id,
+          });
+        } catch (avErr) {
+          // Compensating rollback to preserve consistency if availability upsert fails in non-transactional stores
+          await this.configurationRepository
+            .update(id, {
+              name: existing.name,
+              bedroomCount: existing.bedroomCount ?? null,
+              typology: existing.typology,
+              carpetArea: existing.carpetArea ?? null,
+              builtUpArea: existing.builtUpArea ?? null,
+              superBuiltUpArea: existing.superBuiltUpArea ?? null,
+              price: existing.price,
+              priceBasis: existing.priceBasis,
+              priceOnRequest: Boolean(existing.priceOnRequest),
+              availability: existing.availability,
+            })
+            .catch(() => {});
+          throw avErr;
+        }
+      }
+    }
+
+    if (!updated) throw new NotFoundError(`Configuration with id '${id}' not found`);
 
     return {
       id: updated.id,
       name: updated.name,
-      bedroomCount: updated.bedroomCount,
+      bedroomCount: updated.bedroomCount ?? null,
+      typology: resolveConfigurationTypology(updated.typology, parentProject?.propertyType),
       carpetArea: updated.carpetArea,
       builtUpArea: updated.builtUpArea,
       superBuiltUpArea: updated.superBuiltUpArea,
@@ -1603,6 +1927,15 @@ export class ProjectIntelligenceService {
       effectivePricePerSqft: effectiveRate,
       floorPlanMediaId: updated.floorPlanMediaId,
       availability: av?.availabilityStatus ?? updated.availability ?? 'NOT_AVAILABLE',
+      ...(av
+        ? {
+            availabilityRecordId: av.id,
+            availabilityLastVerifiedAt: new Date(av.lastVerifiedAt).toISOString(),
+            availabilityUpdatedByStaffId: av.updatedByStaffId ?? null,
+            availabilityUpdatedByStaffName: av.updatedByStaffName ?? null,
+            availabilityInternalNotes: av.internalNotes ?? null,
+          }
+        : {}),
     };
   }
 

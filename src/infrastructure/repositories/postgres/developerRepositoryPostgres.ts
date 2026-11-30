@@ -1,16 +1,13 @@
 import { Developer, DeveloperStatus } from '@/src/domain/developers/entities';
 import { DeveloperRepository, DeveloperListFilter } from '@/src/domain/repositories/developerRepository';
-import { getDb } from '@/src/db/client';
+import { requirePostgresDb } from '@/src/lib/persistenceGuard';
 import { developers, projects } from '@/src/db/schema';
 import { eq, ne, and, or, ilike, asc, desc, notInArray, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 
 export class DeveloperRepositoryPostgres implements DeveloperRepository {
   async create(data: Omit<Developer, 'id' | 'createdAt' | 'updatedAt'>): Promise<Developer> {
-    const db = getDb();
-    if (!db) {
-      throw new Error('PostgreSQL database not initialized. Check DATABASE_URL and PERSISTENCE_PROVIDER.');
-    }
+    const db = requirePostgresDb('Developer');
 
     const id = uuidv4();
     const now = new Date();
@@ -42,8 +39,7 @@ export class DeveloperRepositoryPostgres implements DeveloperRepository {
   }
 
   async update(id: string, data: Partial<Developer>): Promise<Developer> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Developer');
 
     const now = new Date();
     const updateValues: any = {
@@ -82,8 +78,7 @@ export class DeveloperRepositoryPostgres implements DeveloperRepository {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
     if (!isUuid) return null;
 
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Developer');
 
     const [row] = await db.select().from(developers).where(eq(developers.id, id)).limit(1);
     if (!row) return null;
@@ -103,8 +98,7 @@ export class DeveloperRepositoryPostgres implements DeveloperRepository {
   }
 
   async findBySlug(slug: string): Promise<Developer | null> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Developer');
 
     const [row] = await db.select().from(developers).where(eq(developers.slug, slug)).limit(1);
     if (!row) return null;
@@ -124,8 +118,7 @@ export class DeveloperRepositoryPostgres implements DeveloperRepository {
   }
 
   async list(filter?: DeveloperListFilter): Promise<Developer[]> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Developer');
 
     const conditions: any[] = [];
 
@@ -163,8 +156,7 @@ export class DeveloperRepositoryPostgres implements DeveloperRepository {
     excludeSlugs: string[],
     limit = 3
   ): Promise<Developer[]> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Developer');
 
     const conditions: any[] = [eq(developers.status, 'PUBLISHED')];
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(excludeDeveloperId);
@@ -215,16 +207,14 @@ export class DeveloperRepositoryPostgres implements DeveloperRepository {
   }
 
   async delete(id: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Developer');
 
     const result = await db.delete(developers).where(eq(developers.id, id)).returning();
     return result.length > 0;
   }
 
   async existsBySlug(slug: string, excludeId?: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Developer');
 
     const conditions = [eq(developers.slug, slug)];
     if (excludeId) {
@@ -236,8 +226,7 @@ export class DeveloperRepositoryPostgres implements DeveloperRepository {
   }
 
   async findDuplicates(name: string, excludeId?: string): Promise<Developer[]> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database not initialized.');
+    const db = requirePostgresDb('Developer');
 
     const all = await this.list();
     const normalize = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();

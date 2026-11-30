@@ -1,5 +1,5 @@
 import { MediaVariantSet } from '../services/mediaProcessingService';
-import { getDb } from '@/src/db/client';
+import { getDb, isPostgresPersistenceEnabled } from '@/src/db/client';
 import {
   mediaAssets,
   projectConfigurations,
@@ -220,7 +220,7 @@ export class MediaRepository {
 
   private get db() {
     if (isTestIsolationActive()) return null;
-    if (process.env.PERSISTENCE_PROVIDER === 'postgres' && process.env.DATABASE_URL) {
+    if (isPostgresPersistenceEnabled()) {
       return getDb();
     }
     return null;

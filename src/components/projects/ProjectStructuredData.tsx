@@ -6,6 +6,7 @@ import {
   sanitizeMetaDescription,
   SITE_ORIGIN,
 } from '@/src/domain/seo/metadataBuilder';
+import { resolveConfigurationTypology } from '@/src/domain/projects/typology';
 
 interface ProjectStructuredDataProps {
   project: PublicProjectDto;
@@ -51,9 +52,17 @@ export function ProjectStructuredData({ project }: ProjectStructuredDataProps) {
     { minLength: 30, maxLength: 300 }
   );
 
+  const resolvedConfigTypologies = (project.configurations || []).map((c) =>
+    resolveConfigurationTypology(c.typology, project.propertyType)
+  );
+  const isSingleFamily =
+    project.propertyType === 'VILLA' ||
+    (resolvedConfigTypologies.length > 0 &&
+      resolvedConfigTypologies.every((t) => t === 'VILLA' || t === 'BUNGALOW'));
+
   // Schema-valid residence entity (no invalid `developer` or `offers` directly on ApartmentComplex/SingleFamilyResidence)
   const residenceSchema: Record<string, unknown> = {
-    '@type': project.propertyType === 'VILLA' ? 'SingleFamilyResidence' : 'ApartmentComplex',
+    '@type': isSingleFamily ? 'SingleFamilyResidence' : 'ApartmentComplex',
     '@id': `${projectUrl}#residence`,
     name: project.name,
     description: cleanDesc,

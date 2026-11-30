@@ -28,6 +28,7 @@ import {
 } from '../../../db/schema';
 import { propertyDiscoveryService } from '../services/propertyDiscoveryService';
 import { resaleListingService } from '../services/resaleService';
+import { resaleListingRepository } from '../repositories/resaleRepository';
 import { developerRepository } from '../../../infrastructure/repositories/developerProvider';
 import { locationRepository } from '../../../infrastructure/repositories/locationProvider';
 import { auditService } from '../../audit/auditService';
@@ -51,6 +52,10 @@ async function runPhase4IQVerification() {
     'memory',
     'Test suite must run in memory persistence mode and NEVER touch Neon PostgreSQL.'
   );
+  if (process.env.NODE_ENV === 'test') {
+    resaleListingRepository.enableTestMemoryPersistence(true);
+    resaleListingRepository.clearMemoryForTesting();
+  }
 
   resetTestSandbox();
   const testSecret = initializeTestRunnerSecret();
@@ -192,7 +197,7 @@ async function runPhase4IQVerification() {
     publishedProj.id,
     {
       name: '4 BHK On Request Priced',
-      bedroomCount: null,
+      bedroomCount: 4,
       carpetArea: 1800,
       price: 19500000,
       priceOnRequest: false,

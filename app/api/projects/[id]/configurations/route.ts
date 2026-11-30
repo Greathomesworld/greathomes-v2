@@ -10,6 +10,11 @@ import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { auditService } from '@/src/domain/audit/auditService';
 import { revalidateProjectLifecyclePaths } from '@/src/lib/revalidateListingPaths';
+import { formatStructuredTypologyDisplay } from '@/src/domain/projects/typology';
+import {
+  isPersistenceUnavailableError,
+  isSchemaMigrationPendingError,
+} from '@/src/lib/persistenceGuard';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -52,7 +57,12 @@ export async function POST(
     const { id } = await props.params;
     const body = await request.json();
 
-    const configuration = await projectIntelligenceService.createConfiguration(id, body, true);
+    const configuration = await projectIntelligenceService.createConfiguration(
+      id,
+      body,
+      true,
+      auth.staff?.id ?? null
+    );
 
     await auditService.record(
       request,
@@ -61,9 +71,17 @@ export async function POST(
         action: 'CREATE',
         resourceType: 'PROJECT_CONFIGURATION',
         resourceId: configuration.id,
-        resourceLabel: configuration.name,
+        resourceLabel:
+          configuration.name ||
+          formatStructuredTypologyDisplay({
+            bedroomCount: configuration.bedroomCount,
+            typology: configuration.typology,
+          }) ||
+          configuration.id,
         after: {
           name: configuration.name,
+          bedroomCount: configuration.bedroomCount,
+          typology: configuration.typology,
           availability: configuration.availability,
           priceOnRequest: configuration.priceOnRequest,
         },
@@ -89,6 +107,18 @@ export async function POST(
     }
     if (error instanceof DuplicateConfigurationError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    if (isSchemaMigrationPendingError(error)) {
+      return NextResponse.json(
+        { error: error.message, code: 'SCHEMA_MIGRATION_PENDING', requiredMigration: error.requiredMigration },
+        { status: 503 }
+      );
+    }
+    if (isPersistenceUnavailableError(error)) {
+      return NextResponse.json(
+        { error: error.message, code: 'PERSISTENCE_UNAVAILABLE' },
+        { status: 503 }
+      );
     }
     return NextResponse.json(
       { error: error.message || 'Internal server error' },

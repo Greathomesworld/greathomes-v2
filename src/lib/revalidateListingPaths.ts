@@ -118,6 +118,43 @@ export interface RevalidateProjectDeveloperOptions {
 }
 
 /**
+ * Computes programmatic integer BHK landing page paths affected by a project/configuration mutation.
+ * - Fractional BHKs (e.g. 2.5, 3.5) do not have programmatic /buy/{n}-bhk-flats-in-... routes
+ *   and are never enqueued.
+ * - When explicit bedroomCounts are provided (e.g. [3, 3.5] after changing 3 BHK -> 3.5 BHK),
+ *   only the valid integer BHKs in that set (e.g. 3) are returned — never falling back to [2,3,4,5].
+ * - When bedroomCounts is empty (e.g. project-level mutation without specific BHK), falls back to [2, 3, 4, 5].
+ */
+export function computeAffectedIntegerBhkPaths(
+  bedroomCounts: ReadonlyArray<number | null | undefined>,
+  locationSlugs: Iterable<string>
+): string[] {
+  const supportedIntegerBhks = new Set([1, 2, 3, 4, 5]);
+  const providedNumbers = bedroomCounts.filter(
+    (n): n is number => typeof n === 'number' && Number.isFinite(n)
+  );
+  const candidateBhks = providedNumbers.length > 0 ? providedNumbers : [2, 3, 4, 5];
+  const uniqueIntegerBhks = Array.from(
+    new Set(candidateBhks.filter((bhk) => Number.isInteger(bhk) && supportedIntegerBhks.has(bhk)))
+  ).sort((a, b) => a - b);
+
+  const candidateLocalities = new Set<string>(['kolkata']);
+  for (const slug of locationSlugs) {
+    if (typeof slug === 'string' && slug.trim().length > 0) {
+      candidateLocalities.add(slug.trim());
+    }
+  }
+
+  const paths: string[] = [];
+  for (const bhk of uniqueIntegerBhks) {
+    for (const loc of candidateLocalities) {
+      paths.push(`/buy/${bhk}-bhk-flats-in-${loc}`);
+    }
+  }
+  return paths;
+}
+
+/**
  * Authoritative cache invalidation lifecycle for Project mutation & publishing.
  * Invalidates project detail, inventory subpages, parent locations, corridors,
  * developer profiles, affected BHK landing pages, discovery hubs, and sitemap.
@@ -220,18 +257,16 @@ export async function revalidateProjectLifecyclePaths(options: RevalidateProject
       revalidatedPaths.push(p);
     }
 
-    // Affected BHK landing pages (e.g. 2, 3, 4, 5 BHK in affected locations and Kolkata)
-    const effectiveBhkCounts = bedroomCounts.size > 0 ? Array.from(bedroomCounts) : [2, 3, 4, 5];
-    const candidateLocalities = new Set(['kolkata', ...Array.from(locationSlugs)]);
-    for (const bhk of effectiveBhkCounts) {
-      for (const loc of candidateLocalities) {
-        const bhkPath = `/buy/${bhk}-bhk-flats-in-${loc}`;
-        try {
-          revalidatePath(bhkPath);
-          revalidatedPaths.push(bhkPath);
-        } catch {
-          // ignore individual path revalidate error
-        }
+    const bhkPaths = computeAffectedIntegerBhkPaths(
+      Array.from(bedroomCounts),
+      locationSlugs
+    );
+    for (const bhkPath of bhkPaths) {
+      try {
+        revalidatePath(bhkPath);
+        revalidatedPaths.push(bhkPath);
+      } catch {
+        // ignore individual path revalidate error
       }
     }
 

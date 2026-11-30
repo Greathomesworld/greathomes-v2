@@ -92,6 +92,20 @@
       "when": 1797500000000,
       "tag": "0012_post_property_phase1_full_parity",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798000000000,
+      "tag": "0013_post_property_perf_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798500000000,
+      "tag": "0014_structured_typology_architecture",
+      "breakpoints": true
     }
   ]
 }

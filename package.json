@@ -3,12 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -H 0.0.0.0 -p 3000",
-    "build": "NODE_ENV=production next build",
+    "dev": "NODE_OPTIONS='--max-old-space-size=1536' next dev -H 0.0.0.0 -p 3000",
+    "build": "NODE_ENV=production NODE_OPTIONS='--max-old-space-size=2048' next build",
     "start": "next start -H 0.0.0.0 -p 3000",
-    "lint": "node ./node_modules/typescript/bin/tsc --noEmit && eslint app src --max-warnings 100",
+    "lint": "NODE_OPTIONS='--max-old-space-size=1536' node ./node_modules/typescript/bin/tsc --noEmit && NODE_OPTIONS='--max-old-space-size=1536' eslint app src --max-warnings 100",
     "test": "node scripts/test-connection-validation.mjs",
-    "db:migrate": "tsx scripts/run-migrations.ts"
+    "db:migrate": "tsx scripts/run-migrations.ts",
+    "db:migration:preflight": "tsx scripts/migration-preflight.ts",
+    "db:migration:plan": "tsx scripts/migration-preflight.ts --plan",
+    "db:migration:verify": "tsx scripts/migration-preflight.ts --verify"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.750.0",

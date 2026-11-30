@@ -1,5 +1,14 @@
 import type { Metadata } from 'next';
 import { normalizeMediaPublicUrl } from '@/src/lib/mediaUtils';
+import {
+  ConfigurationTypology,
+  formatBhkNumber,
+  formatTypologyPluralLabel,
+  getTypologySortOrder,
+  isValidHalfBedroomIncrement,
+  normalizeBhk,
+  parseConfigurationTypology,
+} from '@/src/domain/projects/typology';
 
 /**
  * Canonical Great Homes V2 SEO domain & branding constants.
@@ -484,43 +493,125 @@ export function resolveEditorialSeoImage(rawUrl?: string | null): string {
 }
 
 /**
- * Formats verified BHK counts concisely (e.g., [2, 3] -> "2 & 3 BHK", [2, 3, 4] -> "2, 3 & 4 BHK", [1, 2, 3, 4] -> "1-4 BHK").
+ * Extracts a verified BHK number (including fractional half-step BHK like 1.5, 2.5, 3.5, 4.5)
+ * prioritizing structured bedroomCount, with legacy label fallback ONLY when bedroomCount is absent.
+ */
+function extractVerifiedBhkValue(c: {
+  bedroomCount?: number | null;
+  typology?: ConfigurationTypology | string | null;
+  configurationLabel?: string | null;
+  name?: string | null;
+}): number | null {
+  const structuredBhk = normalizeBhk(c.bedroomCount);
+  if (structuredBhk !== null && isValidHalfBedroomIncrement(structuredBhk)) {
+    return structuredBhk;
+  }
+  const label = (c.name || c.configurationLabel || '').trim();
+  if (label) {
+    const bhkMatch = label.match(/(\d+(?:\.\d+)?)\s*BHK/i);
+    if (bhkMatch) {
+      const parsed = normalizeBhk(bhkMatch[1]);
+      if (parsed !== null && isValidHalfBedroomIncrement(parsed)) {
+        return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats verified structured BHK & typology summaries concisely
+ * (e.g., [2, 3] -> "2 & 3 BHK", [2.5, 3.5] -> "2.5 & 3.5 BHK", [3, 4] Villas -> "3 & 4 BHK Villas", Studio -> "Studios").
  */
 export function formatVerifiedConfigurationSummary(
-  configurations?: Array<{ bedroomCount?: number | null; configurationLabel?: string | null }> | null,
+  configurations?: Array<{
+    bedroomCount?: number | null;
+    typology?: ConfigurationTypology | string | null;
+    configurationLabel?: string | null;
+    name?: string | null;
+  }> | null,
   propertyTypes?: string[] | null
 ): string | null {
+  const configs = configurations || [];
   const distinctBhks = Array.from(
     new Set(
-      (configurations || [])
-        .map((c) => c.bedroomCount)
-        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 10)
+      configs
+        .map(extractVerifiedBhkValue)
+        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0)
     )
   ).sort((a, b) => a - b);
 
+  const distinctTypologies = Array.from(
+    new Set(
+      configs
+        .map((c) => parseConfigurationTypology(c.typology))
+        .filter((t): t is ConfigurationTypology => t !== null)
+    )
+  ).sort((a, b) => getTypologySortOrder(a) - getTypologySortOrder(b));
+
+  const hasStudio = configs.some(
+    (c) => parseConfigurationTypology(c.typology) === 'STUDIO' && extractVerifiedBhkValue(c) === null
+  );
+
+  let bhkPhrase: string | null = null;
   if (distinctBhks.length === 1) {
-    return `${distinctBhks[0]} BHK`;
-  }
-  if (distinctBhks.length === 2) {
-    return `${distinctBhks[0]} & ${distinctBhks[1]} BHK`;
-  }
-  if (distinctBhks.length === 3) {
-    return `${distinctBhks[0]}, ${distinctBhks[1]} & ${distinctBhks[2]} BHK`;
-  }
-  if (distinctBhks.length >= 4) {
-    return `${distinctBhks[0]}–${distinctBhks[distinctBhks.length - 1]} BHK`;
+    bhkPhrase = `${formatBhkNumber(distinctBhks[0])} BHK`;
+  } else if (distinctBhks.length === 2) {
+    bhkPhrase = `${formatBhkNumber(distinctBhks[0])} & ${formatBhkNumber(distinctBhks[1])} BHK`;
+  } else if (distinctBhks.length === 3) {
+    bhkPhrase = `${formatBhkNumber(distinctBhks[0])}, ${formatBhkNumber(distinctBhks[1])} & ${formatBhkNumber(distinctBhks[2])} BHK`;
+  } else if (distinctBhks.length >= 4) {
+    bhkPhrase = `${formatBhkNumber(distinctBhks[0])}–${formatBhkNumber(distinctBhks[distinctBhks.length - 1])} BHK`;
   }
 
-  // Fallback to verified non-apartment property types (Plots / Villas / Bungalows)
+  if (bhkPhrase) {
+    const withStudio = hasStudio
+      ? distinctBhks.length === 1
+        ? `Studio & ${bhkPhrase}`
+        : `Studio, ${bhkPhrase}`
+      : bhkPhrase;
+
+    // When all configurations share a single distinctive non-apartment typology, surface it explicitly
+    const nonStudioTypologies = distinctTypologies.filter((t) => t !== 'STUDIO');
+    if (
+      !hasStudio &&
+      nonStudioTypologies.length === 1 &&
+      nonStudioTypologies[0] !== 'APARTMENT' &&
+      nonStudioTypologies[0] !== 'OTHER'
+    ) {
+      return `${withStudio} ${formatTypologyPluralLabel(nonStudioTypologies[0])}`;
+    }
+
+    return withStudio;
+  }
+
+  if (hasStudio) {
+    return 'Studio Apartments';
+  }
+
+  if (distinctTypologies.length === 1 && distinctTypologies[0] !== 'OTHER') {
+    return formatTypologyPluralLabel(distinctTypologies[0]);
+  }
+
+  // Fallback to verified non-apartment property types (Plots / Villas / Bungalows / Duplexes / Penthouses / Studios)
   const types = (propertyTypes || []).map((t) => t.toUpperCase());
   if (types.includes('PLOT') || types.includes('RESIDENTIAL_PLOT')) {
     return 'Residential Plots';
   }
-  if (types.includes('VILLA') || types.includes('BUNGALOW')) {
+  if (types.includes('BUNGALOW')) {
+    return 'Bungalows';
+  }
+  if (types.includes('VILLA')) {
     return 'Villas';
+  }
+  if (types.includes('DUPLEX')) {
+    return 'Duplexes';
   }
   if (types.includes('PENTHOUSE')) {
     return 'Penthouses';
+  }
+  if (types.includes('STUDIO')) {
+    return 'Studio Apartments';
   }
 
   return null;
@@ -529,7 +620,12 @@ export function formatVerifiedConfigurationSummary(
 export interface LockedProjectTitleInput {
   name: string;
   locationName?: string | null;
-  configurations?: Array<{ bedroomCount?: number | null; configurationLabel?: string | null }> | null;
+  configurations?: Array<{
+    bedroomCount?: number | null;
+    typology?: ConfigurationTypology | string | null;
+    configurationLabel?: string | null;
+    name?: string | null;
+  }> | null;
   propertyTypes?: string[] | null;
   hasPricing?: boolean;
   hasFloorPlans?: boolean;
@@ -633,7 +729,12 @@ export interface ProjectDescriptionInput {
   locationName?: string | null;
   cityName?: string | null;
   developerName?: string | null;
-  configurations?: Array<{ bedroomCount?: number | null; configurationLabel?: string | null }> | null;
+  configurations?: Array<{
+    bedroomCount?: number | null;
+    typology?: ConfigurationTypology | string | null;
+    configurationLabel?: string | null;
+    name?: string | null;
+  }> | null;
   propertyTypes?: string[] | null;
   startingPriceFormatted?: string | null;
   hasVerifiedRera?: boolean;
@@ -660,10 +761,18 @@ export function buildProjectMetaDescription(input: ProjectDescriptionInput): str
   const devName = stripHtmlAndNormalizeWhitespace(input.developerName);
 
   const byDev = devName ? ` by ${devName}` : '';
+  const hasExplicitTypologyNoun = Boolean(
+    configSummary &&
+      /\b(apartments?|studios?|duplex(?:es)?|penthouses?|villas?|bungalows?|plots?|residences?|homes?)\b/i.test(
+        configSummary
+      )
+  );
   const configPhrase = configSummary
-    ? /\bBHK\b/i.test(configSummary)
-      ? ` offering ${configSummary} homes`
-      : ` offering ${configSummary.toLowerCase()}`
+    ? hasExplicitTypologyNoun
+      ? ` offering ${configSummary.replace(/\b(Apartments|Studios|Studio Apartments|Duplexes|Penthouses|Villas|Bungalows|Residential Plots|Residences)\b/g, (m) => m.toLowerCase())}`
+      : /\bBHK\b/i.test(configSummary)
+        ? ` offering ${configSummary} homes`
+        : ` offering ${configSummary.toLowerCase()}`
     : '';
   const pricePhrase = input.startingPriceFormatted
     ? ` starting from ${input.startingPriceFormatted}`

@@ -1,3 +1,5 @@
+import type { ConfigurationTypology } from '../typology';
+
 export const CONFIGURATION_AVAILABILITY_STATUSES = [
   'AVAILABLE',
   'LIMITED',
@@ -53,6 +55,7 @@ export interface PublicNewBookingConfigurationDto {
   configurationId: string;
   name: string;
   bedroomCount?: number | null;
+  typology?: ConfigurationTypology;
   carpetArea?: number | null;
   builtUpArea?: number | null;
   superBuiltUpArea?: number | null;

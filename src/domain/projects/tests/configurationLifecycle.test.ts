@@ -73,6 +73,7 @@ class EditConfigurationModalStateHarness {
   public editConfigCarpet = '';
   public editConfigBuiltUp = '';
   public editConfigSuperBuiltUp = '';
+  public editConfigAvailability = 'NOT_AVAILABLE';
   public editError: string | null = null;
   public editFieldErrors: Record<string, string> = {};
 
@@ -85,6 +86,7 @@ class EditConfigurationModalStateHarness {
     this.editConfigCarpet = config.carpetArea != null ? config.carpetArea.toString() : '';
     this.editConfigBuiltUp = config.builtUpArea != null ? config.builtUpArea.toString() : '';
     this.editConfigSuperBuiltUp = config.superBuiltUpArea != null ? config.superBuiltUpArea.toString() : '';
+    this.editConfigAvailability = config.availability || 'NOT_AVAILABLE';
     this.editError = null;
     this.editFieldErrors = {};
   }
@@ -98,8 +100,8 @@ class EditConfigurationModalStateHarness {
     this.editFieldErrors = {};
 
     const fieldErrs: Record<string, string> = {};
-    if (!this.editConfigName.trim()) {
-      fieldErrs.name = 'Configuration name is required.';
+    if (this.editConfigName.trim().length > 120) {
+      fieldErrs.name = 'Configuration name must be 120 characters or fewer.';
     }
     const parsedPrice = parseIndianCurrencyPrice(this.editConfigPrice);
     if (parsedPrice === null) {
@@ -131,10 +133,12 @@ class EditConfigurationModalStateHarness {
     }
 
     let bhkVal: number | null = null;
-    if (this.editConfigBhk.trim() !== '') {
+    if (this.editConfigBhk.trim() === '') {
+      fieldErrs.bedroomCount = 'Bedroom count (BHK) is mandatory and must be a whole number greater than 0.';
+    } else {
       const parsedBhk = Number(this.editConfigBhk.trim());
-      if (!Number.isInteger(parsedBhk) || parsedBhk < 0) {
-        fieldErrs.bedroomCount = 'Bedroom count must be a non-negative whole number.';
+      if (!Number.isInteger(parsedBhk) || parsedBhk < 1 || parsedBhk > 20) {
+        fieldErrs.bedroomCount = 'Bedroom count (BHK) must be a whole number between 1 and 20.';
       } else {
         bhkVal = parsedBhk;
       }
@@ -158,6 +162,7 @@ class EditConfigurationModalStateHarness {
           carpetArea: carpetVal!,
           builtUpArea: builtUpVal as any,
           superBuiltUpArea: superBuiltUpVal as any,
+          availability: this.editConfigAvailability as any,
         },
         true,
         projectId
@@ -956,13 +961,224 @@ async function runConfigurationLifecycleSuite() {
     assert.equal(validDeleteRes.status, 200);
     const deleteJson = await validDeleteRes.json();
     assert.equal(deleteJson.success, true);
-    console.log('✔ [Route Integration] POST, 6-field PATCH, GET persistence, cross-project 400, unauthorized 403, and DELETE verified');
+
+    // 3.8 Phase 2: Optional blank Config Name, arbitrary custom labels, validation rules & persistence via API routes
+    // 3.8a Create TWO configurations with blank Config Name in the same project -> both succeed, blank stays ""
+    const blankCreate1Res = await postProjectConfigurationRoute(
+      new NextRequest(`http://localhost:3000/api/projects/${routeProjA.id}/configurations`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-staff-test-token': testSecret,
+          'x-staff-role': 'SUPER_ADMIN',
+        },
+        body: JSON.stringify({
+          name: '',
+          bedroomCount: 2,
+          carpetArea: 680,
+          builtUpArea: 810,
+          price: 7200000,
+          priceBasis: 'BUILT_UP_AREA',
+        }),
+      }),
+      { params: Promise.resolve({ id: routeProjA.id }) }
+    );
+    assert.equal(blankCreate1Res.status, 201, 'Blank Config Name must be accepted on POST');
+    const blankCfg1 = await blankCreate1Res.json();
+    assert.equal(blankCfg1.name, '', 'Blank Config Name must remain blank after save (no auto-generation)');
+
+    const blankCreate2Res = await postProjectConfigurationRoute(
+      new NextRequest(`http://localhost:3000/api/projects/${routeProjA.id}/configurations`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-staff-test-token': testSecret,
+          'x-staff-role': 'SUPER_ADMIN',
+        },
+        body: JSON.stringify({
+          bedroomCount: 2,
+          carpetArea: 720,
+          price: 7600000,
+          priceBasis: 'CARPET_AREA',
+        }),
+      }),
+      { params: Promise.resolve({ id: routeProjA.id }) }
+    );
+    assert.equal(blankCreate2Res.status, 201, 'Multiple blank-named configurations in same project must not falsely collide');
+    const blankCfg2 = await blankCreate2Res.json();
+    assert.equal(blankCfg2.name, '');
+
+    // 3.8b Create with arbitrary custom label, then edit label, clear to blank, and verify original UUID preserved
+    const customLabelRes = await postProjectConfigurationRoute(
+      new NextRequest(`http://localhost:3000/api/projects/${routeProjA.id}/configurations`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-staff-test-token': testSecret,
+          'x-staff-role': 'SUPER_ADMIN',
+        },
+        body: JSON.stringify({
+          name: 'Garden Facing Wing',
+          bedroomCount: 3,
+          carpetArea: 1020,
+          superBuiltUpArea: 1450,
+          price: 12500000,
+          priceBasis: 'SUPER_BUILT_UP_AREA',
+        }),
+      }),
+      { params: Promise.resolve({ id: routeProjA.id }) }
+    );
+    assert.equal(customLabelRes.status, 201);
+    const customCfg = await customLabelRes.json();
+    assert.equal(customCfg.name, 'Garden Facing Wing');
+
+    // Same custom label on a different BHK (2 BHK "Garden Facing Wing") must also succeed
+    const crossBhkCustomRes = await postProjectConfigurationRoute(
+      new NextRequest(`http://localhost:3000/api/projects/${routeProjA.id}/configurations`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-staff-test-token': testSecret,
+          'x-staff-role': 'SUPER_ADMIN',
+        },
+        body: JSON.stringify({
+          name: 'Garden Facing Wing',
+          bedroomCount: 2,
+          carpetArea: 760,
+          price: 8200000,
+          priceBasis: 'CARPET_AREA',
+        }),
+      }),
+      { params: Promise.resolve({ id: routeProjA.id }) }
+    );
+    assert.equal(crossBhkCustomRes.status, 201, 'Same custom label across different BHK categories must be allowed');
+    const crossBhkCfg = await crossBhkCustomRes.json();
+
+    // Update custom label + availability via PATCH and confirm UUID preserved
+    const editCustomRes = await patchProjectConfigurationRoute(
+      new NextRequest(`http://localhost:3000/api/projects/${routeProjA.id}/configurations/${customCfg.id}`, {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          'x-staff-test-token': testSecret,
+          'x-staff-role': 'SUPER_ADMIN',
+        },
+        body: JSON.stringify({
+          name: 'Corner Unit',
+          bedroomCount: 3,
+          carpetArea: 1020,
+          superBuiltUpArea: 1450,
+          priceBasis: 'SUPER_BUILT_UP_AREA',
+          price: 12800000,
+          availability: 'LIMITED',
+        }),
+      }),
+      { params: Promise.resolve({ id: routeProjA.id, configId: customCfg.id }) }
+    );
+    assert.equal(editCustomRes.status, 200);
+    const editedCustom = await editCustomRes.json();
+    assert.equal(editedCustom.id, customCfg.id, 'UUID must be preserved on update');
+    assert.equal(editedCustom.name, 'Corner Unit');
+    assert.equal(editedCustom.availability, 'LIMITED');
+
+    // Clear custom label to blank via PATCH -> blank persists as ""
+    const clearNameRes = await patchProjectConfigurationRoute(
+      new NextRequest(`http://localhost:3000/api/projects/${routeProjA.id}/configurations/${customCfg.id}`, {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          'x-staff-test-token': testSecret,
+          'x-staff-role': 'SUPER_ADMIN',
+        },
+        body: JSON.stringify({ name: '' }),
+      }),
+      { params: Promise.resolve({ id: routeProjA.id, configId: customCfg.id }) }
+    );
+    assert.equal(clearNameRes.status, 200);
+    const clearedCfg = await clearNameRes.json();
+    assert.equal(clearedCfg.id, customCfg.id);
+    assert.equal(clearedCfg.name, '');
+
+    // 3.8c Validation rejections: missing BHK, missing Carpet Area on BU/SBU basis, missing BU/SBU for selected basis
+    const invalidPayloads = [
+      {
+        label: 'Missing BHK',
+        body: { name: 'Premium', carpetArea: 850, price: 7500000, priceBasis: 'CARPET_AREA' },
+      },
+      {
+        label: 'Zero BHK',
+        body: { name: 'Studio', bedroomCount: 0, carpetArea: 500, price: 4500000, priceBasis: 'CARPET_AREA' },
+      },
+      {
+        label: 'Missing Carpet Area even when BUILT_UP_AREA basis has builtUpArea',
+        body: { name: 'Premium', bedroomCount: 2, builtUpArea: 900, price: 7500000, priceBasis: 'BUILT_UP_AREA' },
+      },
+      {
+        label: 'Missing Carpet Area even when SUPER_BUILT_UP_AREA basis has superBuiltUpArea',
+        body: { name: 'Premium', bedroomCount: 3, superBuiltUpArea: 1300, price: 9500000, priceBasis: 'SUPER_BUILT_UP_AREA' },
+      },
+      {
+        label: 'Missing Built-up Area when Price Basis is BUILT_UP_AREA',
+        body: { name: 'Premium', bedroomCount: 2, carpetArea: 720, price: 7500000, priceBasis: 'BUILT_UP_AREA' },
+      },
+      {
+        label: 'Missing Super Built-up Area when Price Basis is SUPER_BUILT_UP_AREA',
+        body: { name: 'Premium', bedroomCount: 3, carpetArea: 950, price: 9500000, priceBasis: 'SUPER_BUILT_UP_AREA' },
+      },
+    ];
+    for (const testCase of invalidPayloads) {
+      const badRes = await postProjectConfigurationRoute(
+        new NextRequest(`http://localhost:3000/api/projects/${routeProjA.id}/configurations`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-staff-test-token': testSecret,
+            'x-staff-role': 'SUPER_ADMIN',
+          },
+          body: JSON.stringify(testCase.body),
+        }),
+        { params: Promise.resolve({ id: routeProjA.id }) }
+      );
+      assert.equal(badRes.status, 400, `Expected HTTP 400 for: ${testCase.label}`);
+    }
+
+    // Reject clearing BHK to null on PATCH
+    const clearBhkPatchRes = await patchProjectConfigurationRoute(
+      new NextRequest(`http://localhost:3000/api/projects/${routeProjA.id}/configurations/${customCfg.id}`, {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          'x-staff-test-token': testSecret,
+          'x-staff-role': 'SUPER_ADMIN',
+        },
+        body: JSON.stringify({ bedroomCount: null }),
+      }),
+      { params: Promise.resolve({ id: routeProjA.id, configId: customCfg.id }) }
+    );
+    assert.equal(clearBhkPatchRes.status, 400, 'Clearing BHK to null on PATCH must return HTTP 400');
+
+    // Clean up Phase 2 route test configurations
+    for (const idToClean of [blankCfg1.id, blankCfg2.id, customCfg.id, crossBhkCfg.id]) {
+      const cleanupRes = await deleteProjectConfigurationRoute(
+        new NextRequest(`http://localhost:3000/api/projects/${routeProjA.id}/configurations/${idToClean}`, {
+          method: 'DELETE',
+          headers: {
+            'x-staff-test-token': testSecret,
+            'x-staff-role': 'SUPER_ADMIN',
+          },
+        }),
+        { params: Promise.resolve({ id: routeProjA.id, configId: idToClean }) }
+      );
+      assert.equal(cleanupRes.status, 200);
+    }
+
+    console.log('✔ [Route Integration] POST, 6-field PATCH, GET persistence, cross-project 400, unauthorized 403, Phase 2 blank/custom names & validation, and DELETE verified');
   } finally {
     resetTestSandbox();
   }
 
   console.log('\n===================================================================');
-  console.log('ALL PHASE 4H.2 CONFIGURATION LIFECYCLE TESTS PASSED SUCCESSFULLY!');
+  console.log('ALL PHASE 4H.2 & PHASE 2 CONFIGURATION LIFECYCLE TESTS PASSED!');
   console.log('===================================================================');
 }
 

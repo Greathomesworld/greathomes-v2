@@ -17,26 +17,17 @@ export {
   projectSeoRepository,
 } from "./memory/projectRepositoryMemory";
 
-const usePostgres = process.env.PERSISTENCE_PROVIDER === 'postgres';
-if (usePostgres && !process.env.DATABASE_URL) {
-  throw new Error('FATAL: PERSISTENCE_PROVIDER=postgres requires DATABASE_URL.');
-}
+import { createDualPersistenceRepository } from "@/src/lib/persistenceGuard";
 
-const g = globalThis as unknown as {
-  __ghProjectConsiderationRepo?: ProjectConsiderationRepository;
-  __ghNewBookingAvailabilityRepo?: NewBookingAvailabilityRepository;
-};
-if (!g.__ghProjectConsiderationRepo) {
-  g.__ghProjectConsiderationRepo = usePostgres
-    ? new ProjectConsiderationRepositoryPostgres()
-    : new ProjectConsiderationRepositoryMemory();
-}
-if (!g.__ghNewBookingAvailabilityRepo) {
-  g.__ghNewBookingAvailabilityRepo = usePostgres
-    ? new NewBookingAvailabilityRepositoryPostgres()
-    : new NewBookingAvailabilityRepositoryMemory();
-}
+export const projectConsiderationRepository: ProjectConsiderationRepository = createDualPersistenceRepository<ProjectConsiderationRepository>({
+  key: 'projectConsideration',
+  createPostgres: () => new ProjectConsiderationRepositoryPostgres(),
+  createMemory: () => new ProjectConsiderationRepositoryMemory(),
+});
 
-export const projectConsiderationRepository: ProjectConsiderationRepository = g.__ghProjectConsiderationRepo;
-export const newBookingAvailabilityRepository: NewBookingAvailabilityRepository = g.__ghNewBookingAvailabilityRepo;
+export const newBookingAvailabilityRepository: NewBookingAvailabilityRepository = createDualPersistenceRepository<NewBookingAvailabilityRepository>({
+  key: 'newBookingAvailability',
+  createPostgres: () => new NewBookingAvailabilityRepositoryPostgres(),
+  createMemory: () => new NewBookingAvailabilityRepositoryMemory(),
+});
 

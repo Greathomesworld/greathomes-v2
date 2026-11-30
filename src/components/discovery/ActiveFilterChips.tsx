@@ -17,7 +17,7 @@ export function ActiveFilterChips({ mode, locations = [] }: ActiveFilterChipsPro
   const query = searchParams.get('q') || searchParams.get('query');
   const location = searchParams.get('location');
   const bedroomCount = searchParams.get('bedroomCount') || searchParams.get('bhk');
-  const propertyType = searchParams.get('propertyType');
+  const propertyType = searchParams.get('propertyType') || searchParams.get('typology');
   const minPrice = searchParams.get('minPrice');
   const maxPrice = searchParams.get('maxPrice');
   const inventoryType = searchParams.get('inventoryType');
@@ -92,7 +92,7 @@ export function ActiveFilterChips({ mode, locations = [] }: ActiveFilterChipsPro
     chips.push({
       key: 'propertyType',
       label: formatPropertyType(propertyType),
-      removeKeys: ['propertyType'],
+      removeKeys: ['propertyType', 'typology'],
     });
   }
 

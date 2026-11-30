@@ -1,4 +1,4 @@
-import { getDb } from '../../../db/client.ts';
+import { isPostgresPersistenceEnabled } from '../../../db/client.ts';
 import {
   CustomerRepository,
   SavedItemRepository,
@@ -28,9 +28,7 @@ import {
 } from '../../../../src/infrastructure/repositories/postgres/customerRepositoryPostgres.ts';
 
 function shouldUsePostgres(): boolean {
-  if (process.env.PERSISTENCE_PROVIDER === 'memory') return false;
-  if (process.env.PERSISTENCE_PROVIDER === 'postgres') return Boolean(getDb());
-  return Boolean(getDb());
+  return isPostgresPersistenceEnabled();
 }
 
 function createDualRepo<T extends object>(pgInstance: T, memInstance: T): T {

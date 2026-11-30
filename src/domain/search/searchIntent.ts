@@ -13,11 +13,14 @@ export type ProjectStageOrStatus =
 export type PropertyType =
   | 'APARTMENT'
   | 'FLAT'
+  | 'STUDIO'
+  | 'DUPLEX'
+  | 'PENTHOUSE'
   | 'VILLA'
+  | 'BUNGALOW'
   | 'INDEPENDENT_HOUSE'
   | 'PLOT'
-  | 'DUPLEX'
-  | 'PENTHOUSE';
+  | 'OTHER';
 
 export interface SearchIntent {
   rawQuery: string;
@@ -32,6 +35,7 @@ export interface SearchIntent {
   bhk: number[];
   bhkMin?: number;
   bhkMax?: number;
+  invalidBhkTerms?: string[];
   propertyTypes: PropertyType[];
   projectStages: ProjectStageOrStatus[];
   budgetMin?: number;

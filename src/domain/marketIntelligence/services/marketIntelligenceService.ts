@@ -36,6 +36,136 @@ import {
   isPublishedUnverifiedPublicRentalListing,
 } from '../../projects/services/rentalService';
 import { propertyDiscoveryService } from '../../projects/services/propertyDiscoveryService';
+import {
+  deserializeBhkFromDb,
+  isValidHalfBedroomIncrement,
+  normalizeBhk,
+} from '../../projects/typology';
+
+export type SupplyBhkBucket =
+  | 'BHK_1'
+  | 'BHK_2'
+  | 'BHK_3'
+  | 'BHK_4'
+  | 'BHK_5_PLUS'
+  | 'FRACTIONAL_BHK'
+  | 'OTHER';
+
+export interface SupplyConfigRowLike {
+  id?: string;
+  projectId?: string | null;
+  bedroomCount?: unknown;
+}
+
+/**
+ * Safely normalizes numeric or Drizzle `numeric(4,1)` string bedroom counts (e.g. `3`, `"3.0"`, `"3.5"`)
+ * into a validated half-bedroom JS number, or `null` for NULL/blank/out-of-range/malformed inputs.
+ * Reuses canonical `normalizeBhk` + `deserializeBhkFromDb` + `isValidHalfBedroomIncrement` helpers.
+ */
+export function normalizeSupplyBedroomCount(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
+
+  const strictNormalized = normalizeBhk(raw);
+  if (strictNormalized === null || Number.isNaN(strictNormalized)) {
+    return null;
+  }
+
+  if (!isValidHalfBedroomIncrement(strictNormalized)) {
+    return null;
+  }
+
+  const deserialized = deserializeBhkFromDb(strictNormalized);
+  if (deserialized === null || !isValidHalfBedroomIncrement(deserialized)) {
+    return null;
+  }
+
+  return deserialized;
+}
+
+/**
+ * Classifies a configuration's bedroomCount into an explicit supply-metrics bucket.
+ *
+ * Fractional half-bedroom increments (1.5, 2.5, 3.5, 4.5, 5.5, ...) are classified explicitly
+ * as `FRACTIONAL_BHK` so they are never silently coerced, truncated, or conflated with ordinary
+ * integer BHK buckets (1, 2, 3, 4, 5+ BHK).
+ */
+export function classifySupplyBhkBucket(raw: unknown): SupplyBhkBucket {
+  const bedrooms = normalizeSupplyBedroomCount(raw);
+  if (bedrooms === null) {
+    return 'OTHER';
+  }
+
+  if (!Number.isInteger(bedrooms)) {
+    return 'FRACTIONAL_BHK';
+  }
+
+  if (bedrooms === 1) return 'BHK_1';
+  if (bedrooms === 2) return 'BHK_2';
+  if (bedrooms === 3) return 'BHK_3';
+  if (bedrooms === 4) return 'BHK_4';
+  if (bedrooms >= 5) return 'BHK_5_PLUS';
+
+  return 'OTHER';
+}
+
+/**
+ * Computes unique-project ConfigurationDistribution counts from configuration rows regardless of
+ * whether rows come from repository entities (`number | null`) or direct Drizzle `numeric(4,1)`
+ * queries (`string | null`).
+ *
+ * Preserves the canonical 6-field `ConfigurationDistribution` API contract:
+ * - Integer 1..4 and 5+ BHK projects increment `bhk1Count`..`bhk5PlusCount`.
+ * - Explicit `FRACTIONAL_BHK` (1.5, 2.5, 3.5, 4.5, 5.5, ...) and `OTHER` (NULL / STUDIO / invalid)
+ *   are kept isolated from integer BHK buckets and counted under `otherCount`.
+ */
+export function computeConfigurationDistribution(
+  configRows: ReadonlyArray<SupplyConfigRowLike>
+): ConfigurationDistribution {
+  const bhk1Projects = new Set<string>();
+  const bhk2Projects = new Set<string>();
+  const bhk3Projects = new Set<string>();
+  const bhk4Projects = new Set<string>();
+  const bhk5PlusProjects = new Set<string>();
+  const otherProjects = new Set<string>();
+
+  for (const c of configRows) {
+    const pid = c.projectId || c.id;
+    if (!pid) continue;
+
+    const bucket = classifySupplyBhkBucket(c.bedroomCount);
+    switch (bucket) {
+      case 'BHK_1':
+        bhk1Projects.add(pid);
+        break;
+      case 'BHK_2':
+        bhk2Projects.add(pid);
+        break;
+      case 'BHK_3':
+        bhk3Projects.add(pid);
+        break;
+      case 'BHK_4':
+        bhk4Projects.add(pid);
+        break;
+      case 'BHK_5_PLUS':
+        bhk5PlusProjects.add(pid);
+        break;
+      case 'FRACTIONAL_BHK':
+      case 'OTHER':
+        otherProjects.add(pid);
+        break;
+    }
+  }
+
+  return {
+    bhk1Count: bhk1Projects.size,
+    bhk2Count: bhk2Projects.size,
+    bhk3Count: bhk3Projects.size,
+    bhk4Count: bhk4Projects.size,
+    bhk5PlusCount: bhk5PlusProjects.size,
+    otherCount: otherProjects.size,
+  };
+}
 
 const FALLBACK_LOCATION_COORDS: Record<string, { lat: number; lng: number }> = {
   'kolkata': { lat: 22.5726, lng: 88.3639 },
@@ -307,7 +437,6 @@ export class MarketIntelligenceService {
     preloadedData?: PreloadedScopedMarketData
   ): Promise<SupplyMetrics> {
     const locationIds = preResolvedLocationIds || (await this.resolveLocationScopeIds(locationId, scope));
-    const db = getDb();
 
     if (locationIds.length === 0) {
       return {
@@ -350,42 +479,32 @@ export class MarketIntelligenceService {
       let configRows: any[] = [];
       if (scopedData.projectConfigurationRows) {
         configRows = scopedData.projectConfigurationRows;
-      } else if (!db) {
-        const publishedProjIdSet = new Set(publishedProjIds);
-        const allConfigs = await projectConfigurationRepository.findAll();
-        configRows = allConfigs.filter(c => publishedProjIdSet.has(c.projectId));
       } else {
-        configRows = await db
-          .select()
-          .from(projectConfigurations)
-          .where(inArray(projectConfigurations.projectId, publishedProjIds));
+        const db = getDb();
+        if (!db) {
+          const publishedProjIdSet = new Set(publishedProjIds);
+          const allConfigs = await projectConfigurationRepository.findAll();
+          configRows = allConfigs.filter(c => publishedProjIdSet.has(c.projectId));
+        } else {
+          configRows = await db
+            .select({
+              id: projectConfigurations.id,
+              projectId: projectConfigurations.projectId,
+              bedroomCount: projectConfigurations.bedroomCount,
+            })
+            .from(projectConfigurations)
+            .where(inArray(projectConfigurations.projectId, publishedProjIds));
+        }
       }
 
       // Count distinct projects offering each BHK typology rather than raw floor plan variants
-      const bhk1Projects = new Set<string>();
-      const bhk2Projects = new Set<string>();
-      const bhk3Projects = new Set<string>();
-      const bhk4Projects = new Set<string>();
-      const bhk5PlusProjects = new Set<string>();
-      const otherProjects = new Set<string>();
-
-      for (const c of configRows) {
-        const pid = c.projectId || c.id;
-        const bedrooms = c.bedroomCount;
-        if (bedrooms === 1) bhk1Projects.add(pid);
-        else if (bedrooms === 2) bhk2Projects.add(pid);
-        else if (bedrooms === 3) bhk3Projects.add(pid);
-        else if (bedrooms === 4) bhk4Projects.add(pid);
-        else if (bedrooms && bedrooms >= 5) bhk5PlusProjects.add(pid);
-        else otherProjects.add(pid);
-      }
-
-      configDist.bhk1Count = bhk1Projects.size;
-      configDist.bhk2Count = bhk2Projects.size;
-      configDist.bhk3Count = bhk3Projects.size;
-      configDist.bhk4Count = bhk4Projects.size;
-      configDist.bhk5PlusCount = bhk5PlusProjects.size;
-      configDist.otherCount = otherProjects.size;
+      const computedDist = computeConfigurationDistribution(configRows);
+      configDist.bhk1Count = computedDist.bhk1Count;
+      configDist.bhk2Count = computedDist.bhk2Count;
+      configDist.bhk3Count = computedDist.bhk3Count;
+      configDist.bhk4Count = computedDist.bhk4Count;
+      configDist.bhk5PlusCount = computedDist.bhk5PlusCount;
+      configDist.otherCount = computedDist.otherCount;
     }
 
     return {

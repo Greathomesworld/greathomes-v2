@@ -194,3 +194,58 @@ export function comparePricesWithPorLast(
   return direction === 'asc' ? validA - validB : validB - validA;
 }
 
+/**
+ * Formats a positive INR amount in compact Indian notation (Cr / L / exact INR).
+ */
+export function formatInrCompact(price: number | null | undefined): string {
+  if (!isPositivePrice(price)) return '—';
+  if (price >= 10_000_000) {
+    return `₹${(price / 10_000_000).toFixed(2)} Cr`;
+  }
+  if (price >= 100_000) {
+    return `₹${(price / 100_000).toFixed(2)} L`;
+  }
+  return `₹${Math.round(price).toLocaleString('en-IN')}`;
+}
+
+/**
+ * Formats a positive square-foot number using Indian digit grouping (e.g. 1,450 or 1,125.5).
+ */
+export function formatIndianSqft(area: number | null | undefined): string {
+  if (typeof area !== 'number' || !Number.isFinite(area) || area <= 0) return '—';
+  const hasDecimals = Math.abs(area - Math.round(area)) > 1e-6;
+  return area.toLocaleString('en-IN', {
+    maximumFractionDigits: hasDecimals ? 2 : 0,
+  });
+}
+
+export const RATE_SANITY_LOW_THRESHOLD = 2_500;
+export const RATE_SANITY_HIGH_THRESHOLD = 45_000;
+
+export interface RateSanityAssessment {
+  level: 'normal' | 'low' | 'high';
+  warning: string | null;
+}
+
+/**
+ * Non-blocking price-per-sq.ft sanity check for Admin data entry.
+ * Flags probable missing-zero or extra-zero typos without altering the user's input.
+ */
+export function evaluateEffectiveRateSanity(rate: number | null | undefined): RateSanityAssessment {
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
+    return { level: 'normal', warning: null };
+  }
+  if (rate < RATE_SANITY_LOW_THRESHOLD) {
+    return {
+      level: 'low',
+      warning: `Unusually low effective rate (₹${Math.round(rate).toLocaleString('en-IN')}/sq.ft.). Double-check that the price is not missing a zero (e.g. Lakhs vs. Crores).`,
+    };
+  }
+  if (rate > RATE_SANITY_HIGH_THRESHOLD) {
+    return {
+      level: 'high',
+      warning: `Unusually high effective rate (₹${Math.round(rate).toLocaleString('en-IN')}/sq.ft.). Double-check that the price does not have an extra zero.`,
+    };
+  }
+  return { level: 'normal', warning: null };
+}

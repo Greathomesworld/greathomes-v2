@@ -13,7 +13,13 @@ import {
   ProjectConsideration,
   ConsiderationSection,
   ConsiderationSourceType,
+  ConfigurationTypology,
 } from "../entities";
+import {
+  compareStructuredTypologies,
+  formatBhkNumber,
+  resolveConfigurationTypology,
+} from "../typology";
 import { Location } from "../../locations/entities";
 import { Developer } from "../../developers/entities";
 import {
@@ -57,6 +63,7 @@ export interface PublicProjectConfigurationDto {
   id: string;
   name: string;
   bedroomCount?: number | null;
+  typology?: ConfigurationTypology;
   carpetArea?: number | null;
   builtUpArea?: number | null;
   superBuiltUpArea?: number | null;
@@ -368,43 +375,55 @@ export function deriveConfigurationsSummary(
     return null;
   }
 
-  // Extract distinct bedroom counts
+  const hasStudio = configurations.some(
+    (c) => c.typology === 'STUDIO' && (c.bedroomCount == null || c.bedroomCount <= 0)
+  );
+
+  // Extract distinct bedroom counts (supports whole and fractional half-bedroom counts)
   const bedroomCounts = Array.from(
     new Set(
       configurations
         .map(c => c.bedroomCount)
-        .filter((b): b is number => typeof b === 'number' && b > 0)
+        .filter((b): b is number => typeof b === 'number' && Number.isFinite(b) && b > 0)
     )
   ).sort((a, b) => a - b);
 
-  if (bedroomCounts.length > 0) {
-    if (bedroomCounts.length === 1) {
-      return `${bedroomCounts[0]} BHK`;
+  const formatBhkSummary = (counts: number[]): string => {
+    const formatted = counts.map((n) => formatBhkNumber(n) || String(n));
+    if (formatted.length === 1) {
+      return `${formatted[0]} BHK`;
     }
-    if (bedroomCounts.length === 2) {
-      return `${bedroomCounts[0]} & ${bedroomCounts[1]} BHK`;
+    if (formatted.length === 2) {
+      return `${formatted[0]} & ${formatted[1]} BHK`;
     }
-    const allExceptLast = bedroomCounts.slice(0, -1).join(', ');
-    const last = bedroomCounts[bedroomCounts.length - 1];
+    const allExceptLast = formatted.slice(0, -1).join(', ');
+    const last = formatted[formatted.length - 1];
     return `${allExceptLast} & ${last} BHK`;
+  };
+
+  if (bedroomCounts.length > 0) {
+    const bhkSummary = formatBhkSummary(bedroomCounts);
+    return hasStudio ? `Studio, ${bhkSummary}` : bhkSummary;
   }
 
-  // If no bedroomCount is explicitly set, fallback to distinct parsed names if they follow BHK pattern
+  if (hasStudio) {
+    return 'Studio';
+  }
+
+  // Fallback for legacy records with missing bedroomCount: parse whole or fractional BHK from name
   const bhkMatches = Array.from(
     new Set(
       configurations
         .map(c => {
-          const match = c.name?.match(/(\d+)\s*BHK/i);
-          return match ? parseInt(match[1], 10) : null;
+          const match = c.name?.match(/(\d+(?:\.\d+)?)\s*BHK/i);
+          return match ? parseFloat(match[1]) : null;
         })
-        .filter((b): b is number => b !== null && b > 0)
+        .filter((b): b is number => b !== null && Number.isFinite(b) && b > 0)
     )
   ).sort((a, b) => a - b);
 
   if (bhkMatches.length > 0) {
-    if (bhkMatches.length === 1) return `${bhkMatches[0]} BHK`;
-    if (bhkMatches.length === 2) return `${bhkMatches[0]} & ${bhkMatches[1]} BHK`;
-    return `${bhkMatches.slice(0, -1).join(', ')} & ${bhkMatches[bhkMatches.length - 1]} BHK`;
+    return formatBhkSummary(bhkMatches);
   }
 
   // Fallback to distinct names if any
@@ -585,7 +604,8 @@ export function toPublicProjectDto(
     const dto: PublicProjectConfigurationDto = {
       id: c.id,
       name: c.name,
-      bedroomCount: c.bedroomCount,
+      bedroomCount: c.bedroomCount ?? null,
+      typology: resolveConfigurationTypology(c.typology, project.propertyType),
       carpetArea: c.carpetArea,
       builtUpArea: c.builtUpArea,
       superBuiltUpArea: c.superBuiltUpArea,
@@ -832,20 +852,18 @@ export function toPublicProjectDto(
 export function sortConfigurations(configs: PublicProjectConfigurationDto[]): PublicProjectConfigurationDto[] {
   return [...configs].sort((a, b) => {
     const extractBhkNum = (name: string): number | null => {
-      const match = name.match(/(\d+(\.\d+)?)\s*BHK/i);
+      const match = name.match(/(\d+(?:\.\d+)?)\s*BHK/i);
       return match ? parseFloat(match[1]) : null;
     };
 
-    const aBhk = a.bedroomCount ?? extractBhkNum(a.name);
-    const bBhk = b.bedroomCount ?? extractBhkNum(b.name);
+    const aBhk = a.bedroomCount ?? (a.typology === 'STUDIO' ? null : extractBhkNum(a.name));
+    const bBhk = b.bedroomCount ?? (b.typology === 'STUDIO' ? null : extractBhkNum(b.name));
 
-    if (aBhk != null && bBhk != null) {
-      if (aBhk !== bBhk) return aBhk - bBhk;
-    } else if (aBhk != null) {
-      return -1; // BHK items first
-    } else if (bBhk != null) {
-      return 1;
-    }
+    const structuredCmp = compareStructuredTypologies(
+      { bedroomCount: aBhk, typology: a.typology ?? null },
+      { bedroomCount: bBhk, typology: b.typology ?? null }
+    );
+    if (structuredCmp !== 0) return structuredCmp;
 
     // Secondary sort: starting price ascending, with PoR / zero price items placed after priced items
     const priceCmp = comparePricesWithPorLast(

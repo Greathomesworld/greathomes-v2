@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { propertyDiscoveryService, type DiscoveryFilters } from '@/src/domain/projects/services/propertyDiscoveryService';
 import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
+import { parseBhkQueryParamStrict } from '@/src/domain/projects/typology';
 
 export async function GET(req: NextRequest) {
   try {
@@ -9,10 +10,19 @@ export async function GET(req: NextRequest) {
     const rawScope = searchParams.get('scope');
     const scope: 'DIRECT' | 'DESCENDANT' | undefined =
       rawScope === 'DIRECT' || rawScope === 'DESCENDANT' ? rawScope : undefined;
-    const bhkRaw = searchParams.get('bedroomCount') || searchParams.get('bhk');
-    const bedroomCountParsed = bhkRaw ? parseInt(bhkRaw, 10) : NaN;
-    const bedroomCount = Number.isFinite(bedroomCountParsed) ? bedroomCountParsed : undefined;
-    const propertyType = searchParams.get('propertyType') || undefined;
+    const rawBedroomCount = searchParams.get('bedroomCount');
+    const rawBhk = searchParams.get('bhk');
+    const bhkRaw =
+      rawBedroomCount !== null && rawBedroomCount.trim() !== '' ? rawBedroomCount : rawBhk;
+    const parsedBhk = parseBhkQueryParamStrict(bhkRaw);
+    if (parsedBhk.status === 'invalid') {
+      return NextResponse.json(
+        { success: false, code: 'INVALID_BHK_FILTER', error: parsedBhk.error },
+        { status: 400 }
+      );
+    }
+    const bedroomCount = parsedBhk.value;
+    const propertyType = searchParams.get('typology') || searchParams.get('propertyType') || undefined;
     const minPriceParsed = searchParams.has('minPrice') ? parseInt(searchParams.get('minPrice')!, 10) : NaN;
     const maxPriceParsed = searchParams.has('maxPrice') ? parseInt(searchParams.get('maxPrice')!, 10) : NaN;
     const minPrice = Number.isFinite(minPriceParsed) ? minPriceParsed : undefined;

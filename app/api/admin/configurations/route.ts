@@ -3,7 +3,10 @@ import { projectIntelligenceService } from '@/src/domain/projects/services/proje
 import { projectRepository } from '@/src/infrastructure/repositories/projectProvider';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { requireAnyCapability } from '@/src/domain/auth/capabilities';
-import { compareEffectiveRates, comparePricesWithPorLast } from '@/src/lib/priceUtils';
+import { queryAdminConfigurationDirectory } from '@/src/domain/projects/adminConfigurationDirectory';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 export async function GET(request: NextRequest) {
   try {
@@ -25,15 +28,8 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const projectIdFilter = searchParams.get('projectId');
-    const bhkFilter = searchParams.get('bhk');
-    const priceBasisFilter = searchParams.get('priceBasis');
-    const hasFloorPlanFilter = searchParams.get('hasFloorPlan');
-    const availabilityFilter = searchParams.get('availabilityStatus') || searchParams.get('availability');
-    const searchQuery = searchParams.get('query') || searchParams.get('search') || '';
-    const sort = searchParams.get('sort') || 'createdAt:desc';
-    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
-    const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '100', 10)));
+    const pageRaw = parseInt(searchParams.get('page') || '1', 10);
+    const limitRaw = parseInt(searchParams.get('limit') || '25', 10);
 
     // Fetch all configurations enriched with canonical project metadata
     const [allConfigs, allProjects] = await Promise.all([
@@ -41,88 +37,43 @@ export async function GET(request: NextRequest) {
       projectRepository.findAll(),
     ]);
 
+    const directoryResult = queryAdminConfigurationDirectory(allConfigs, {
+      projectId: searchParams.get('projectId'),
+      bhk: searchParams.get('bhk'),
+      typology: searchParams.get('typology'),
+      priceBasis: searchParams.get('priceBasis'),
+      hasFloorPlan: searchParams.get('hasFloorPlan'),
+      availabilityStatus: searchParams.get('availabilityStatus') || searchParams.get('availability'),
+      query: searchParams.get('query') || searchParams.get('search'),
+      sort: searchParams.get('sort') || 'createdAt:desc',
+      page: Number.isFinite(pageRaw) ? pageRaw : 1,
+      limit: Number.isFinite(limitRaw) ? limitRaw : 25,
+    });
+
+    if ('errorCode' in directoryResult) {
+      return NextResponse.json(
+        { error: directoryResult.errorCode, message: directoryResult.message },
+        { status: 400 }
+      );
+    }
+
     // Format list of projects for UI selection dropdowns
     const projectsList = allProjects.map((p) => ({
       id: p.id,
       name: p.name,
       slug: p.slug,
       status: p.status,
+      propertyType: p.propertyType,
       priceOnRequest: Boolean(p.priceOnRequest),
     }));
 
-    // Filter configurations
-    let filtered = allConfigs.filter((c) => {
-      if (projectIdFilter && c.projectId !== projectIdFilter) {
-        return false;
-      }
-      if (bhkFilter) {
-        const numBhk = parseInt(bhkFilter, 10);
-        if (!isNaN(numBhk) && c.bedroomCount !== numBhk) {
-          return false;
-        }
-      }
-      if (priceBasisFilter && c.priceBasis !== priceBasisFilter) {
-        return false;
-      }
-      if (hasFloorPlanFilter !== null && hasFloorPlanFilter !== undefined && hasFloorPlanFilter !== '') {
-        const wantFP = hasFloorPlanFilter === 'true' || hasFloorPlanFilter === '1';
-        if (c.hasFloorPlan !== wantFP) {
-          return false;
-        }
-      }
-      if (availabilityFilter && availabilityFilter !== 'ALL' && c.availability !== availabilityFilter) {
-        return false;
-      }
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const matchName = c.name.toLowerCase().includes(q);
-        const matchProject = c.projectName.toLowerCase().includes(q);
-        const matchDev = c.developerName?.toLowerCase().includes(q) || false;
-        const matchLoc = c.locationName?.toLowerCase().includes(q) || false;
-        if (!matchName && !matchProject && !matchDev && !matchLoc) {
-          return false;
-        }
-      }
-      return true;
-    });
-
-    // Sort configurations
-    filtered.sort((a, b) => {
-      switch (sort) {
-        case 'name:asc':
-          return a.name.localeCompare(b.name);
-        case 'name:desc':
-          return b.name.localeCompare(a.name);
-        case 'price:asc':
-          return comparePricesWithPorLast(a.price, b.price, 'asc');
-        case 'price:desc':
-          return comparePricesWithPorLast(a.price, b.price, 'desc');
-        case 'effectiveRate:asc':
-          return compareEffectiveRates(a.effectivePricePerSqft, b.effectivePricePerSqft, 'asc');
-        case 'effectiveRate:desc':
-          return compareEffectiveRates(a.effectivePricePerSqft, b.effectivePricePerSqft, 'desc');
-        case 'createdAt:asc':
-          return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-        case 'createdAt:desc':
-        default:
-          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-      }
-    });
-
-    const total = filtered.length;
-    const totalPages = Math.ceil(total / limit) || 1;
-    const paginated = filtered.slice((page - 1) * limit, page * limit);
-
     return NextResponse.json({
-      data: paginated,
+      data: directoryResult.data,
       projects: projectsList,
-      total,
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages,
-      },
+      total: directoryResult.total,
+      allCount: directoryResult.allCount,
+      stats: directoryResult.stats,
+      pagination: directoryResult.pagination,
     });
   } catch (error: any) {
     return NextResponse.json(

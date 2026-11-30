@@ -9,6 +9,11 @@ interface ProjectTypologyFiltersProps {
   onSelect: (key: string) => void;
 }
 
+/**
+ * BHK Selection Tabs for the Floor Plans & Pricing section.
+ * Clean Great Homes segmented/underline tab bar with full keyboard navigation
+ * and smooth horizontal scroll on narrow mobile viewports.
+ */
 export function ProjectTypologyFilters({
   filters,
   selectedKey,
@@ -16,7 +21,6 @@ export function ProjectTypologyFilters({
 }: ProjectTypologyFiltersProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // If there is only 'ALL' or no filters, no filter row needed
   if (filters.length <= 1) {
     return null;
   }
@@ -39,7 +43,6 @@ export function ProjectTypologyFilters({
       const nextFilter = filters[nextIndex];
       onSelect(nextFilter.key);
 
-      // Focus the new tab
       const buttons = containerRef.current?.querySelectorAll<HTMLButtonElement>('button[role="tab"]');
       if (buttons && buttons[nextIndex]) {
         buttons[nextIndex].focus();
@@ -51,8 +54,8 @@ export function ProjectTypologyFilters({
     <div
       ref={containerRef}
       role="tablist"
-      aria-label="Filter configurations by typology"
-      className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar select-none"
+      aria-label="Select configuration category"
+      className="flex items-center gap-2 overflow-x-auto overscroll-x-contain pb-1 border-b border-[var(--color-border)] [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden select-none"
     >
       {filters.map((filter, idx) => {
         const isSelected = selectedKey === filter.key;
@@ -66,20 +69,28 @@ export function ProjectTypologyFilters({
             tabIndex={isSelected ? 0 : -1}
             onClick={() => onSelect(filter.key)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={`px-4 py-2 text-xs font-display font-semibold rounded-full transition-all whitespace-nowrap cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#E85D3F] ${
+            className={`relative px-3.5 sm:px-4 py-2.5 min-h-[42px] text-xs sm:text-sm font-display font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded-t-lg focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#E85D3F] ${
               isSelected
-                ? 'bg-[#E85D3F] text-white shadow-xs border border-[#E85D3F]'
-                : 'bg-white text-[#111111]/80 hover:text-[#111111] hover:bg-black/[0.04] border border-[var(--color-border)]'
+                ? 'text-[#E85D3F] bg-[#E85D3F]/[0.05]'
+                : 'text-[#111111]/70 hover:text-[#111111] hover:bg-black/[0.03]'
             }`}
           >
             <span>{filter.label}</span>
             <span
-              className={`ml-1.5 text-[11px] tabular-nums ${
-                isSelected ? 'text-white/90' : 'text-[#111111]/50'
+              className={`ml-1.5 text-[11px] font-medium tabular-nums ${
+                isSelected ? 'text-[#E85D3F]/85' : 'text-[#111111]/45'
               }`}
             >
               ({filter.count})
             </span>
+
+            {/* Active bottom indicator bar */}
+            {isSelected && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-0.5 bg-[#E85D3F] rounded-full"
+              />
+            )}
           </button>
         );
       })}

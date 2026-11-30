@@ -12,6 +12,12 @@ import { rentalListingService, isKnownTestRentalListing } from '../projects/serv
 import { isKnownTestDeveloperSlug } from '../developers/services/developerService';
 import { normalizeMediaPublicUrl } from '@/src/lib/mediaUtils';
 import { deriveProjectPricingSummary } from '../projects/dto/projectDto';
+import {
+  formatBhkNumber,
+  formatTypologyLabel,
+  getTypologySortOrder,
+  resolveConfigurationTypology,
+} from '../projects/typology';
 
 export interface UniversalSearchResultItem {
   id: string;
@@ -55,14 +61,25 @@ function formatPropertyTypeLabel(pt?: string | null): string {
   const map: Record<string, string> = {
     APARTMENT: 'Apartment',
     VILLA: 'Villa',
+    BUNGALOW: 'Bungalow',
     PLOT: 'Plot',
     COMMERCIAL: 'Commercial',
     PENTHOUSE: 'Penthouse',
     DUPLEX: 'Duplex',
     INDEPENDENT_HOUSE: 'Independent House',
     STUDIO: 'Studio',
+    OTHER: 'Residence',
   };
   return map[pt.toUpperCase()] || pt.charAt(0).toUpperCase() + pt.slice(1).toLowerCase().replace(/_/g, ' ');
+}
+
+function normalizeRequestedTypologies(types: string[]): Set<string> {
+  const normalized = new Set<string>();
+  for (const t of types) {
+    const upper = t.toUpperCase();
+    normalized.add(upper === 'FLAT' ? 'APARTMENT' : upper);
+  }
+  return normalized;
 }
 
 function formatIndianPriceCompact(price: number): string {
@@ -86,6 +103,34 @@ export class SearchService {
     limit = 20
   ): Promise<SearchResponseDto> {
     const intent = searchParser.parse(rawQuery, mode);
+
+    // If the user explicitly queried an invalid non-half-step BHK (e.g. "2.3 BHK" or "3.7 BHK flat")
+    // with no valid BHK constraint, fail closed with 0 results rather than rounding or ignoring the BHK term.
+    if (
+      intent.invalidBhkTerms &&
+      intent.invalidBhkTerms.length > 0 &&
+      intent.bhk.length === 0 &&
+      intent.bhkMin === undefined
+    ) {
+      return {
+        query: rawQuery,
+        intent,
+        suggestions: {
+          projects: [],
+          locations: [],
+          developers: [],
+          resales: [],
+          rentals: [],
+        },
+        results: [],
+        pagination: {
+          page,
+          limit,
+          total: 0,
+          totalPages: 1,
+        },
+      };
+    }
 
     const [projects, developers, locations, resales, rentals] = await Promise.all([
       projectRepository.list({ lifecycleStatus: 'PUBLISHED', isPublished: true }),
@@ -182,18 +227,50 @@ export class SearchService {
         }
       }
 
+      const resolvedConfigTypologies = Array.from(
+        new Set(configs.map((c) => resolveConfigurationTypology(c.typology, p.propertyType)))
+      ).sort((a, b) => getTypologySortOrder(a) - getTypologySortOrder(b));
+
       if (intent.bhk.length > 0) {
-        const hasBhk = configs.some((c) => c.bedroomCount !== null && intent.bhk.includes(c.bedroomCount));
+        const hasBhk = configs.some(
+          (c) => typeof c.bedroomCount === 'number' && intent.bhk.includes(c.bedroomCount)
+        );
         if (hasBhk) {
           score += 40;
         } else {
           score -= 30;
         }
+      } else if (typeof intent.bhkMin === 'number') {
+        const hasMinBhk = configs.some(
+          (c) => typeof c.bedroomCount === 'number' && c.bedroomCount >= intent.bhkMin!
+        );
+        if (hasMinBhk) {
+          score += 35;
+        } else {
+          score -= 25;
+        }
       }
 
       if (intent.propertyTypes.length > 0) {
-        if (p.propertyType && intent.propertyTypes.includes(p.propertyType as any)) {
-          score += 25;
+        const requestedTypes = normalizeRequestedTypologies(intent.propertyTypes);
+        const matchesProjectType = Boolean(p.propertyType && requestedTypes.has(p.propertyType.toUpperCase()));
+        const matchesConfigTypology = resolvedConfigTypologies.some((t) => requestedTypes.has(t));
+        if (matchesConfigTypology || matchesProjectType) {
+          score += 35;
+          // Exact BHK + Typology combination bonus (e.g. "4 BHK Penthouse", "3 BHK Duplex")
+          if (
+            intent.bhk.length > 0 &&
+            configs.some(
+              (c) =>
+                typeof c.bedroomCount === 'number' &&
+                intent.bhk.includes(c.bedroomCount) &&
+                requestedTypes.has(resolveConfigurationTypology(c.typology, p.propertyType))
+            )
+          ) {
+            score += 20;
+          }
+        } else {
+          score -= 25;
         }
       }
 
@@ -226,11 +303,15 @@ export class SearchService {
         (loc?.name || '').toLowerCase().includes(queryLower);
 
       if (include && (intent.mode === 'ALL' || intent.mode === 'PROJECTS')) {
+        const typologySummaryLabel =
+          resolvedConfigTypologies.length > 0
+            ? resolvedConfigTypologies.slice(0, 2).map((t) => formatTypologyLabel(t)).join(' • ')
+            : formatPropertyTypeLabel(p.propertyType);
         const item: UniversalSearchResultItem = {
           id: p.id,
           type: 'PROJECT',
           title: p.name,
-          subtitle: `${formatPropertyTypeLabel(p.propertyType)} • ${loc?.name || 'Kolkata'}`,
+          subtitle: `${typologySummaryLabel} • ${loc?.name || 'Kolkata'}`,
           slug: p.slug,
           url: `/projects/${p.slug}`,
           imageUrl: normalizeMediaPublicUrl(featuredImg?.url) || undefined,
@@ -356,7 +437,15 @@ export class SearchService {
         if (intent.projectQuery && rProjName.toLowerCase().includes(intent.projectQuery.toLowerCase())) {
           score += 55;
         }
-        if (intent.bhk.length > 0 && intent.bhk.includes(r.bedroomCount)) score += 35;
+        if (intent.bhk.length > 0 && typeof r.bedroomCount === 'number' && intent.bhk.includes(r.bedroomCount)) {
+          score += 35;
+        } else if (typeof intent.bhkMin === 'number' && typeof r.bedroomCount === 'number' && r.bedroomCount >= intent.bhkMin) {
+          score += 30;
+        }
+        if (intent.propertyTypes.length > 0) {
+          const requestedTypes = normalizeRequestedTypologies(intent.propertyTypes);
+          if (r.propertyType && requestedTypes.has(r.propertyType.toUpperCase())) score += 25;
+        }
         if (intent.budgetMax && r.askingPrice <= intent.budgetMax) score += 25;
         if (queryLower && haystack.includes(queryLower)) score += 40;
         else if (queryTokens.length > 0 && queryTokens.some(t => haystack.includes(t))) score += 25;
@@ -364,7 +453,10 @@ export class SearchService {
         const includeResale = !queryLower || score > 0;
         if (!includeResale) continue;
 
-        const baseConfig = r.configuration?.trim() || `${r.bedroomCount} BHK ${propTypeLabel}`;
+        const formattedBhk = formatBhkNumber(r.bedroomCount);
+        const baseConfig =
+          r.configuration?.trim() ||
+          (formattedBhk ? `${formattedBhk} BHK ${propTypeLabel}` : propTypeLabel);
         const title = rProjName
           ? `${baseConfig} in ${rProjName}`
           : rLocName
@@ -383,7 +475,7 @@ export class SearchService {
           priceDisplay: formatIndianPriceCompact(r.askingPrice),
           locationName: rLocName || undefined,
           propertyType: propTypeLabel,
-          bhk: `${r.bedroomCount} BHK`,
+          bhk: formattedBhk ? `${formattedBhk} BHK` : propTypeLabel === 'Studio' ? 'Studio' : undefined,
           score: score || 10,
         };
         results.push(item);
@@ -431,7 +523,15 @@ export class SearchService {
         if (intent.projectQuery && rtProjName.toLowerCase().includes(intent.projectQuery.toLowerCase())) {
           score += 55;
         }
-        if (intent.bhk.length > 0 && intent.bhk.includes(rt.bedroomCount)) score += 35;
+        if (intent.bhk.length > 0 && typeof rt.bedroomCount === 'number' && intent.bhk.includes(rt.bedroomCount)) {
+          score += 35;
+        } else if (typeof intent.bhkMin === 'number' && typeof rt.bedroomCount === 'number' && rt.bedroomCount >= intent.bhkMin) {
+          score += 30;
+        }
+        if (intent.propertyTypes.length > 0) {
+          const requestedTypes = normalizeRequestedTypologies(intent.propertyTypes);
+          if (rt.propertyType && requestedTypes.has(rt.propertyType.toUpperCase())) score += 25;
+        }
         if (intent.budgetMax && rt.monthlyRent <= intent.budgetMax) score += 25;
         if (queryLower && haystack.includes(queryLower)) score += 40;
         else if (queryTokens.length > 0 && queryTokens.some(t => haystack.includes(t))) score += 25;
@@ -439,7 +539,10 @@ export class SearchService {
         const includeRental = !queryLower || score > 0;
         if (!includeRental) continue;
 
-        const baseConfig = rt.configuration?.trim() || `${rt.bedroomCount} BHK ${propTypeLabel}`;
+        const formattedBhk = formatBhkNumber(rt.bedroomCount);
+        const baseConfig =
+          rt.configuration?.trim() ||
+          (formattedBhk ? `${formattedBhk} BHK ${propTypeLabel}` : propTypeLabel);
         const title = rtProjName
           ? `${baseConfig} in ${rtProjName}`
           : rtLocName
@@ -458,7 +561,7 @@ export class SearchService {
           priceDisplay: `₹${rt.monthlyRent.toLocaleString('en-IN')} / mo`,
           locationName: rtLocName || undefined,
           propertyType: propTypeLabel,
-          bhk: `${rt.bedroomCount} BHK`,
+          bhk: formattedBhk ? `${formattedBhk} BHK` : propTypeLabel === 'Studio' ? 'Studio' : undefined,
           score: score || 10,
         };
         results.push(item);

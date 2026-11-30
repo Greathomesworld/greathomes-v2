@@ -101,8 +101,7 @@ export async function generateMetadata(
 
   const hasFloorPlans = Boolean(
     project.configurations?.some((c) => Boolean(c.floorPlans && c.floorPlans.length > 0)) ||
-      project.media?.some((m) => m.category === 'FLOOR_PLAN') ||
-      (project.configurations?.length ?? 0) > 0
+      project.media?.some((m) => m.category === 'FLOOR_PLANS')
   );
 
   const projectPropertyTypes = project.propertyType ? [project.propertyType] : undefined;
@@ -337,6 +336,8 @@ export default async function ProjectDetailPage(
                 projectName={project.name}
                 projectSlug={project.slug}
                 locationName={project.location.name}
+                propertyType={project.propertyType}
+                projectPriceOnRequest={Boolean(project.priceOnRequest)}
               />
 
               {/* Resale Intelligence Section (published current-project listings only) */}
@@ -460,6 +461,8 @@ export default async function ProjectDetailPage(
         projectName={project.name}
         projectSlug={project.slug}
         locationName={project.location.name}
+        propertyType={project.propertyType}
+        projectPriceOnRequest={Boolean(project.priceOnRequest)}
       />
       </div>
     </ProjectInteractionProvider>

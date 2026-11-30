@@ -9,6 +9,8 @@ import {
   ProjectConsideration,
   ConsiderationSection,
 } from "../projects/entities";
+import type { ProjectConfigurationAvailability } from "../projects/dto/newBookingDto";
+import type { UpsertConfigurationAvailabilityInput } from "../projects/repositories/newBookingRepository";
 
 export interface ProjectFilterOptions {
   status?: string;
@@ -41,6 +43,21 @@ export interface ProjectConfigurationRepository {
   findById(id: string): Promise<ProjectConfiguration | null>;
   create(config: Omit<ProjectConfiguration, 'id' | 'createdAt' | 'updatedAt'>): Promise<ProjectConfiguration>;
   update(id: string, config: Partial<ProjectConfiguration>): Promise<ProjectConfiguration | null>;
+  createWithAvailability?(
+    config: Omit<ProjectConfiguration, 'id' | 'createdAt' | 'updatedAt'>,
+    availabilityInput: Omit<UpsertConfigurationAvailabilityInput, 'configurationId'>
+  ): Promise<{
+    configuration: ProjectConfiguration;
+    availability: ProjectConfigurationAvailability;
+  }>;
+  updateWithAvailability?(
+    id: string,
+    config: Partial<ProjectConfiguration>,
+    availabilityInput?: Omit<UpsertConfigurationAvailabilityInput, 'configurationId'>
+  ): Promise<{
+    configuration: ProjectConfiguration | null;
+    availability: ProjectConfigurationAvailability | null;
+  }>;
   delete(id: string): Promise<boolean>;
   findDuplicates(projectId: string, name: string, excludeId?: string): Promise<ProjectConfiguration[]>;
 }

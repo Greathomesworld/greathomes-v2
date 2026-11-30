@@ -28,6 +28,7 @@ import {
 import { getEligibleResaleListings } from '../viewModels/projectSectionEligibility';
 import { generateNewListingSlug } from './listingSlugGenerator';
 import { parseListingDate } from './listingDateNormalizer';
+import { isPostgresConfigured } from '@/src/db/client';
 import { normalizeMediaPublicUrl } from '@/src/lib/mediaUtils';
 import {
   projectRepository,
@@ -877,7 +878,7 @@ export class ResaleListingService {
   public async getPublishedListingsRaw(): Promise<any[]> {
     const isPg =
       this.projService === projectIntelligenceService &&
-      Boolean(process.env.DATABASE_URL && process.env.PERSISTENCE_PROVIDER === 'postgres');
+      isPostgresConfigured();
     const now = Date.now();
     if (isPg && this.pgPublishedCache && this.pgPublishedCache.expiresAt > now) {
       return this.pgPublishedCache.data;

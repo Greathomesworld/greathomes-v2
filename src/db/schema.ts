@@ -107,7 +107,8 @@ export const projectConfigurations = pgTable('project_configurations', {
   id: uuid('id').primaryKey().defaultRandom(),
   projectId: uuid('project_id').references(() => projects.id).notNull(),
   name: text('name').notNull(),
-  bedroomCount: integer('bedroom_count'),
+  bedroomCount: decimal('bedroom_count', { precision: 4, scale: 1 }),
+  typology: text('typology').default('APARTMENT').notNull(),
   carpetArea: decimal('carpet_area', { precision: 12, scale: 2 }),
   builtUpArea: decimal('built_up_area', { precision: 12, scale: 2 }),
   superBuiltUpArea: decimal('super_built_up_area', { precision: 12, scale: 2 }),
@@ -119,6 +120,7 @@ export const projectConfigurations = pgTable('project_configurations', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
   unique('project_configurations_project_id_id_unique').on(table.projectId, table.id),
+  index('idx_project_configurations_typology_bhk').on(table.typology, table.bedroomCount),
 ]);
 
 // Project RERA

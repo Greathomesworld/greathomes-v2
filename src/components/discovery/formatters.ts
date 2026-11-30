@@ -67,8 +67,12 @@ export function formatPropertyType(type?: string | null): string {
   switch (type.toUpperCase()) {
     case 'APARTMENT':
       return 'Apartment';
+    case 'STUDIO':
+      return 'Studio';
     case 'VILLA':
       return 'Villa';
+    case 'BUNGALOW':
+      return 'Bungalow';
     case 'INDEPENDENT_HOUSE':
       return 'Independent House';
     case 'PLOT':
@@ -77,6 +81,8 @@ export function formatPropertyType(type?: string | null): string {
       return 'Duplex';
     case 'PENTHOUSE':
       return 'Penthouse';
+    case 'OTHER':
+      return 'Residence';
     default:
       return type.replace(/_/g, ' ');
   }
@@ -271,7 +277,7 @@ export function formatListingDisplayTitle(params: {
       cleaned = cleaned.replace(new RegExp(escapedProj, 'gi'), '');
     }
     cleaned = cleaned
-      .replace(/\b\d+\s*bhk\b/gi, '')
+      .replace(/\b\d+(?:\.\d+)?\s*bhk\b/gi, '')
       .replace(/\b(resale|rental|rent|for\s+sale|for\s+rent|flat|apartment|unit|in|at)\b/gi, '')
       .replace(/[-–—·,()/]+/g, ' ')
       .replace(/\s+/g, ' ')

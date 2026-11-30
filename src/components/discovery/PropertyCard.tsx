@@ -20,6 +20,8 @@ import {
 import { ListingImage } from './ListingImage';
 import { formatProjectLocationShortLabel } from '@/src/domain/projects/viewModels/projectLocationViewModel';
 import { AddToCompareButton } from '@/src/components/comparison/AddToCompareButton';
+import { formatNewBookingConfigurationSummary } from '@/src/components/projects/typologies/typologyModel';
+import { formatBhkNumber } from '@/src/domain/projects/typology';
 
 interface PropertyCardProps {
   item: PropertyDiscoveryCardDto | RentDiscoveryCardDto | ProjectDiscoveryCardDto;
@@ -47,8 +49,18 @@ function NewBookingCard({ item, id }: { item: NewBookingDiscoveryCardDto; id?: s
   const targetUrl = `/projects/${projectSlug}`;
   const locationLabel = formatProjectLocationShortLabel(item.project?.location);
   const devName = item.project?.developer?.name;
-  const bhkLabel = typeof item.bedroomCount === 'number' && item.bedroomCount > 0 ? `${item.bedroomCount} BHK` : null;
-  const configSummary = [bhkLabel, item.configurationName].filter(Boolean).join(' · ');
+  const bhkLabel =
+    typeof item.bedroomCount === 'number' && item.bedroomCount > 0
+      ? `${formatBhkNumber(item.bedroomCount)} BHK`
+      : item.typology === 'STUDIO'
+      ? 'Studio'
+      : null;
+  const configSummary = formatNewBookingConfigurationSummary({
+    configurationName: item.configurationName,
+    typology: item.typology,
+    bedroomCount: item.bedroomCount,
+    carpetArea: item.carpetArea,
+  });
   const areaSummary = formatArea(item.carpetArea);
   const isPor = Boolean(item.priceOnRequest) || !(item.price > 0);
 
@@ -56,7 +68,7 @@ function NewBookingCard({ item, id }: { item: NewBookingDiscoveryCardDto; id?: s
     <Link
       href={targetUrl}
       id={id || `card-nb-${item.id}`}
-      aria-label={`${bhkLabel ? `${bhkLabel} ` : ''}New Booking at ${item.project?.name || item.configurationName}`}
+      aria-label={`${bhkLabel ? `${bhkLabel} ` : ''}New Booking at ${item.project?.name || configSummary}`}
       className="group flex flex-col h-full bg-white border border-[rgba(17,17,17,0.08)] rounded-xl overflow-hidden hover:border-[rgba(17,17,17,0.2)] hover:shadow-md transition-all duration-200 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
     >
       <article className="flex flex-col flex-grow">
@@ -64,7 +76,7 @@ function NewBookingCard({ item, id }: { item: NewBookingDiscoveryCardDto; id?: s
         <div className="relative aspect-[16/10] bg-neutral-100 overflow-hidden">
           <ListingImage
             src={item.featuredImageUrl}
-            alt={item.configurationName}
+            alt={item.project?.name ? `${item.project.name} - ${configSummary}` : configSummary}
             fallbackType="project"
           />
           
@@ -101,7 +113,7 @@ function NewBookingCard({ item, id }: { item: NewBookingDiscoveryCardDto; id?: s
             <div className="flex items-start justify-between gap-2.5">
               <div className="min-w-0 flex-1">
                 <h3 className="font-display font-semibold text-base text-[#111111] group-hover:text-[#E85D3F] transition-colors line-clamp-1 leading-snug">
-                  {item.project?.name || item.configurationName}
+                  {item.project?.name || configSummary}
                 </h3>
                 <p className="text-xs text-neutral-500 line-clamp-1 mt-0.5 leading-tight">
                   {[devName ? `by ${devName}` : null, locationLabel].filter(Boolean).join(' · ')}
@@ -405,7 +417,17 @@ function ProjectCard({ item, id }: { item: ProjectDiscoveryCardDto; id?: string 
   const targetUrl = `/projects/${item.slug}`;
   const locationLabel = formatProjectLocationShortLabel(item.location);
   const devName = item.developer?.name;
-  const configText = item.bhkSummary?.length > 0 ? `${item.bhkSummary.join(', ')} BHK` : 'Configurations Available';
+  const hasStudio = Boolean(item.typologies?.includes('STUDIO'));
+  const bhkParts: string[] = [];
+  if (hasStudio) bhkParts.push('Studio');
+  if (item.bhkSummary?.length > 0) {
+    bhkParts.push(`${item.bhkSummary.map((b) => formatBhkNumber(b)).join(', ')} BHK`);
+  }
+  const configText = bhkParts.length > 0 ? bhkParts.join(', ') : 'Configurations Available';
+  const typologyDisplayList =
+    item.typologies && item.typologies.length > 0
+      ? item.typologies
+      : item.propertyTypes;
   const hasStartingPrice = Boolean(!item.priceOnRequest && item.startingPrice && item.startingPrice > 0);
 
   return (
@@ -459,10 +481,10 @@ function ProjectCard({ item, id }: { item: ProjectDiscoveryCardDto; id?: string 
               </p>
             </div>
 
-            <div className="py-2 px-2.5 bg-[#FAFAF8] rounded-lg border border-[rgba(17,17,17,0.06)] text-xs text-neutral-700 flex items-center justify-between">
-              <span className="font-medium text-neutral-900">{configText}</span>
-              <span className="text-neutral-500">
-                {item.propertyTypes?.map(formatPropertyType).join(', ') || 'Residences'}
+            <div className="py-2 px-2.5 bg-[#FAFAF8] rounded-lg border border-[rgba(17,17,17,0.06)] text-xs text-neutral-700 flex items-center justify-between gap-2">
+              <span className="font-medium text-neutral-900 truncate">{configText}</span>
+              <span className="text-neutral-500 truncate">
+                {typologyDisplayList?.map(formatPropertyType).join(', ') || 'Residences'}
               </span>
             </div>
           </div>

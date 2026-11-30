@@ -1,4 +1,4 @@
-import type { getDb } from '../db/client';
+import { getDb, isPostgresPersistenceEnabled, isPreviewOrProdDeployment } from '../db/client.ts';
 
 export type DbClient = NonNullable<ReturnType<typeof getDb>>;
 
@@ -31,18 +31,40 @@ export function isPersistenceUnavailableError(
   return false;
 }
 
+export class SchemaMigrationPendingError extends Error {
+  public readonly statusCode: number = 503;
+  public readonly code: string = 'SCHEMA_MIGRATION_PENDING';
+  public readonly requiredMigration: string;
+
+  constructor(
+    message: string = 'Database schema migration is pending. Configuration writes are blocked to prevent data loss.',
+    requiredMigration: string = '0014_structured_typology_architecture'
+  ) {
+    super(message);
+    this.name = 'SchemaMigrationPendingError';
+    this.requiredMigration = requiredMigration;
+  }
+}
+
+export function isSchemaMigrationPendingError(
+  err: unknown
+): err is SchemaMigrationPendingError {
+  if (err instanceof SchemaMigrationPendingError) {
+    return true;
+  }
+  if (
+    err &&
+    typeof err === 'object' &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'SCHEMA_MIGRATION_PENDING'
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function isPreviewOrProductionEnvironment(): boolean {
-  const vercelEnv = (process.env.VERCEL_ENV || '').trim().toLowerCase();
-  const appEnv = (process.env.APP_ENV || process.env.GH_DEPLOYMENT_ENV || '').trim().toLowerCase();
-  const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
-  return (
-    vercelEnv === 'production' ||
-    vercelEnv === 'preview' ||
-    appEnv === 'production' ||
-    appEnv === 'preview' ||
-    appEnv === 'staging' ||
-    nodeEnv === 'production'
-  );
+  return isPreviewOrProdDeployment();
 }
 
 export function isStrictTestEnvironment(): boolean {
@@ -61,6 +83,92 @@ export function isStrictTestEnvironment(): boolean {
     return false;
   }
   return true;
+}
+
+/**
+ * Obtains a guaranteed non-null PostgreSQL Drizzle client for PostgreSQL repositories.
+ * Never silently returns null or masquerades an uninitialized database as an empty dataset.
+ */
+export function requirePostgresDb(domain: string): DbClient {
+  let db: ReturnType<typeof getDb> = null;
+  try {
+    db = getDb();
+  } catch (err: unknown) {
+    if (isPersistenceUnavailableError(err)) {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('FATAL SAFETY GUARD')) {
+      throw new PersistenceUnavailableError(
+        `${domain} persistence blocked by safety guard: non-production runtime cannot connect to the Production database.`
+      );
+    }
+    throw new PersistenceUnavailableError(
+      `${domain} persistence is temporarily unavailable. Database connection could not be initialized.`
+    );
+  }
+
+  if (!db) {
+    throw new PersistenceUnavailableError(
+      `${domain} persistence is temporarily unavailable. PostgreSQL database instance is not initialized.`
+    );
+  }
+
+  return db;
+}
+
+/**
+ * Creates a dynamically routed repository proxy backed by the centralized
+ * isPostgresPersistenceEnabled() policy, caching Postgres and Memory singletons
+ * separately on globalThis so runtime or test environment changes never cause
+ * stale split-brain singletons.
+ */
+export function createDualPersistenceRepository<T extends object>(options: {
+  key: string;
+  createPostgres: () => T;
+  createMemory: () => T;
+}): T {
+  const globalStore = globalThis as unknown as Record<string, unknown>;
+  const pgKey = `__ghRepoPg_${options.key}`;
+  const memKey = `__ghRepoMem_${options.key}`;
+
+  const resolveActive = (): T => {
+    const usePostgres = isPostgresPersistenceEnabled();
+    if (usePostgres) {
+      if (!globalStore[pgKey]) {
+        globalStore[pgKey] = options.createPostgres();
+      }
+      return globalStore[pgKey] as T;
+    }
+    if (!globalStore[memKey]) {
+      globalStore[memKey] = options.createMemory();
+    }
+    return globalStore[memKey] as T;
+  };
+
+  return new Proxy({} as T, {
+    get(_target, prop, receiver) {
+      const active = resolveActive();
+      const value = Reflect.get(active, prop, receiver);
+      return typeof value === 'function' ? value.bind(active) : value;
+    },
+    set(_target, prop, value) {
+      const active = resolveActive();
+      return Reflect.set(active, prop, value);
+    },
+    has(_target, prop) {
+      return Reflect.has(resolveActive(), prop);
+    },
+    deleteProperty(_target, prop) {
+      return Reflect.deleteProperty(resolveActive(), prop);
+    },
+    ownKeys() {
+      return Reflect.ownKeys(resolveActive());
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      return Reflect.getOwnPropertyDescriptor(resolveActive(), prop);
+    },
+  });
 }
 
 export interface GuardedBackendOptions {
@@ -86,8 +194,8 @@ export function resolveGuardedPersistenceBackend(
     );
   }
 
-  // Preview and Production must always require explicit PostgreSQL configuration
-  if (isPreviewOrProductionEnvironment() && provider !== 'postgres') {
+  // Preview and Production strictly prohibit memory mode and fail closed without PostgreSQL
+  if (isPreviewOrProductionEnvironment() && provider === 'memory') {
     throw new PersistenceUnavailableError(
       `${options.domain} persistence is unavailable: PostgreSQL persistence is required in preview and production environments.`
     );
@@ -106,7 +214,13 @@ export function resolveGuardedPersistenceBackend(
   let db: ReturnType<typeof getDb> = null;
   try {
     db = options.dbResolver();
-  } catch {
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('FATAL SAFETY GUARD')) {
+      throw new PersistenceUnavailableError(
+        `${options.domain} persistence blocked by safety guard: non-production runtime cannot connect to the Production database.`
+      );
+    }
     throw new PersistenceUnavailableError(
       `${options.domain} persistence is temporarily unavailable. Database connection could not be established.`
     );
@@ -114,6 +228,13 @@ export function resolveGuardedPersistenceBackend(
 
   if (db) {
     return { mode: 'postgres', db };
+  }
+
+  // Preview and Production must never fall back to memory when PostgreSQL is unavailable
+  if (isPreviewOrProductionEnvironment()) {
+    throw new PersistenceUnavailableError(
+      `${options.domain} persistence is unavailable: PostgreSQL persistence is required in preview and production environments.`
+    );
   }
 
   // Explicit postgres mode must never fall back to memory even in test environments

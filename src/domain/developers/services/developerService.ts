@@ -292,8 +292,8 @@ export class DeveloperService {
     }
 
     // 3. Cascade delete dependent developer_seo records
-    if (process.env.PERSISTENCE_PROVIDER === 'postgres') {
-      const { getDb } = await import('@/src/db/client');
+    const { isPostgresPersistenceEnabled, getDb } = await import('@/src/db/client');
+    if (isPostgresPersistenceEnabled()) {
       const { developerSeo } = await import('@/src/db/schema');
       const { eq } = await import('drizzle-orm');
       const db = getDb();

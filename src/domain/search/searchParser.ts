@@ -1,4 +1,5 @@
 import type { SearchIntent, SearchMode, TransactionIntent, ProjectStageOrStatus, PropertyType } from './searchIntent';
+import { isValidHalfBedroomIncrement, normalizeBhk } from '../projects/typology';
 
 function parseIndianAmount(amountStr: string, unitStr: string): number {
   const num = parseFloat(amountStr);
@@ -81,34 +82,71 @@ export class SearchParser {
       }
     }
 
-    // 2. BHK Intelligence
-    // Distinguish "3 BHK" from "3 towers" or "3 floors" or "3 acres"
-    const multiBhkMatch = normalized.match(/\b([1-5])\s*(?:and|&|or|,|\/)\s*([1-5])\s*(?:bhk|bed|bedroom)\b/);
+    // 2. BHK Intelligence (supports integer and half-bedroom fractional values, e.g. 2.5 BHK, 3.5 BHK, 4.5 BHK)
+    // Never silently rounds invalid fractions like 1.2 or 3.7, and keeps "3 BHK" distinct from "3.5 BHK".
+    const invalidBhkTerms: string[] = [];
+    const multiBhkMatch = normalized.match(
+      /\b(\d+(?:\.\d+)?)\s*(?:and|&|or|,|\/)\s*(\d+(?:\.\d+)?)\s*(?:bhk|bed|bedroom|bedrooms)\b/
+    );
     if (multiBhkMatch) {
-      intent.bhk = [parseInt(multiBhkMatch[1], 10), parseInt(multiBhkMatch[2], 10)].sort((a, b) => a - b);
-      intent.parsedTerms.bhk = intent.bhk;
-    } else {
-      const bhkMatches = normalized.match(/\b([1-5])\s*(?:bhk|bed|bedroom)\b/g);
-      if (bhkMatches) {
-        const bhks = bhkMatches.map((m) => {
-          const num = m.match(/[1-5]/);
-          return num ? parseInt(num[0], 10) : null;
-        }).filter((n): n is number => n !== null);
-        intent.bhk = Array.from(new Set(bhks));
+      const validMulti: number[] = [];
+      for (const rawNum of [multiBhkMatch[1], multiBhkMatch[2]]) {
+        const parsed = normalizeBhk(rawNum);
+        if (parsed !== null && isValidHalfBedroomIncrement(parsed)) {
+          validMulti.push(parsed);
+        } else {
+          invalidBhkTerms.push(`${rawNum} bhk`);
+        }
+      }
+      if (validMulti.length > 0) {
+        intent.bhk = Array.from(new Set(validMulti)).sort((a, b) => a - b);
         intent.parsedTerms.bhk = intent.bhk;
-      } else if (/\b(three|four|five|one|two)\s*(?:bhk|bed|bedroom)\b/.test(normalized)) {
-        if (/one/.test(normalized)) intent.bhk.push(1);
-        if (/two/.test(normalized)) intent.bhk.push(2);
-        if (/three/.test(normalized)) intent.bhk.push(3);
-        if (/four/.test(normalized)) intent.bhk.push(4);
-        if (/five/.test(normalized)) intent.bhk.push(5);
+      }
+    } else {
+      const bhkMatches = normalized.match(/\b(\d+(?:\.\d+)?)\s*(?:bhk|bed|bedroom|bedrooms)\b/g);
+      if (bhkMatches) {
+        const validBhks: number[] = [];
+        for (const m of bhkMatches) {
+          const numMatch = m.match(/\d+(?:\.\d+)?/);
+          const rawNum = numMatch ? numMatch[0] : m;
+          const parsed = numMatch ? normalizeBhk(numMatch[0]) : null;
+          if (parsed !== null && isValidHalfBedroomIncrement(parsed)) {
+            validBhks.push(parsed);
+          } else {
+            invalidBhkTerms.push(`${rawNum} bhk`);
+          }
+        }
+        if (validBhks.length > 0) {
+          intent.bhk = Array.from(new Set(validBhks)).sort((a, b) => a - b);
+          intent.parsedTerms.bhk = intent.bhk;
+        }
+      } else if (/\b(three|four|five|one|two)\s*(?:bhk|bed|bedroom|bedrooms)\b/.test(normalized)) {
+        if (/\bone\b/.test(normalized)) intent.bhk.push(1);
+        if (/\btwo\b/.test(normalized)) intent.bhk.push(2);
+        if (/\bthree\b/.test(normalized)) intent.bhk.push(3);
+        if (/\bfour\b/.test(normalized)) intent.bhk.push(4);
+        if (/\bfive\b/.test(normalized)) intent.bhk.push(5);
+        intent.bhk = Array.from(new Set(intent.bhk)).sort((a, b) => a - b);
         intent.parsedTerms.bhk = intent.bhk;
       }
     }
 
-    if (/\b3\+\s*bhk\b/.test(normalized) || /\b3\s*bhk\s*(?:and above|plus|\+)\b/.test(normalized)) {
-      intent.bhkMin = 3;
-      intent.parsedTerms.bhkMin = 3;
+    const bhkMinMatch =
+      normalized.match(/\b(\d+(?:\.\d+)?)\+\s*(?:bhk|bed|bedroom|bedrooms)\b/) ||
+      normalized.match(/\b(\d+(?:\.\d+)?)\s*(?:bhk|bed|bedroom|bedrooms)\s*(?:and above|plus|\+)\b/);
+    if (bhkMinMatch) {
+      const parsedMin = normalizeBhk(bhkMinMatch[1]);
+      if (parsedMin !== null && isValidHalfBedroomIncrement(parsedMin)) {
+        intent.bhkMin = parsedMin;
+        intent.parsedTerms.bhkMin = parsedMin;
+      } else {
+        invalidBhkTerms.push(`${bhkMinMatch[1]}+ bhk`);
+      }
+    }
+
+    if (invalidBhkTerms.length > 0) {
+      intent.invalidBhkTerms = Array.from(new Set(invalidBhkTerms));
+      intent.unresolvedTerms.push(...intent.invalidBhkTerms);
     }
 
     // 3. Project Stage / Status
@@ -125,12 +163,18 @@ export class SearchParser {
       intent.projectStages.push('READY TO MOVE');
     }
 
-    // 4. Property Types
+    // 4. Property Types / Structured Typologies
     if (/\b(flat|flats|apartment|apartments)\b/.test(normalized)) {
       intent.propertyTypes.push('APARTMENT', 'FLAT');
     }
+    if (/\b(studio|studios)\b/.test(normalized)) {
+      intent.propertyTypes.push('STUDIO');
+    }
     if (/\b(villa|villas)\b/.test(normalized)) {
       intent.propertyTypes.push('VILLA');
+    }
+    if (/\b(bungalow|bungalows)\b/.test(normalized)) {
+      intent.propertyTypes.push('BUNGALOW');
     }
     if (/\b(independent\s*house|house|independent)\b/.test(normalized)) {
       intent.propertyTypes.push('INDEPENDENT_HOUSE');
@@ -138,7 +182,7 @@ export class SearchParser {
     if (/\b(plot|plots|land)\b/.test(normalized)) {
       intent.propertyTypes.push('PLOT');
     }
-    if (/\b(duplex)\b/.test(normalized)) {
+    if (/\b(duplex|duplexes)\b/.test(normalized)) {
       intent.propertyTypes.push('DUPLEX');
     }
     if (/\b(penthouse|penthouses)\b/.test(normalized)) {

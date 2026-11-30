@@ -9,6 +9,10 @@ import { MediaAsset, mediaRepository } from '@/src/domain/media/repositories/med
 import { mediaProcessingService } from '@/src/domain/media/services/mediaProcessingService';
 import { auditService } from '@/src/domain/audit/auditService';
 import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/requestContext';
+import {
+  buildFloorPlanFilename,
+  resolveFloorPlanConfigLabel,
+} from '@/src/domain/projects/typology';
 
 /**
  * Helper to resolve the full floor plan gallery list for a configuration,
@@ -219,7 +223,7 @@ export async function POST(
       const rawItems = Array.isArray(body.files) ? body.files : [body];
       for (const item of rawItems) {
         if (!item.fileBase64 && !item.data) continue;
-        const filename = item.filename || `${config.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-floor-plan.png`;
+        const filename = item.filename || buildFloorPlanFilename(config, 'png');
         const mimeType = item.mimeType || 'image/png';
         const base64Str = (item.fileBase64 || item.data).replace(/^data:image\/[a-z]+;base64,/, '');
         filesToProcess.push({
@@ -284,8 +288,8 @@ export async function POST(
           avifUrl: processed.variants.avif,
           watermarkedUrl: processed.variants.watermarkedWebp,
           watermarkApplied: processed.watermarkApplied,
-          altText: item.altText || `${project.name} - ${config.name} Floor Plan`,
-          caption: item.caption || `${config.name} Floor Plan Layout`,
+          altText: item.altText || `${project.name} - ${resolveFloorPlanConfigLabel(config)} Floor Plan`,
+          caption: item.caption || `${resolveFloorPlanConfigLabel(config)} Floor Plan Layout`,
           sortOrder: isPrimaryForNewItem ? 0 : nextSortOrder++,
           isFeatured: isPrimaryForNewItem,
           processingStatus: processed.processingStatus,
@@ -332,7 +336,7 @@ export async function POST(
         action: 'CONFIGURATION_FLOOR_PLAN_UPLOAD',
         resourceType: 'CONFIGURATION_FLOOR_PLAN',
         resourceId: config.id,
-        resourceLabel: `${project.name} - ${config.name} Floor Plans`,
+        resourceLabel: `${project.name} - ${resolveFloorPlanConfigLabel(config)} Floor Plans`,
         before: { floorPlanMediaId: config.floorPlanMediaId },
         after: { floorPlanMediaId: currentPrimaryMediaId, uploadedCount: uploadedAssets.length },
         metadata: {
@@ -473,7 +477,7 @@ export async function PATCH(
           action: 'CONFIGURATION_FLOOR_PLAN_PRIMARY_CHANGED',
           resourceType: 'CONFIGURATION_FLOOR_PLAN',
           resourceId: config.id,
-          resourceLabel: `${project.name} - ${config.name} Floor Plan Primary Changed`,
+          resourceLabel: `${project.name} - ${resolveFloorPlanConfigLabel(config)} Floor Plan Primary Changed`,
           before: { primaryMediaId: config.floorPlanMediaId },
           after: { primaryMediaId: resolvedPrimaryId },
           metadata: {
@@ -523,7 +527,7 @@ export async function PATCH(
           action: 'CONFIGURATION_FLOOR_PLAN_REORDER',
           resourceType: 'CONFIGURATION_FLOOR_PLAN',
           resourceId: config.id,
-          resourceLabel: `${project.name} - ${config.name} Floor Plan Reordered`,
+          resourceLabel: `${project.name} - ${resolveFloorPlanConfigLabel(config)} Floor Plan Reordered`,
           before: null,
           after: { reorderedCount: items.length },
           metadata: {
@@ -707,7 +711,7 @@ export async function DELETE(
         action: 'CONFIGURATION_FLOOR_PLAN_DELETE',
         resourceType: 'CONFIGURATION_FLOOR_PLAN',
         resourceId: config.id,
-        resourceLabel: `${project.name} - ${config.name} Floor Plan Deleted`,
+        resourceLabel: `${project.name} - ${resolveFloorPlanConfigLabel(config)} Floor Plan Deleted`,
         before: { primaryMediaId: config.floorPlanMediaId, deletedMediaId: resolvedTargetMediaId },
         after: { primaryMediaId: newPrimaryMediaId },
         metadata: {

@@ -25,6 +25,9 @@ import {
   Users,
   UserCheck,
   BookOpen,
+  Database,
+  GitCompareArrows,
+  ClipboardList,
 } from 'lucide-react';
 
 interface SidebarItem {
@@ -32,6 +35,7 @@ interface SidebarItem {
   href: string;
   icon: React.ReactNode;
   capability?: string;
+  superAdminOnly?: boolean;
   comingSoon?: boolean;
   phaseBadge?: string;
 }
@@ -47,7 +51,7 @@ interface AdminSidebarProps {
 
 export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
   const pathname = usePathname();
-  const { role, hasCapability } = useAdminAuth();
+  const { authenticated, role, hasCapability } = useAdminAuth();
 
   const navigation: SidebarGroup[] = [
     {
@@ -240,6 +244,24 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
           icon: <ShieldCheck className="h-4 w-4" />,
           capability: 'audit.read',
         },
+        {
+          title: 'Migration Diagnostic',
+          href: '/admin/system/migration-diagnostic',
+          icon: <Database className="h-4 w-4" />,
+          superAdminOnly: true,
+        },
+        {
+          title: 'Migration Reconciliation',
+          href: '/admin/system/migration-reconciliation',
+          icon: <GitCompareArrows className="h-4 w-4" />,
+          superAdminOnly: true,
+        },
+        {
+          title: 'Recovery Planner',
+          href: '/admin/system/migration-recovery-plan',
+          icon: <ClipboardList className="h-4 w-4" />,
+          superAdminOnly: true,
+        },
       ],
     },
   ];
@@ -278,7 +300,9 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
         {navigation.map((group, groupIdx) => {
           // Filter items based on capability
           const visibleItems = group.items.filter(
-            item => !item.capability || hasCapability(item.capability as any)
+            (item) =>
+              (!item.superAdminOnly || (authenticated && role === 'SUPER_ADMIN')) &&
+              (!item.capability || hasCapability(item.capability as any))
           );
 
           if (visibleItems.length === 0) return null;

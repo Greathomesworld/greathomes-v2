@@ -1,8 +1,14 @@
 import { eq, and, or, asc, desc, inArray, sql } from 'drizzle-orm';
-import { getDb } from '@/src/db/client';
+import {
+  requirePostgresDb,
+  SchemaMigrationPendingError,
+  isSchemaMigrationPendingError,
+  type DbClient,
+} from '@/src/lib/persistenceGuard';
 import {
   projects,
   projectConfigurations,
+  projectConfigurationAvailabilities,
   projectRera,
   projectMedia,
   amenities,
@@ -11,7 +17,13 @@ import {
   projectSeo,
   developerSeo,
   developerMedia,
+  staffUsers,
 } from '@/src/db/schema';
+import type {
+  ConfigurationAvailabilityStatus,
+  ProjectConfigurationAvailability,
+} from '@/src/domain/projects/dto/newBookingDto';
+import type { UpsertConfigurationAvailabilityInput } from '@/src/domain/projects/repositories/newBookingRepository';
 import {
   Project,
   ProjectConfiguration,
@@ -20,6 +32,11 @@ import {
   Amenity,
   ProjectFaq,
 } from '@/src/domain/projects/entities';
+import {
+  deserializeBhkFromDb,
+  parseConfigurationTypology,
+  serializeBhkForDb,
+} from '@/src/domain/projects/typology';
 import { DeveloperMedia } from '@/src/domain/developers/media';
 import { DeveloperMediaRepository } from '@/src/domain/repositories/developerRepository';
 
@@ -56,15 +73,127 @@ import {
 
 const isUuid = (str: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
 
-function isMissingPriceOnRequestColumnError(err: unknown): boolean {
+function isMissingColumnError(err: unknown, columnName: string): boolean {
   if (!err || typeof err !== 'object') return false;
   const msg = String((err as any).message || '');
   const causeMsg = String((err as any).cause?.message || '');
   const code = (err as any).code || (err as any).cause?.code;
   return (
-    (code === '42703' || msg.includes('price_on_request') || causeMsg.includes('price_on_request')) &&
-    (msg.includes('price_on_request') || causeMsg.includes('price_on_request'))
+    (code === '42703' || msg.includes(columnName) || causeMsg.includes(columnName)) &&
+    (msg.includes(columnName) || causeMsg.includes(columnName))
   );
+}
+
+function isMissingPriceOnRequestColumnError(err: unknown): boolean {
+  return isMissingColumnError(err, 'price_on_request');
+}
+
+function isMissingTypologyColumnError(err: unknown): boolean {
+  return isMissingColumnError(err, 'typology');
+}
+
+function isMissingConfigSchemaColumnError(err: unknown): boolean {
+  return isMissingPriceOnRequestColumnError(err) || isMissingTypologyColumnError(err);
+}
+
+function isIntegerSyntaxErrorForFractionalBhk(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as any).code || (err as any).cause?.code;
+  const msg = String((err as any).message || '');
+  const causeMsg = String((err as any).cause?.message || '');
+  const combined = `${msg} ${causeMsg}`.toLowerCase();
+  return (
+    code === '22P02' &&
+    (combined.includes('invalid input syntax for type integer') || combined.includes('integer'))
+  );
+}
+
+export function translatePhase3ConfigWriteError(err: unknown): Error {
+  if (isSchemaMigrationPendingError(err)) {
+    return err;
+  }
+  if (isMissingTypologyColumnError(err)) {
+    return new SchemaMigrationPendingError(
+      'Configuration save blocked: database is missing the Phase 3 project_configurations.typology column. Apply migration 0014_structured_typology_architecture before creating or editing configurations.'
+    );
+  }
+  if (isIntegerSyntaxErrorForFractionalBhk(err)) {
+    return new SchemaMigrationPendingError(
+      'Configuration save blocked: database project_configurations.bedroom_count is still an integer column and cannot store fractional BHK values. Apply migration 0014_structured_typology_architecture first.'
+    );
+  }
+  if (isMissingPriceOnRequestColumnError(err)) {
+    return new SchemaMigrationPendingError(
+      'Configuration save blocked: database is missing required project_configurations.price_on_request column. Apply pending database migrations before saving configurations.',
+      '0006_price_on_request'
+    );
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+const PHASE3_WRITE_SCHEMA_CACHE_KEY = '__ghPhase3ConfigWriteSchemaReady';
+
+export function resetPhase3ConfigWriteSchemaCacheForTesting(): void {
+  const store = globalThis as unknown as Record<string, unknown>;
+  delete store[PHASE3_WRITE_SCHEMA_CACHE_KEY];
+}
+
+export async function assertPhase3ConfigWriteSchemaReady(db: DbClient): Promise<void> {
+  const store = globalThis as unknown as Record<string, unknown>;
+  if (store[PHASE3_WRITE_SCHEMA_CACHE_KEY] === true) {
+    return;
+  }
+
+  const res = await db.execute(sql`
+    SELECT column_name, data_type, numeric_precision, numeric_scale
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'project_configurations'
+      AND column_name IN ('bedroom_count', 'typology', 'price_on_request')
+  `);
+
+  const rows: Array<{
+    column_name?: string;
+    data_type?: string;
+    numeric_precision?: number | string | null;
+    numeric_scale?: number | string | null;
+  }> = Array.isArray(res)
+    ? (res as any)
+    : Array.isArray((res as any)?.rows)
+      ? (res as any).rows
+      : [];
+
+  const typologyCol = rows.find((r) => r.column_name === 'typology');
+  const bedroomCol = rows.find((r) => r.column_name === 'bedroom_count');
+  const porCol = rows.find((r) => r.column_name === 'price_on_request');
+
+  const missingOrLegacy: string[] = [];
+  if (!typologyCol) {
+    missingOrLegacy.push('project_configurations.typology column is missing');
+  }
+  if (
+    !bedroomCol ||
+    bedroomCol.data_type !== 'numeric' ||
+    Number(bedroomCol.numeric_precision) < 4 ||
+    Number(bedroomCol.numeric_scale) < 1
+  ) {
+    const foundType = bedroomCol
+      ? `${bedroomCol.data_type}${bedroomCol.numeric_precision != null ? `(${bedroomCol.numeric_precision},${bedroomCol.numeric_scale ?? 0})` : ''}`
+      : 'missing';
+    missingOrLegacy.push(`project_configurations.bedroom_count must be numeric(4,1) (found ${foundType})`);
+  }
+  if (!porCol) {
+    missingOrLegacy.push('project_configurations.price_on_request column is missing');
+  }
+
+  if (missingOrLegacy.length > 0) {
+    throw new SchemaMigrationPendingError(
+      `Configuration writes are temporarily disabled until Phase 3 database migration 0014_structured_typology_architecture is applied (${missingOrLegacy.join('; ')}).`
+    );
+  }
+
+  // Only cache positive readiness; unmigrated databases are re-checked so writes work immediately after migration.
+  store[PHASE3_WRITE_SCHEMA_CACHE_KEY] = true;
 }
 
 const legacyProjectSelect = {
@@ -92,6 +221,22 @@ const legacyProjectSelect = {
   updatedAt: projects.updatedAt,
 };
 
+const legacyConfigurationSelectWithoutTypology = {
+  id: projectConfigurations.id,
+  projectId: projectConfigurations.projectId,
+  name: projectConfigurations.name,
+  bedroomCount: projectConfigurations.bedroomCount,
+  carpetArea: projectConfigurations.carpetArea,
+  builtUpArea: projectConfigurations.builtUpArea,
+  superBuiltUpArea: projectConfigurations.superBuiltUpArea,
+  price: projectConfigurations.price,
+  priceBasis: projectConfigurations.priceBasis,
+  priceOnRequest: projectConfigurations.priceOnRequest,
+  floorPlanMediaId: projectConfigurations.floorPlanMediaId,
+  createdAt: projectConfigurations.createdAt,
+  updatedAt: projectConfigurations.updatedAt,
+};
+
 const legacyConfigurationSelect = {
   id: projectConfigurations.id,
   projectId: projectConfigurations.projectId,
@@ -109,8 +254,7 @@ const legacyConfigurationSelect = {
 
 export class ProjectRepositoryPostgres implements ProjectRepository {
   async create(data: Omit<Project, 'id' | 'createdAt' | 'updatedAt'>): Promise<Project> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const baseValues: Record<string, any> = {
       developerId: data.developerId,
@@ -155,8 +299,7 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
   async findById(id: string): Promise<Project | null> {
     if (!isUuid(id)) return null;
 
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
 
     try {
       const rows = await db.select().from(projects).where(eq(projects.id, id));
@@ -174,8 +317,7 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
     const validIds = Array.from(new Set(ids.filter(isUuid)));
     if (validIds.length === 0) return [];
 
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
 
     try {
       const rows = await db.select().from(projects).where(inArray(projects.id, validIds));
@@ -188,8 +330,7 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
   }
 
   async findBySlug(slug: string): Promise<Project | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
 
     try {
       const rows = await db
@@ -214,8 +355,7 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
   }
 
   async list(filter?: ProjectFilterOptions): Promise<Project[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
 
     const conditions = [];
     if (filter?.status) {
@@ -264,8 +404,7 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
     const validIds = Array.from(new Set(developerIds.filter(isUuid)));
     if (validIds.length === 0) return [];
 
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
 
     let rows: Array<{ project: any; reraStatus: any; reraRegistrationNumber: string | null }>;
     try {
@@ -312,8 +451,7 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
   }
 
   async update(id: string, data: Partial<Project>): Promise<Project | null> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const updatePayload: Record<string, any> = {
       updatedAt: new Date(),
@@ -364,8 +502,7 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
   }
 
   async delete(id: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) return false;
+    const db = requirePostgresDb('Project');
 
     const res = await db.delete(projects).where(eq(projects.id, id)).returning({ id: projects.id });
     return res.length > 0;
@@ -402,13 +539,20 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
 
 export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurationRepository {
   async findAll(): Promise<ProjectConfiguration[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     try {
       const rows = await db.select().from(projectConfigurations);
       return rows.map(r => this.mapRowToEntity(r));
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
+      if (!isMissingConfigSchemaColumnError(err)) throw err;
+      if (isMissingTypologyColumnError(err)) {
+        try {
+          const rows = await db.select(legacyConfigurationSelectWithoutTypology).from(projectConfigurations);
+          return rows.map(r => this.mapRowToEntity(r));
+        } catch (innerErr) {
+          if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        }
+      }
       const rows = await db.select(legacyConfigurationSelect).from(projectConfigurations);
       return rows.map(r => this.mapRowToEntity(r));
     }
@@ -416,13 +560,23 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
 
   async findByProjectId(projectId: string): Promise<ProjectConfiguration[]> {
     if (!isUuid(projectId)) return [];
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     try {
       const rows = await db.select().from(projectConfigurations).where(eq(projectConfigurations.projectId, projectId));
       return rows.map(r => this.mapRowToEntity(r));
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
+      if (!isMissingConfigSchemaColumnError(err)) throw err;
+      if (isMissingTypologyColumnError(err)) {
+        try {
+          const rows = await db
+            .select(legacyConfigurationSelectWithoutTypology)
+            .from(projectConfigurations)
+            .where(eq(projectConfigurations.projectId, projectId));
+          return rows.map(r => this.mapRowToEntity(r));
+        } catch (innerErr) {
+          if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        }
+      }
       const rows = await db
         .select(legacyConfigurationSelect)
         .from(projectConfigurations)
@@ -434,8 +588,7 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
   async findByProjectIds(projectIds: string[]): Promise<ProjectConfiguration[]> {
     const validIds = Array.from(new Set(projectIds.filter(isUuid)));
     if (validIds.length === 0) return [];
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     try {
       const rows = await db
         .select()
@@ -443,7 +596,18 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
         .where(inArray(projectConfigurations.projectId, validIds));
       return rows.map(r => this.mapRowToEntity(r));
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
+      if (!isMissingConfigSchemaColumnError(err)) throw err;
+      if (isMissingTypologyColumnError(err)) {
+        try {
+          const rows = await db
+            .select(legacyConfigurationSelectWithoutTypology)
+            .from(projectConfigurations)
+            .where(inArray(projectConfigurations.projectId, validIds));
+          return rows.map(r => this.mapRowToEntity(r));
+        } catch (innerErr) {
+          if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        }
+      }
       const rows = await db
         .select(legacyConfigurationSelect)
         .from(projectConfigurations)
@@ -453,14 +617,25 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
   }
 
   async findById(id: string): Promise<ProjectConfiguration | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
     try {
       const rows = await db.select().from(projectConfigurations).where(eq(projectConfigurations.id, id));
       if (rows.length === 0) return null;
       return this.mapRowToEntity(rows[0]);
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
+      if (!isMissingConfigSchemaColumnError(err)) throw err;
+      if (isMissingTypologyColumnError(err)) {
+        try {
+          const rows = await db
+            .select(legacyConfigurationSelectWithoutTypology)
+            .from(projectConfigurations)
+            .where(eq(projectConfigurations.id, id));
+          if (rows.length === 0) return null;
+          return this.mapRowToEntity(rows[0]);
+        } catch (innerErr) {
+          if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        }
+      }
       const rows = await db.select(legacyConfigurationSelect).from(projectConfigurations).where(eq(projectConfigurations.id, id));
       if (rows.length === 0) return null;
       return this.mapRowToEntity(rows[0]);
@@ -468,13 +643,14 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
   }
 
   async create(data: Omit<ProjectConfiguration, 'id' | 'createdAt' | 'updatedAt'>): Promise<ProjectConfiguration> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
+    await assertPhase3ConfigWriteSchemaReady(db);
 
     const baseValues: Record<string, any> = {
       projectId: data.projectId,
       name: data.name,
-      bedroomCount: data.bedroomCount,
+      bedroomCount: serializeBhkForDb(data.bedroomCount),
+      typology: data.typology ?? 'APARTMENT',
       carpetArea: data.carpetArea ? data.carpetArea.toString() : null,
       builtUpArea: data.builtUpArea ? data.builtUpArea.toString() : null,
       superBuiltUpArea: data.superBuiltUpArea ? data.superBuiltUpArea.toString() : null,
@@ -492,23 +668,18 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
 
       return this.mapRowToEntity(row);
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      delete baseValues.priceOnRequest;
-      const [row] = await db
-        .insert(projectConfigurations)
-        .values(baseValues as any)
-        .returning(legacyConfigurationSelect);
-      return this.mapRowToEntity({ ...row, priceOnRequest: Boolean(data.priceOnRequest) });
+      throw translatePhase3ConfigWriteError(err);
     }
   }
 
   async update(id: string, data: Partial<ProjectConfiguration>): Promise<ProjectConfiguration | null> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
+    await assertPhase3ConfigWriteSchemaReady(db);
 
     const updatePayload: Record<string, any> = { updatedAt: new Date() };
     if (data.name !== undefined) updatePayload.name = data.name;
-    if (data.bedroomCount !== undefined) updatePayload.bedroomCount = data.bedroomCount;
+    if (data.bedroomCount !== undefined) updatePayload.bedroomCount = serializeBhkForDb(data.bedroomCount);
+    if (data.typology !== undefined) updatePayload.typology = data.typology;
     if (data.carpetArea !== undefined) updatePayload.carpetArea = data.carpetArea ? data.carpetArea.toString() : null;
     if (data.builtUpArea !== undefined) updatePayload.builtUpArea = data.builtUpArea ? data.builtUpArea.toString() : null;
     if (data.superBuiltUpArea !== undefined) updatePayload.superBuiltUpArea = data.superBuiltUpArea ? data.superBuiltUpArea.toString() : null;
@@ -527,22 +698,217 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
       if (!row) return null;
       return this.mapRowToEntity(row);
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      delete updatePayload.priceOnRequest;
-      const [row] = await db
-        .update(projectConfigurations)
-        .set(updatePayload)
-        .where(eq(projectConfigurations.id, id))
-        .returning(legacyConfigurationSelect);
+      throw translatePhase3ConfigWriteError(err);
+    }
+  }
 
-      if (!row) return null;
-      return this.mapRowToEntity({ ...row, priceOnRequest: Boolean(data.priceOnRequest) });
+  private mapAvailabilityRow(row: {
+    availability: typeof projectConfigurationAvailabilities.$inferSelect;
+    staffName: string | null;
+  }): ProjectConfigurationAvailability {
+    const a = row.availability;
+    return {
+      id: a.id,
+      projectId: a.projectId,
+      configurationId: a.configurationId,
+      availabilityStatus: a.availabilityStatus as ConfigurationAvailabilityStatus,
+      availableFrom: a.availableFrom ? new Date(a.availableFrom) : null,
+      lastVerifiedAt: new Date(a.lastVerifiedAt),
+      updatedByStaffId: a.updatedByStaffId ?? null,
+      updatedByStaffName: row.staffName ?? null,
+      source: a.source ?? null,
+      internalNotes: a.internalNotes ?? null,
+      createdAt: new Date(a.createdAt),
+      updatedAt: new Date(a.updatedAt),
+    };
+  }
+
+  async createWithAvailability(
+    data: Omit<ProjectConfiguration, 'id' | 'createdAt' | 'updatedAt'>,
+    availabilityInput: Omit<UpsertConfigurationAvailabilityInput, 'configurationId'>
+  ): Promise<{
+    configuration: ProjectConfiguration;
+    availability: ProjectConfigurationAvailability;
+  }> {
+    const db = requirePostgresDb('Project');
+    await assertPhase3ConfigWriteSchemaReady(db);
+
+    const baseValues: Record<string, any> = {
+      projectId: data.projectId,
+      name: data.name,
+      bedroomCount: serializeBhkForDb(data.bedroomCount),
+      typology: data.typology ?? 'APARTMENT',
+      carpetArea: data.carpetArea ? data.carpetArea.toString() : null,
+      builtUpArea: data.builtUpArea ? data.builtUpArea.toString() : null,
+      superBuiltUpArea: data.superBuiltUpArea ? data.superBuiltUpArea.toString() : null,
+      price: data.price ? data.price.toString() : '0',
+      priceBasis: data.priceBasis as any,
+      priceOnRequest: Boolean(data.priceOnRequest),
+      floorPlanMediaId: data.floorPlanMediaId ?? null,
+    };
+
+    try {
+      return await db.transaction(async (tx) => {
+        const [configRow] = await tx
+          .insert(projectConfigurations)
+          .values(baseValues as any)
+          .returning();
+
+        const now = new Date();
+        const lastVerifiedAt = availabilityInput.lastVerifiedAt ?? now;
+        const avInsertValues = {
+          projectId: availabilityInput.projectId,
+          configurationId: configRow.id,
+          availabilityStatus: availabilityInput.availabilityStatus,
+          availableFrom: availabilityInput.availableFrom ?? null,
+          lastVerifiedAt,
+          updatedByStaffId: availabilityInput.updatedByStaffId ?? null,
+          source: availabilityInput.source ?? 'CONFIGURATION_CREATE',
+          internalNotes: availabilityInput.internalNotes ?? null,
+          createdAt: now,
+          updatedAt: now,
+        } as unknown as typeof projectConfigurationAvailabilities.$inferInsert;
+
+        const [avRow] = await tx
+          .insert(projectConfigurationAvailabilities)
+          .values(avInsertValues)
+          .returning();
+
+        const hydratedRows = await tx
+          .select({
+            availability: projectConfigurationAvailabilities,
+            staffName: staffUsers.name,
+          })
+          .from(projectConfigurationAvailabilities)
+          .leftJoin(staffUsers, eq(projectConfigurationAvailabilities.updatedByStaffId, staffUsers.id))
+          .where(eq(projectConfigurationAvailabilities.id, avRow.id))
+          .limit(1);
+
+        const availability = hydratedRows[0]
+          ? this.mapAvailabilityRow(hydratedRows[0])
+          : this.mapAvailabilityRow({ availability: avRow, staffName: null });
+
+        return {
+          configuration: this.mapRowToEntity(configRow),
+          availability,
+        };
+      });
+    } catch (err) {
+      throw translatePhase3ConfigWriteError(err);
+    }
+  }
+
+  async updateWithAvailability(
+    id: string,
+    data: Partial<ProjectConfiguration>,
+    availabilityInput?: Omit<UpsertConfigurationAvailabilityInput, 'configurationId'>
+  ): Promise<{
+    configuration: ProjectConfiguration | null;
+    availability: ProjectConfigurationAvailability | null;
+  }> {
+    const db = requirePostgresDb('Project');
+    await assertPhase3ConfigWriteSchemaReady(db);
+
+    const updatePayload: Record<string, any> = { updatedAt: new Date() };
+    if (data.name !== undefined) updatePayload.name = data.name;
+    if (data.bedroomCount !== undefined) updatePayload.bedroomCount = serializeBhkForDb(data.bedroomCount);
+    if (data.typology !== undefined) updatePayload.typology = data.typology;
+    if (data.carpetArea !== undefined) updatePayload.carpetArea = data.carpetArea ? data.carpetArea.toString() : null;
+    if (data.builtUpArea !== undefined) updatePayload.builtUpArea = data.builtUpArea ? data.builtUpArea.toString() : null;
+    if (data.superBuiltUpArea !== undefined) updatePayload.superBuiltUpArea = data.superBuiltUpArea ? data.superBuiltUpArea.toString() : null;
+    if (data.price !== undefined) updatePayload.price = data.price ? data.price.toString() : '0';
+    if (data.priceBasis !== undefined) updatePayload.priceBasis = data.priceBasis;
+    if (data.priceOnRequest !== undefined) updatePayload.priceOnRequest = Boolean(data.priceOnRequest);
+    if (data.floorPlanMediaId !== undefined) updatePayload.floorPlanMediaId = data.floorPlanMediaId;
+
+    try {
+      return await db.transaction(async (tx) => {
+        const [configRow] = await tx
+          .update(projectConfigurations)
+          .set(updatePayload)
+          .where(eq(projectConfigurations.id, id))
+          .returning();
+
+        if (!configRow) {
+          return { configuration: null, availability: null };
+        }
+
+        let avId: string | null = null;
+        if (availabilityInput) {
+          const now = new Date();
+          const lastVerifiedAt = availabilityInput.lastVerifiedAt ?? now;
+          const insertValues = {
+            projectId: configRow.projectId,
+            configurationId: configRow.id,
+            availabilityStatus: availabilityInput.availabilityStatus,
+            availableFrom: availabilityInput.availableFrom ?? null,
+            lastVerifiedAt,
+            updatedByStaffId: availabilityInput.updatedByStaffId ?? null,
+            source: availabilityInput.source ?? 'CONFIGURATION_UPDATE',
+            internalNotes: availabilityInput.internalNotes ?? null,
+            createdAt: now,
+            updatedAt: now,
+          } as unknown as typeof projectConfigurationAvailabilities.$inferInsert;
+
+          const conflictUpdateSet: Record<string, unknown> = {
+            availabilityStatus: availabilityInput.availabilityStatus,
+            lastVerifiedAt,
+            updatedByStaffId: availabilityInput.updatedByStaffId ?? null,
+            updatedAt: now,
+          };
+          if (availabilityInput.availableFrom !== undefined) {
+            conflictUpdateSet.availableFrom = availabilityInput.availableFrom;
+          }
+          if (availabilityInput.source !== undefined) {
+            conflictUpdateSet.source = availabilityInput.source;
+          }
+          if (availabilityInput.internalNotes !== undefined) {
+            conflictUpdateSet.internalNotes = availabilityInput.internalNotes;
+          }
+
+          const [savedAv] = await tx
+            .insert(projectConfigurationAvailabilities)
+            .values(insertValues)
+            .onConflictDoUpdate({
+              target: projectConfigurationAvailabilities.configurationId,
+              set: conflictUpdateSet,
+            })
+            .returning();
+          avId = savedAv?.id ?? null;
+        }
+
+        const hydratedRows = avId
+          ? await tx
+              .select({
+                availability: projectConfigurationAvailabilities,
+                staffName: staffUsers.name,
+              })
+              .from(projectConfigurationAvailabilities)
+              .leftJoin(staffUsers, eq(projectConfigurationAvailabilities.updatedByStaffId, staffUsers.id))
+              .where(eq(projectConfigurationAvailabilities.id, avId))
+              .limit(1)
+          : await tx
+              .select({
+                availability: projectConfigurationAvailabilities,
+                staffName: staffUsers.name,
+              })
+              .from(projectConfigurationAvailabilities)
+              .leftJoin(staffUsers, eq(projectConfigurationAvailabilities.updatedByStaffId, staffUsers.id))
+              .where(eq(projectConfigurationAvailabilities.configurationId, configRow.id))
+              .limit(1);
+
+        return {
+          configuration: this.mapRowToEntity(configRow),
+          availability: hydratedRows[0] ? this.mapAvailabilityRow(hydratedRows[0]) : null,
+        };
+      });
+    } catch (err) {
+      throw translatePhase3ConfigWriteError(err);
     }
   }
 
   async delete(id: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) return false;
+    const db = requirePostgresDb('Project');
     return await db.transaction(async (tx) => {
       await tx
         .update(projectMedia)
@@ -557,10 +923,11 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
   }
 
   async findDuplicates(projectId: string, name: string, excludeId?: string): Promise<ProjectConfiguration[]> {
+    const normalized = (name || '').trim().toLowerCase();
+    if (!normalized) return [];
     const configs = await this.findByProjectId(projectId);
-    const normalized = name.trim().toLowerCase();
     return configs.filter(
-      c => c.id !== excludeId && c.name.trim().toLowerCase() === normalized
+      c => c.id !== excludeId && (c.name || '').trim().toLowerCase() === normalized
     );
   }
 
@@ -568,8 +935,9 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
     return {
       id: row.id,
       projectId: row.projectId,
-      name: row.name,
-      bedroomCount: row.bedroomCount,
+      name: typeof row.name === 'string' ? row.name : '',
+      bedroomCount: deserializeBhkFromDb(row.bedroomCount),
+      typology: row.typology ? parseConfigurationTypology(row.typology) ?? undefined : undefined,
       carpetArea: row.carpetArea ? parseFloat(row.carpetArea) : undefined,
       builtUpArea: row.builtUpArea ? parseFloat(row.builtUpArea) : undefined,
       superBuiltUpArea: row.superBuiltUpArea ? parseFloat(row.superBuiltUpArea) : undefined,
@@ -585,8 +953,7 @@ export class ProjectConfigurationRepositoryPostgres implements ProjectConfigurat
 
 export class ProjectMediaRepositoryPostgres implements ProjectMediaRepository {
   async findByProjectId(projectId: string): Promise<ProjectMedia[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     const rows = await db
       .select()
       .from(projectMedia)
@@ -612,8 +979,7 @@ export class ProjectMediaRepositoryPostgres implements ProjectMediaRepository {
   async findByProjectIds(projectIds: string[]): Promise<ProjectMedia[]> {
     const validIds = Array.from(new Set(projectIds.filter(isUuid)));
     if (validIds.length === 0) return [];
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     const rows = await db
       .select()
       .from(projectMedia)
@@ -637,8 +1003,7 @@ export class ProjectMediaRepositoryPostgres implements ProjectMediaRepository {
   }
 
   async create(data: Omit<ProjectMedia, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<ProjectMedia> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const insertPayload: any = {
       projectId: data.projectId,
@@ -679,8 +1044,7 @@ export class ProjectMediaRepositoryPostgres implements ProjectMediaRepository {
   }
 
   async delete(id: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) return false;
+    const db = requirePostgresDb('Project');
     const isIdUuid = isUuid(id);
     const res = await db
       .delete(projectMedia)
@@ -694,8 +1058,7 @@ export class ProjectMediaRepositoryPostgres implements ProjectMediaRepository {
   }
 
   async findById(id: string): Promise<ProjectMedia | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
     const isIdUuid = isUuid(id);
     const rows = await db
       .select()
@@ -725,8 +1088,7 @@ export class ProjectMediaRepositoryPostgres implements ProjectMediaRepository {
   }
 
   async findAll(filter?: { category?: string; isFeatured?: boolean }): Promise<ProjectMedia[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     let conditions = [];
     if (filter?.category) conditions.push(eq(projectMedia.category, filter.category));
     if (filter?.isFeatured !== undefined) conditions.push(eq(projectMedia.isFeatured, filter.isFeatured));
@@ -751,8 +1113,7 @@ export class ProjectMediaRepositoryPostgres implements ProjectMediaRepository {
   }
 
   async update(id: string, data: Partial<ProjectMedia>): Promise<ProjectMedia | null> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const updatePayload: Record<string, any> = { updatedAt: new Date() };
     if (data.category !== undefined) updatePayload.category = data.category;
@@ -797,8 +1158,7 @@ export class ProjectMediaRepositoryPostgres implements ProjectMediaRepository {
 export class ProjectReraRepositoryPostgres implements ProjectReraRepository {
   async findByProjectId(projectId: string): Promise<ProjectRera | null> {
     if (!isUuid(projectId)) return null;
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
     const rows = await db.select().from(projectRera).where(eq(projectRera.projectId, projectId));
     if (rows.length === 0) return null;
     const r = rows[0];
@@ -819,8 +1179,7 @@ export class ProjectReraRepositoryPostgres implements ProjectReraRepository {
   async findByProjectIds(projectIds: string[]): Promise<ProjectRera[]> {
     const validIds = Array.from(new Set(projectIds.filter(isUuid)));
     if (validIds.length === 0) return [];
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     const rows = await db
       .select()
       .from(projectRera)
@@ -840,8 +1199,7 @@ export class ProjectReraRepositoryPostgres implements ProjectReraRepository {
   }
 
   async upsert(data: Omit<ProjectRera, 'id' | 'createdAt' | 'updatedAt'>): Promise<ProjectRera> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const existing = await this.findByProjectId(data.projectId);
     if (existing) {
@@ -901,8 +1259,7 @@ export class ProjectReraRepositoryPostgres implements ProjectReraRepository {
   }
 
   async findAll(): Promise<ProjectRera[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     const rows = await db.select().from(projectRera);
     return rows.map(r => ({
       id: r.id,
@@ -921,8 +1278,7 @@ export class ProjectReraRepositoryPostgres implements ProjectReraRepository {
 
 export class AmenityRepositoryPostgres implements AmenityRepository {
   async findAll(): Promise<Amenity[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     const rows = await db.select().from(amenities);
     return rows.map(r => ({
       id: r.id,
@@ -936,8 +1292,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
   }
 
   async findById(id: string): Promise<Amenity | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
     const rows = await db.select().from(amenities).where(eq(amenities.id, id));
     if (rows.length === 0) return null;
     const r = rows[0];
@@ -953,8 +1308,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
   }
 
   async findBySlug(slug: string): Promise<Amenity | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
     const rows = await db.select().from(amenities).where(eq(amenities.slug, slug));
     if (rows.length === 0) return null;
     const r = rows[0];
@@ -971,8 +1325,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
 
   async findByIds(ids: string[]): Promise<Amenity[]> {
     if (ids.length === 0) return [];
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     const rows = await db.select().from(amenities).where(inArray(amenities.id, ids));
     return rows.map(r => ({
       id: r.id,
@@ -986,8 +1339,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
   }
 
   async findByProjectId(projectId: string): Promise<{ amenity: Amenity; isFeatured: boolean; sortOrder: number }[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
 
     const paRows = await db.select().from(projectAmenities).where(eq(projectAmenities.projectId, projectId));
     if (paRows.length === 0) return [];
@@ -1017,8 +1369,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
     const validIds = Array.from(new Set(projectIds.filter(isUuid)));
     if (validIds.length === 0) return result;
 
-    const db = getDb();
-    if (!db) return result;
+    const db = requirePostgresDb('Project');
 
     const paRows = await db
       .select()
@@ -1051,8 +1402,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
   }
 
   async create(data: Omit<Amenity, 'id' | 'createdAt' | 'updatedAt'>): Promise<Amenity> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const [row] = await db
       .insert(amenities)
@@ -1076,8 +1426,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
   }
 
   async update(id: string, data: Partial<Amenity>): Promise<Amenity | null> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const updatePayload: any = { updatedAt: new Date() };
     if (data.name !== undefined) updatePayload.name = data.name;
@@ -1104,16 +1453,14 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
   }
 
   async delete(id: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) return false;
+    const db = requirePostgresDb('Project');
     await db.delete(projectAmenities).where(eq(projectAmenities.amenityId, id));
     const res = await db.delete(amenities).where(eq(amenities.id, id)).returning();
     return res.length > 0;
   }
 
   async countProjectAssociations(amenityId: string): Promise<number> {
-    const db = getDb();
-    if (!db) return 0;
+    const db = requirePostgresDb('Project');
     const rows = await db
       .select({ count: sql<number>`count(*)` })
       .from(projectAmenities)
@@ -1122,8 +1469,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
   }
 
   async associateWithProject(projectId: string, amenityId: string, isFeatured = false, sortOrder = 0): Promise<void> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const existing = await db
       .select()
@@ -1147,8 +1493,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
   }
 
   async dissociateFromProject(projectId: string, amenityId: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const res = await db
       .delete(projectAmenities)
@@ -1161,8 +1506,7 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
 
 export class ProjectFaqRepositoryPostgres implements ProjectFaqRepository {
   async findByProjectId(projectId: string): Promise<ProjectFaq[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
 
     const rows = await db.select().from(projectFaqs).where(eq(projectFaqs.projectId, projectId));
     return rows
@@ -1182,8 +1526,7 @@ export class ProjectFaqRepositoryPostgres implements ProjectFaqRepository {
   async findByProjectIds(projectIds: string[]): Promise<ProjectFaq[]> {
     const validIds = Array.from(new Set(projectIds.filter(isUuid)));
     if (validIds.length === 0) return [];
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
 
     const rows = await db
       .select()
@@ -1204,8 +1547,7 @@ export class ProjectFaqRepositoryPostgres implements ProjectFaqRepository {
   }
 
   async findById(id: string): Promise<ProjectFaq | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
 
     const rows = await db.select().from(projectFaqs).where(eq(projectFaqs.id, id));
     if (!rows.length) return null;
@@ -1223,8 +1565,7 @@ export class ProjectFaqRepositoryPostgres implements ProjectFaqRepository {
   }
 
   async findAll(): Promise<ProjectFaq[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
 
     const rows = await db.select().from(projectFaqs);
     return rows
@@ -1242,8 +1583,7 @@ export class ProjectFaqRepositoryPostgres implements ProjectFaqRepository {
   }
 
   async create(data: Omit<ProjectFaq, 'id' | 'createdAt' | 'updatedAt'>): Promise<ProjectFaq> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const [r] = await db
       .insert(projectFaqs)
@@ -1269,8 +1609,7 @@ export class ProjectFaqRepositoryPostgres implements ProjectFaqRepository {
   }
 
   async update(id: string, data: Partial<ProjectFaq>): Promise<ProjectFaq | null> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const updatePayload: Record<string, any> = { updatedAt: new Date() };
     if (data.question !== undefined) updatePayload.question = data.question;
@@ -1298,8 +1637,7 @@ export class ProjectFaqRepositoryPostgres implements ProjectFaqRepository {
   }
 
   async delete(id: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const res = await db.delete(projectFaqs).where(eq(projectFaqs.id, id)).returning();
     return res.length > 0;
@@ -1308,8 +1646,7 @@ export class ProjectFaqRepositoryPostgres implements ProjectFaqRepository {
 
 export class ProjectSeoRepositoryPostgres implements ProjectSeoRepository {
   async findByProjectId(projectId: string): Promise<ProjectSeo | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
 
     const rows = await db.select().from(projectSeo).where(eq(projectSeo.projectId, projectId));
     if (rows.length === 0) return null;
@@ -1326,8 +1663,7 @@ export class ProjectSeoRepositoryPostgres implements ProjectSeoRepository {
   }
 
   async upsert(data: Omit<ProjectSeo, 'id' | 'createdAt' | 'updatedAt'>): Promise<ProjectSeo> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const existing = await this.findByProjectId(data.projectId);
     if (existing) {
@@ -1377,8 +1713,7 @@ export class ProjectSeoRepositoryPostgres implements ProjectSeoRepository {
 
 export class DeveloperSeoRepositoryPostgres {
   async findByDeveloperId(developerId: string): Promise<DeveloperSeo | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
 
     const rows = await db.select().from(developerSeo).where(eq(developerSeo.developerId, developerId));
     if (rows.length === 0) return null;
@@ -1395,8 +1730,7 @@ export class DeveloperSeoRepositoryPostgres {
   }
 
   async upsert(data: Omit<DeveloperSeo, 'id' | 'createdAt' | 'updatedAt'>): Promise<DeveloperSeo> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const existing = await this.findByDeveloperId(data.developerId);
     if (existing) {
@@ -1446,8 +1780,7 @@ export class DeveloperSeoRepositoryPostgres {
 
 export class DeveloperMediaRepositoryPostgres implements DeveloperMediaRepository {
   async findByDeveloperId(developerId: string): Promise<DeveloperMedia[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
 
     const rows = await db.select().from(developerMedia).where(eq(developerMedia.developerId, developerId));
     return rows.map(r => ({
@@ -1467,8 +1800,7 @@ export class DeveloperMediaRepositoryPostgres implements DeveloperMediaRepositor
     const validIds = Array.from(new Set(developerIds.filter(isUuid)));
     if (validIds.length === 0) return [];
 
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
 
     const conditions = [inArray(developerMedia.developerId, validIds)];
     if (category) {
@@ -1490,8 +1822,7 @@ export class DeveloperMediaRepositoryPostgres implements DeveloperMediaRepositor
   }
 
   async findById(id: string): Promise<DeveloperMedia | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Project');
     const rows = await db.select().from(developerMedia).where(eq(developerMedia.id, id));
     if (rows.length === 0) return null;
     const r = rows[0];
@@ -1509,8 +1840,7 @@ export class DeveloperMediaRepositoryPostgres implements DeveloperMediaRepositor
   }
 
   async findAll(filter?: { category?: string; isFeatured?: boolean }): Promise<DeveloperMedia[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Project');
     let conditions = [];
     if (filter?.category) conditions.push(eq(developerMedia.category, filter.category));
     if (filter?.isFeatured !== undefined) conditions.push(eq(developerMedia.isFeatured, filter.isFeatured));
@@ -1531,8 +1861,7 @@ export class DeveloperMediaRepositoryPostgres implements DeveloperMediaRepositor
   }
 
   async create(data: Omit<DeveloperMedia, 'id' | 'createdAt' | 'updatedAt'>): Promise<DeveloperMedia> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const [r] = await db
       .insert(developerMedia)
@@ -1560,8 +1889,7 @@ export class DeveloperMediaRepositoryPostgres implements DeveloperMediaRepositor
   }
 
   async update(id: string, data: Partial<DeveloperMedia>): Promise<DeveloperMedia | null> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Project');
 
     const updatePayload: Record<string, any> = { updatedAt: new Date() };
     if (data.category !== undefined) updatePayload.category = data.category;
@@ -1590,8 +1918,7 @@ export class DeveloperMediaRepositoryPostgres implements DeveloperMediaRepositor
   }
 
   async delete(id: string): Promise<boolean> {
-    const db = getDb();
-    if (!db) return false;
+    const db = requirePostgresDb('Project');
     const res = await db.delete(developerMedia).where(eq(developerMedia.id, id)).returning();
     return res.length > 0;
   }

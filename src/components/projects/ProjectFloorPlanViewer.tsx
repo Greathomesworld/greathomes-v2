@@ -17,6 +17,11 @@ import {
 } from '@/src/domain/projects/dto/projectDto';
 import {
   prepareProjectConfigurations,
+  deriveTypologyCategorySummaries,
+  formatViewerChipLabel,
+  formatViewerHeaderTitle,
+  formatConfigurationDisplayTitle,
+  getPriceBasisLabels,
   ProjectConfigurationViewModel,
   OpenFloorPlansParams,
 } from './typologies/typologyModel';
@@ -29,6 +34,8 @@ export interface ProjectFloorPlanViewerProps {
   projectName: string;
   projectSlug?: string;
   locationName?: string;
+  propertyType?: string | null;
+  projectPriceOnRequest?: boolean;
   isOpen?: boolean;
   mode?: FloorPlanViewerMode;
   activeConfigurationId?: string | null;
@@ -42,8 +49,8 @@ export interface ProjectFloorPlanViewerProps {
  *
  * Canonical, single-source-of-truth Great Homes Floor Plan Viewer.
  * Shared across all projects and entry points (cards, hero, etc.).
- * Supports both Configuration mode and Project mode.
- * Phase 05F.5.C.3: Advanced bounded zoom, pan, wheel, pinch-to-zoom, reset, loading & error states.
+ * Supports both Configuration mode and Project mode with bounded zoom, pan,
+ * wheel, pinch-to-zoom, reset, category-aware layout navigation, and basis-safe metadata.
  */
 export function ProjectFloorPlanViewer({
   configurations = [],
@@ -51,6 +58,8 @@ export function ProjectFloorPlanViewer({
   projectName,
   projectSlug,
   locationName,
+  propertyType,
+  projectPriceOnRequest = false,
   isOpen: propIsOpen,
   mode: propMode,
   activeConfigurationId: propActiveConfigId,
@@ -78,31 +87,58 @@ export function ProjectFloorPlanViewer({
     }
   }, [propOnClose, interaction]);
 
-  // Convert raw DTOs into clean view models
+  // Convert raw DTOs into clean view models (respecting project-level Price on Request)
   const viewModels = useMemo(
-    () => prepareProjectConfigurations(configurations, mediaList),
-    [configurations, mediaList]
+    () =>
+      prepareProjectConfigurations(
+        configurations,
+        mediaList,
+        undefined,
+        projectPriceOnRequest,
+        propertyType
+      ),
+    [configurations, mediaList, projectPriceOnRequest, propertyType]
   );
 
   // Derived list of project configurations with at least one floor plan
-  const projectFloorPlanConfigurations = useMemo(
+  const rawFloorPlanConfigurations = useMemo(
     () => viewModels.filter((c) => c.hasFloorPlans && c.floorPlans.length > 0),
     [viewModels]
   );
 
+  // Group floor-plan configurations by structured typology category (sorted by BHK + typology + area ascending)
+  const categoryGroups = useMemo(
+    () =>
+      deriveTypologyCategorySummaries(rawFloorPlanConfigurations, {
+        propertyType,
+        projectPriceOnRequest,
+      }),
+    [rawFloorPlanConfigurations, propertyType, projectPriceOnRequest]
+  );
+
+  const projectFloorPlanConfigurations = useMemo(
+    () => categoryGroups.flatMap((group) => group.layouts),
+    [categoryGroups]
+  );
+
+  // Only show BHK category tabs when multiple categories and sufficient layout volume justify grouping
+  const showCategoryTabs =
+    categoryGroups.length >= 2 && projectFloorPlanConfigurations.length >= 6;
+
   // Configuration selection handler (resets plan index and zoom/pan to initial)
-  const handleSelectConfiguration = useCallback((configId: string) => {
-    if (propOnSelectConfiguration) {
-      propOnSelectConfiguration(configId);
-    } else {
-      interaction.selectConfiguration(configId);
-    }
-    setCurrentIndex(0);
-    setScale(1);
-    setPosition({ x: 0, y: 0 });
-    setImageError(false);
-    setImageLoading(true);
-  }, [propOnSelectConfiguration, interaction]);
+  const handleSelectConfiguration = useCallback(
+    (configId: string) => {
+      if (propOnSelectConfiguration) {
+        propOnSelectConfiguration(configId);
+      } else {
+        interaction.selectConfiguration(configId);
+      }
+      setCurrentIndex(0);
+      setScale(1);
+      setPosition({ x: 0, y: 0 });
+    },
+    [propOnSelectConfiguration, interaction]
+  );
 
   // Resolve the active configuration
   const activeConfig = useMemo<ProjectConfigurationViewModel | null>(() => {
@@ -117,6 +153,38 @@ export function ProjectFloorPlanViewer({
     return projectFloorPlanConfigurations[0] || null;
   }, [isOpen, activeConfigId, projectFloorPlanConfigurations, viewModels]);
 
+  // Track active navigation category synced with activeConfig
+  const [selectedNavCategory, setSelectedNavCategory] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !activeConfig) return;
+    setSelectedNavCategory(activeConfig.typologyCategory);
+  }, [isOpen, activeConfig?.id, activeConfig?.typologyCategory]);
+
+  const activeNavCategory =
+    selectedNavCategory || activeConfig?.typologyCategory || categoryGroups[0]?.key || null;
+
+  const visibleConfigurations = useMemo(() => {
+    if (!showCategoryTabs || !activeNavCategory) {
+      return projectFloorPlanConfigurations;
+    }
+    const matchingGroup = categoryGroups.find((g) => g.key === activeNavCategory);
+    return matchingGroup ? matchingGroup.layouts : projectFloorPlanConfigurations;
+  }, [showCategoryTabs, activeNavCategory, categoryGroups, projectFloorPlanConfigurations]);
+
+  const handleSelectCategory = useCallback(
+    (categoryKey: string) => {
+      setSelectedNavCategory(categoryKey);
+      const group = categoryGroups.find((g) => g.key === categoryKey);
+      if (!group || group.layouts.length === 0) return;
+      const alreadyInGroup = activeConfig && group.layouts.some((l) => l.id === activeConfig.id);
+      if (!alreadyInGroup) {
+        handleSelectConfiguration(group.layouts[0].id);
+      }
+    },
+    [categoryGroups, activeConfig, handleSelectConfiguration]
+  );
+
   const floorPlans = activeConfig?.floorPlans || [];
   const totalPlans = floorPlans.length;
 
@@ -130,6 +198,12 @@ export function ProjectFloorPlanViewer({
   const [position, setPosition] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDraggingState, setIsDraggingState] = useState<boolean>(false);
 
+  // Horizontal chip strip overflow state & refs
+  const chipTrackRef = useRef<HTMLDivElement>(null);
+  const chipButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [canScrollChipsLeft, setCanScrollChipsLeft] = useState(false);
+  const [canScrollChipsRight, setCanScrollChipsRight] = useState(false);
+
   // Interaction DOM refs
   const modalRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -141,24 +215,100 @@ export function ProjectFloorPlanViewer({
   const pinchStartDist = useRef<number>(0);
   const pinchStartScale = useRef<number>(1);
 
-  // Synchronize active media index on open or configuration change
-  useEffect(() => {
-    if (!isOpen || !activeConfig) return;
+  const activeConfigRef = useRef<ProjectConfigurationViewModel | null>(activeConfig);
+  activeConfigRef.current = activeConfig;
 
+  const activeConfigIdValue = activeConfig?.id ?? null;
+
+  // Synchronize active media index on open or configuration change (stable primitive deps)
+  useEffect(() => {
+    if (!isOpen || !activeConfigIdValue) return;
+    const plans = activeConfigRef.current?.floorPlans || [];
     const targetMediaId = initialMediaId || interaction.initialMediaId;
     if (targetMediaId) {
-      const foundIdx = floorPlans.findIndex((m) => m.id === targetMediaId);
+      const foundIdx = plans.findIndex((m) => m.id === targetMediaId);
       setCurrentIndex(foundIdx >= 0 ? foundIdx : 0);
-    } else if (interaction.activePlanIndex > 0 && interaction.activePlanIndex < floorPlans.length) {
+    } else if (interaction.activePlanIndex > 0 && interaction.activePlanIndex < plans.length) {
       setCurrentIndex(interaction.activePlanIndex);
     } else {
       setCurrentIndex(0);
     }
     setScale(1);
     setPosition({ x: 0, y: 0 });
-    setImageLoading(true);
+  }, [isOpen, activeConfigIdValue, initialMediaId, interaction.initialMediaId, interaction.activePlanIndex]);
+
+  const currentPlan = floorPlans[currentIndex] || floorPlans[0] || null;
+  const activePlanUrl = isOpen && activeConfig ? (currentPlan?.url ?? null) : null;
+
+  // Manage image loading state strictly from the active floor plan URL (prevents flicker/resets)
+  useEffect(() => {
+    if (!isOpen || !activePlanUrl) return;
     setImageError(false);
-  }, [isOpen, activeConfig?.id, initialMediaId, interaction.initialMediaId, interaction.activePlanIndex, floorPlans]);
+    setScale(1);
+    setPosition({ x: 0, y: 0 });
+
+    const imgEl = imageRef.current;
+    if (imgEl && imgEl.getAttribute('src') === activePlanUrl && imgEl.complete && imgEl.naturalWidth > 0) {
+      setImageLoading(false);
+    } else {
+      setImageLoading(true);
+    }
+  }, [isOpen, activePlanUrl]);
+
+  // Keep chip strip overflow cues accurate
+  const updateChipScrollState = useCallback(() => {
+    const el = chipTrackRef.current;
+    if (!el) {
+      setCanScrollChipsLeft(false);
+      setCanScrollChipsRight(false);
+      return;
+    }
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    setCanScrollChipsLeft(el.scrollLeft > 4);
+    setCanScrollChipsRight(maxScroll - el.scrollLeft > 4);
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const el = chipTrackRef.current;
+    if (!el) return;
+
+    updateChipScrollState();
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateChipScrollState) : null;
+    observer?.observe(el);
+    el.addEventListener('scroll', updateChipScrollState, { passive: true });
+    window.addEventListener('resize', updateChipScrollState);
+
+    return () => {
+      observer?.disconnect();
+      el.removeEventListener('scroll', updateChipScrollState);
+      window.removeEventListener('resize', updateChipScrollState);
+    };
+  }, [isOpen, visibleConfigurations.length, activeNavCategory, updateChipScrollState]);
+
+  // Automatically bring active configuration chip into view on open or selection change
+  useEffect(() => {
+    if (!isOpen || !activeConfigIdValue) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const chipEl = chipButtonRefs.current[activeConfigIdValue];
+      if (chipEl && typeof chipEl.scrollIntoView === 'function') {
+        chipEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+      updateChipScrollState();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isOpen, activeConfigIdValue, activeNavCategory, updateChipScrollState]);
+
+  const scrollChipsBy = useCallback((direction: 'prev' | 'next') => {
+    const el = chipTrackRef.current;
+    if (!el) return;
+    const delta = Math.max(160, Math.round(el.clientWidth * 0.65));
+    el.scrollBy({
+      left: direction === 'next' ? delta : -delta,
+      behavior: 'smooth',
+    });
+  }, []);
 
   // Bounded pan calculation: keeps the floor plan recoverable within viewport
   const clampPosition = useCallback((x: number, y: number, currentScale: number) => {
@@ -419,8 +569,6 @@ export function ProjectFloorPlanViewer({
       if (next !== prev) {
         setScale(1);
         setPosition({ x: 0, y: 0 });
-        setImageLoading(true);
-        setImageError(false);
       }
       return next;
     });
@@ -432,8 +580,6 @@ export function ProjectFloorPlanViewer({
       if (next !== prev) {
         setScale(1);
         setPosition({ x: 0, y: 0 });
-        setImageLoading(true);
-        setImageError(false);
       }
       return next;
     });
@@ -443,9 +589,24 @@ export function ProjectFloorPlanViewer({
     setCurrentIndex(idx);
     setScale(1);
     setPosition({ x: 0, y: 0 });
-    setImageLoading(true);
-    setImageError(false);
   }, []);
+
+  // Step to adjacent configuration when each configuration has 1 plan
+  const stepConfiguration = useCallback(
+    (direction: 'prev' | 'next') => {
+      if (!activeConfigIdValue || visibleConfigurations.length <= 1) return;
+      const currentPos = visibleConfigurations.findIndex((c) => c.id === activeConfigIdValue);
+      if (currentPos === -1) return;
+      const nextPos =
+        direction === 'next'
+          ? Math.min(visibleConfigurations.length - 1, currentPos + 1)
+          : Math.max(0, currentPos - 1);
+      if (nextPos !== currentPos) {
+        handleSelectConfiguration(visibleConfigurations[nextPos].id);
+      }
+    },
+    [activeConfigIdValue, visibleConfigurations, handleSelectConfiguration]
+  );
 
   // Keyboard navigation & zoom shortcuts
   useEffect(() => {
@@ -455,12 +616,22 @@ export function ProjectFloorPlanViewer({
       if (e.key === 'Escape') {
         e.preventDefault();
         handleClose();
-      } else if ((e.key === 'ArrowLeft' || e.key === 'Left') && totalPlans > 1) {
-        e.preventDefault();
-        handlePrev();
-      } else if ((e.key === 'ArrowRight' || e.key === 'Right') && totalPlans > 1) {
-        e.preventDefault();
-        handleNext();
+      } else if (e.key === 'ArrowLeft' || e.key === 'Left') {
+        if (totalPlans > 1) {
+          e.preventDefault();
+          handlePrev();
+        } else if (visibleConfigurations.length > 1) {
+          e.preventDefault();
+          stepConfiguration('prev');
+        }
+      } else if (e.key === 'ArrowRight' || e.key === 'Right') {
+        if (totalPlans > 1) {
+          e.preventDefault();
+          handleNext();
+        } else if (visibleConfigurations.length > 1) {
+          e.preventDefault();
+          stepConfiguration('next');
+        }
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         handleZoomIn();
@@ -475,30 +646,123 @@ export function ProjectFloorPlanViewer({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, totalPlans, handleClose, handlePrev, handleNext, handleZoomIn, handleZoomOut, handleResetView]);
+  }, [
+    isOpen,
+    totalPlans,
+    visibleConfigurations.length,
+    handleClose,
+    handlePrev,
+    handleNext,
+    stepConfiguration,
+    handleZoomIn,
+    handleZoomOut,
+    handleResetView,
+  ]);
 
   const { openEnquiry } = useEnquiry();
 
   // If viewer is closed or active configuration has no floor plans, do NOT render
-  if (!isOpen || !activeConfig || totalPlans === 0) {
+  if (!isOpen || !activeConfig || !currentPlan || totalPlans === 0) {
     return null;
   }
 
-  const currentPlan = floorPlans[currentIndex] || floorPlans[0];
+  // Basis-safe secondary area (never duplicates primary area basis)
+  const secondaryVerifiedArea = (() => {
+    if (activeConfig.primaryAreaBasis !== 'CARPET_AREA' && activeConfig.carpetAreaDisplay) {
+      return { label: 'Carpet', value: activeConfig.carpetAreaDisplay };
+    }
+    if (activeConfig.primaryAreaBasis !== 'SUPER_BUILT_UP_AREA' && activeConfig.superBuiltUpAreaDisplay) {
+      return { label: 'Super Built-up', value: activeConfig.superBuiltUpAreaDisplay };
+    }
+    if (activeConfig.primaryAreaBasis !== 'BUILT_UP_AREA' && activeConfig.builtUpAreaDisplay) {
+      return { label: 'Built-up', value: activeConfig.builtUpAreaDisplay };
+    }
+    return null;
+  })();
+
+  // Clean array-joined footer metadata items — eliminates any possibility of orphan separators
+  const primaryBasisShort = getPriceBasisLabels(activeConfig.primaryAreaBasis).short;
+  const footerMetaItems: Array<{ key: string; node: React.ReactNode }> = [];
+
+  if (activeConfig.primaryAreaDisplay) {
+    footerMetaItems.push({
+      key: 'primary-area',
+      node: (
+        <span>
+          {primaryBasisShort}:{' '}
+          <strong className="text-white font-semibold tabular-nums">
+            {activeConfig.primaryAreaDisplay}
+          </strong>
+        </span>
+      ),
+    });
+  }
+
+  if (secondaryVerifiedArea) {
+    footerMetaItems.push({
+      key: 'secondary-area',
+      node: (
+        <span>
+          {secondaryVerifiedArea.label}:{' '}
+          <strong className="text-white font-semibold tabular-nums">
+            {secondaryVerifiedArea.value}
+          </strong>
+        </span>
+      ),
+    });
+  }
+
+  footerMetaItems.push({
+    key: 'price',
+    node: (
+      <span>
+        {activeConfig.priceOnRequest ? (
+          <strong className="text-white font-semibold font-display">Price on Request</strong>
+        ) : (
+          <>
+            From:{' '}
+            <strong className="text-white font-semibold font-display tabular-nums">
+              {activeConfig.startingPriceFormatted}
+            </strong>
+          </>
+        )}
+      </span>
+    ),
+  });
+
+  if (!activeConfig.priceOnRequest && activeConfig.hasRate && activeConfig.rateDisplay) {
+    footerMetaItems.push({
+      key: 'rate',
+      node: (
+        <span className="text-white/70 font-display tabular-nums">{activeConfig.rateDisplay}</span>
+      ),
+    });
+  }
+
+  const headerPrimaryTitle = formatViewerHeaderTitle(activeConfig);
+  const activeDisplayTitle = formatConfigurationDisplayTitle(activeConfig);
+  const categoryBadgeLabel =
+    activeConfig.typologyCategory || (mode === 'project' ? 'Project Plans' : 'Floor Plan');
 
   const handleEnquireFromViewer = () => {
     handleClose();
+    const areaContext = activeConfig.primaryAreaDisplay
+      ? `${activeConfig.primaryAreaDisplay} ${activeConfig.primaryAreaBasisLabel}`
+      : activeConfig.carpetAreaDisplay
+        ? `${activeConfig.carpetAreaDisplay} Carpet Area`
+        : 'Verified Layout';
+
     openEnquiry({
       contextType: 'PROJECT',
       projectSlug,
       projectName,
       locationName,
       configurationId: activeConfig.id,
-      configuration: activeConfig.name,
+      configuration: activeDisplayTitle,
       requestSiteVisit: false,
-      title: `${activeConfig.name} at ${projectName}`,
+      title: `${activeDisplayTitle} at ${projectName}`,
       priceDisplay: activeConfig.startingPriceFormatted,
-      subtitle: `${activeConfig.carpetAreaDisplay || 'Verified'} Carpet Area · Floor Plan Enquiry`,
+      subtitle: `${areaContext} · Floor Plan Enquiry`,
     });
   };
 
@@ -510,7 +774,7 @@ export function ProjectFloorPlanViewer({
       aria-labelledby="floor-plan-viewer-title"
       aria-describedby="floor-plan-viewer-desc"
       onClick={handleClose}
-      className="fixed inset-0 z-50 bg-[#0F0F0F]/95 backdrop-blur-md flex flex-col justify-between p-3 sm:p-5 md:p-6 select-none overflow-hidden"
+      className="fixed inset-0 z-50 h-[100dvh] bg-[#0F0F0F]/95 backdrop-blur-md flex flex-col p-3 sm:p-4 md:p-5 select-none overflow-hidden"
       style={{
         paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
         paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
@@ -519,25 +783,29 @@ export function ProjectFloorPlanViewer({
       {/* Top Header Bar */}
       <header
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-6xl mx-auto flex flex-col gap-2.5 pb-3 border-b border-white/10 text-white shrink-0"
+        className="w-full max-w-7xl mx-auto flex flex-col gap-2 pb-2.5 border-b border-white/10 text-white shrink-0"
       >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 pr-4">
-            <span className="px-2.5 py-0.5 rounded text-[11px] font-semibold bg-[#E85D3F] text-white font-display shrink-0">
-              {mode === 'project' ? 'Project Plans' : activeConfig.typologyCategory}
+        <div className="flex items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+            <span
+              data-testid="viewer-category-badge"
+              className="px-2.5 py-0.5 rounded text-[11px] font-semibold bg-[#E85D3F] text-white font-display shrink-0"
+            >
+              {categoryBadgeLabel}
             </span>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h2
                 id="floor-plan-viewer-title"
                 className="text-sm sm:text-base font-bold font-display text-white tracking-tight truncate"
               >
-                {projectName} · {activeConfig.name}
+                {headerPrimaryTitle}
               </h2>
               <p
                 id="floor-plan-viewer-desc"
-                className="text-xs text-white/60 font-body tabular-nums"
+                className="text-[11px] sm:text-xs text-white/60 font-body truncate tabular-nums"
               >
-                Floor Plan {currentIndex + 1} of {totalPlans}
+                {projectName}
+                {totalPlans > 1 ? ` · Floor Plan ${currentIndex + 1} of ${totalPlans}` : ' · Verified Floor Plan'}
               </p>
             </div>
           </div>
@@ -547,60 +815,138 @@ export function ProjectFloorPlanViewer({
             type="button"
             onClick={handleClose}
             aria-label="Close floor plan viewer"
-            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white shrink-0 cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white shrink-0 cursor-pointer flex items-center justify-center"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Project Mode Dynamic Configuration Selector */}
-        {mode === 'project' && projectFloorPlanConfigurations.length > 1 && (
-          <nav
-            role="tablist"
-            aria-label="Project configurations with floor plans"
-            className="flex items-center gap-2 overflow-x-auto py-1 -mb-1 no-scrollbar select-none"
-          >
-            <span className="text-[11px] text-white/50 uppercase tracking-wider font-display font-medium shrink-0 hidden sm:inline-block mr-1">
-              Configurations:
-            </span>
-            <div className="flex items-center gap-1.5 min-w-0">
-              {projectFloorPlanConfigurations.map((config) => {
-                const isSelected = config.id === activeConfig.id;
-                return (
-                  <button
-                    key={config.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => handleSelectConfiguration(config.id)}
-                    className={`px-3 py-1.5 rounded-full text-xs font-medium font-display transition-all shrink-0 cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white flex items-center gap-1.5 ${
-                      isSelected
-                        ? 'bg-white text-[#111111] shadow-xs font-semibold'
-                        : 'bg-white/10 hover:bg-white/20 text-white/80 hover:text-white'
-                    }`}
-                  >
-                    <span>{config.name}</span>
-                    <span
-                      className={`text-[10px] tabular-nums px-1.5 py-0.5 rounded-full leading-none font-body ${
-                        isSelected
-                          ? 'bg-black/10 text-black/90 font-semibold'
-                          : 'bg-white/15 text-white/70'
+        {/* Dynamic Configuration Navigation (category-grouped when large multi-category set) */}
+        {projectFloorPlanConfigurations.length > 1 && (
+          <div className="flex flex-col gap-1.5 min-w-0">
+            {showCategoryTabs && (
+              <div
+                role="tablist"
+                aria-label="Floor plan typology categories"
+                className="flex items-center gap-1.5 overflow-x-auto no-scrollbar select-none"
+              >
+                {categoryGroups.map((group) => {
+                  const isCatSelected = group.key === activeNavCategory;
+                  return (
+                    <button
+                      key={group.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isCatSelected}
+                      onClick={() => handleSelectCategory(group.key)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-display font-semibold transition-colors shrink-0 cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white tabular-nums ${
+                        isCatSelected
+                          ? 'bg-[#E85D3F] text-white shadow-xs'
+                          : 'bg-white/10 hover:bg-white/20 text-white/75 hover:text-white'
                       }`}
                     >
-                      {config.floorPlanCount}
+                      {group.shortLabel} ({group.layoutCount})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="relative flex items-center gap-1 min-w-0">
+              {canScrollChipsLeft && (
+                <button
+                  type="button"
+                  onClick={() => scrollChipsBy('prev')}
+                  aria-label="Scroll layouts left"
+                  className="shrink-0 w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              )}
+
+              <div className="relative flex-1 min-w-0 overflow-hidden">
+                {canScrollChipsLeft && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-[#0F0F0F] to-transparent z-10"
+                  />
+                )}
+                {canScrollChipsRight && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#0F0F0F] via-[#0F0F0F]/75 to-transparent z-10"
+                  />
+                )}
+
+                <nav
+                  ref={chipTrackRef}
+                  role="tablist"
+                  aria-label="Project configurations with floor plans"
+                  className="flex items-center gap-1.5 overflow-x-auto py-0.5 no-scrollbar scroll-smooth select-none"
+                >
+                  {!showCategoryTabs && (
+                    <span className="text-[11px] text-white/50 uppercase tracking-wider font-display font-medium shrink-0 hidden sm:inline-block mr-1">
+                      Layouts:
                     </span>
-                  </button>
-                );
-              })}
+                  )}
+                  {visibleConfigurations.map((config) => {
+                    const isSelected = config.id === activeConfig.id;
+                    const chipLabel = formatViewerChipLabel(config, {
+                      omitCategory: showCategoryTabs,
+                    });
+                    return (
+                      <button
+                        key={config.id}
+                        ref={(el) => {
+                          chipButtonRefs.current[config.id] = el;
+                        }}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        onClick={() => handleSelectConfiguration(config.id)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-medium font-display transition-all shrink-0 cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white flex items-center gap-1.5 tabular-nums ${
+                          isSelected
+                            ? 'bg-white text-[#111111] shadow-xs font-semibold'
+                            : 'bg-white/10 hover:bg-white/20 text-white/80 hover:text-white'
+                        }`}
+                      >
+                        <span>{chipLabel}</span>
+                        {config.floorPlanCount > 1 && (
+                          <span
+                            className={`text-[10px] tabular-nums px-1.5 py-0.5 rounded-full leading-none font-body ${
+                              isSelected
+                                ? 'bg-black/10 text-black/90 font-semibold'
+                                : 'bg-white/15 text-white/70'
+                            }`}
+                          >
+                            {config.floorPlanCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
+              </div>
+
+              {canScrollChipsRight && (
+                <button
+                  type="button"
+                  onClick={() => scrollChipsBy('next')}
+                  aria-label="Scroll layouts right"
+                  className="shrink-0 w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              )}
             </div>
-          </nav>
+          </div>
         )}
       </header>
 
-      {/* Main Floor Plan Stage */}
+      {/* Main Floor Plan Stage — full available flex viewport without 60vh/66vh clipping */}
       <main
         onClick={(e) => e.stopPropagation()}
-        className="relative flex-1 w-full max-w-6xl mx-auto flex items-center justify-center my-2 sm:my-3 min-h-0 overflow-hidden"
+        className="relative flex-1 w-full max-w-7xl mx-auto flex items-center justify-center my-1.5 sm:my-2 min-h-0 overflow-hidden"
       >
         {/* Previous Button (if multiple plans) */}
         {totalPlans > 1 && (
@@ -623,7 +969,7 @@ export function ProjectFloorPlanViewer({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onDoubleClick={handleDoubleClick}
-          className={`relative max-h-[60vh] sm:max-h-[66vh] w-full h-full flex items-center justify-center p-2 touch-none select-none overflow-hidden ${getCursorClass()}`}
+          className={`relative flex-1 w-full h-full min-h-0 flex items-center justify-center p-1 sm:p-2 touch-none select-none overflow-hidden ${getCursorClass()}`}
         >
           {/* Floating Zoom Controls Toolbar */}
           {!imageError && !imageLoading && (
@@ -631,7 +977,7 @@ export function ProjectFloorPlanViewer({
               role="toolbar"
               aria-label="Floor plan zoom controls"
               onClick={(e) => e.stopPropagation()}
-              className="absolute bottom-3 right-3 sm:bottom-4 sm:right-4 z-20 flex items-center gap-1 bg-[#111111]/85 backdrop-blur-md border border-white/15 rounded-full p-1 sm:p-1.5 shadow-2xl select-none"
+              className="absolute bottom-2 right-2 sm:bottom-3 sm:right-3 z-20 flex items-center gap-1 bg-[#111111]/85 backdrop-blur-md border border-white/15 rounded-full p-1 sm:p-1.5 shadow-2xl select-none"
             >
               <button
                 type="button"
@@ -702,7 +1048,7 @@ export function ProjectFloorPlanViewer({
                 <button
                   type="button"
                   onClick={handleClose}
-                  className="px-4 py-1.5 rounded-full text-xs font-display font-semibold bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                  className="px-4 py-2 rounded-full text-xs font-display font-semibold bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
                 >
                   Close Viewer
                 </button>
@@ -710,7 +1056,7 @@ export function ProjectFloorPlanViewer({
                   <button
                     type="button"
                     onClick={handleNext}
-                    className="px-4 py-1.5 rounded-full text-xs font-display font-semibold bg-[#E85D3F] hover:bg-[#D44C2F] text-white transition-colors cursor-pointer"
+                    className="px-4 py-2 rounded-full text-xs font-display font-semibold bg-[#E85D3F] hover:bg-[#D44C2F] text-white transition-colors cursor-pointer"
                   >
                     Next Floor Plan
                   </button>
@@ -724,8 +1070,9 @@ export function ProjectFloorPlanViewer({
               src={currentPlan.url}
               alt={
                 currentPlan.altText ||
-                `${activeConfig.name} architectural floor plan ${currentIndex + 1}`
+                `${activeDisplayTitle} architectural floor plan ${currentIndex + 1}`
               }
+              referrerPolicy="no-referrer"
               draggable={false}
               onLoad={() => setImageLoading(false)}
               onError={() => {
@@ -737,7 +1084,7 @@ export function ProjectFloorPlanViewer({
                 transition: isDraggingState ? 'none' : 'transform 0.15s ease-out',
                 willChange: 'transform',
               }}
-              className={`max-h-[58vh] sm:max-h-[66vh] max-w-full object-contain rounded-lg shadow-2xl select-none pointer-events-none transition-opacity duration-200 ${
+              className={`max-w-full max-h-full w-auto h-auto object-contain rounded-lg shadow-2xl select-none pointer-events-none transition-opacity duration-200 ${
                 imageLoading ? 'opacity-0' : 'opacity-100'
               }`}
             />
@@ -761,59 +1108,24 @@ export function ProjectFloorPlanViewer({
       {/* Bottom Context Bar */}
       <footer
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-6xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-3 border-t border-white/10 text-white/80 shrink-0"
+        className="w-full max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 sm:gap-3 pt-2.5 border-t border-white/10 text-white/80 shrink-0"
       >
-        {/* Left: Configuration Area & Pricing Context */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-body">
-          {activeConfig.carpetAreaDisplay && (
-            <span>
-              Carpet:{' '}
-              <strong className="text-white font-semibold">
-                {activeConfig.carpetAreaDisplay}
-              </strong>
-            </span>
-          )}
-
-          {activeConfig.secondaryAreaDisplay && (
-            <>
-              <span className="text-white/30">·</span>
-              <span>
-                {activeConfig.secondaryAreaLabel}:{' '}
-                <strong className="text-white font-semibold">
-                  {activeConfig.secondaryAreaDisplay}
-                </strong>
-              </span>
-            </>
-          )}
-
-          <span className="text-white/30">·</span>
-          <span>
-            {activeConfig.priceOnRequest ? (
-              <strong className="text-white font-semibold font-display">
-                Price on Request
-              </strong>
-            ) : (
-              <>
-                From:{' '}
-                <strong className="text-white font-semibold font-display">
-                  {activeConfig.startingPriceFormatted}
-                </strong>
-              </>
-            )}
-          </span>
-
-          {!activeConfig.priceOnRequest && activeConfig.hasRate && activeConfig.rateDisplay && (
-            <>
-              <span className="text-white/30">·</span>
-              <span className="text-white/70 font-display">
-                {activeConfig.rateDisplay}
-              </span>
-            </>
-          )}
+        {/* Left: Basis-Safe Configuration Area & Pricing Context (zero orphan separators) */}
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-body min-w-0">
+          {footerMetaItems.map((item, idx) => (
+            <React.Fragment key={item.key}>
+              {idx > 0 && (
+                <span className="text-white/30" aria-hidden="true">
+                  ·
+                </span>
+              )}
+              {item.node}
+            </React.Fragment>
+          ))}
         </div>
 
-        {/* Right: Dot Indicator & Action Button */}
-        <div className="flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto">
+        {/* Right: Dot Indicator & Touch-Friendly Action Button */}
+        <div className="flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto shrink-0">
           {totalPlans > 1 && (
             <div
               role="tablist"
@@ -841,10 +1153,10 @@ export function ProjectFloorPlanViewer({
           <button
             type="button"
             onClick={handleEnquireFromViewer}
-            className="px-3.5 py-1.5 rounded-lg bg-[#E85D3F] hover:bg-[#D44C2F] text-white text-xs font-semibold font-display flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white ml-auto sm:ml-0"
+            className="min-h-[40px] px-4 py-2 rounded-lg bg-[#E85D3F] hover:bg-[#D44C2F] text-white text-xs font-semibold font-display flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white ml-auto sm:ml-0 whitespace-nowrap"
           >
             <span>Enquire</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
           </button>
         </div>
       </footer>

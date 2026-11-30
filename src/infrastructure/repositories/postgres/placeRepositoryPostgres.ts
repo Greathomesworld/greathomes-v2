@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { getDb } from '@/src/db/client';
+import { requirePostgresDb } from '@/src/lib/persistenceGuard';
 import { places } from '@/src/db/schema';
 import { Place, NearbyPlace, PlaceCategory, PLACE_CATEGORY_REGISTRY } from '@/src/domain/places/entities';
 import { PlaceRepository, NearbyPlaceQuery } from '@/src/domain/places/repositories/placeRepository';
@@ -38,8 +38,7 @@ export class PlaceRepositoryPostgres implements PlaceRepository {
   }
 
   async findAll(): Promise<Place[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Place');
 
     let rows = await db.select().from(places);
     if (rows.length < 10) {
@@ -223,8 +222,7 @@ export class PlaceRepositoryPostgres implements PlaceRepository {
   }
 
   async findById(id: string): Promise<Place | null> {
-    const db = getDb();
-    if (!db) return null;
+    const db = requirePostgresDb('Place');
 
     const rows = await db.select().from(places).where(eq(places.id, id));
     if (rows.length === 0) return null;
@@ -232,8 +230,7 @@ export class PlaceRepositoryPostgres implements PlaceRepository {
   }
 
   async findByCategory(category: PlaceCategory): Promise<Place[]> {
-    const db = getDb();
-    if (!db) return [];
+    const db = requirePostgresDb('Place');
 
     const rows = await db.select().from(places).where(eq(places.category, category));
     return rows.map(r => this.mapRowToEntity(r));
@@ -277,8 +274,7 @@ export class PlaceRepositoryPostgres implements PlaceRepository {
   }
 
   async create(data: Omit<Place, 'id' | 'createdAt' | 'updatedAt'>): Promise<Place> {
-    const db = getDb();
-    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+    const db = requirePostgresDb('Place');
 
     const [row] = await db
       .insert(places)

@@ -20,20 +20,26 @@ interface DiscoveryFilterBarProps {
 const BHK_OPTIONS = [
   { label: 'All BHK', value: '' },
   { label: '1 BHK', value: '1' },
+  { label: '1.5 BHK', value: '1.5' },
   { label: '2 BHK', value: '2' },
+  { label: '2.5 BHK', value: '2.5' },
   { label: '3 BHK', value: '3' },
+  { label: '3.5 BHK', value: '3.5' },
   { label: '4 BHK', value: '4' },
+  { label: '4.5 BHK', value: '4.5' },
   { label: '5+ BHK', value: '5' },
 ];
 
 const PROPERTY_TYPE_OPTIONS = [
   { label: 'All Types', value: '' },
   { label: 'Apartment', value: 'APARTMENT' },
-  { label: 'Villa', value: 'VILLA' },
-  { label: 'Independent House', value: 'INDEPENDENT_HOUSE' },
-  { label: 'Plot', value: 'PLOT' },
+  { label: 'Studio', value: 'STUDIO' },
   { label: 'Duplex', value: 'DUPLEX' },
   { label: 'Penthouse', value: 'PENTHOUSE' },
+  { label: 'Villa', value: 'VILLA' },
+  { label: 'Bungalow', value: 'BUNGALOW' },
+  { label: 'Independent House', value: 'INDEPENDENT_HOUSE' },
+  { label: 'Plot', value: 'PLOT' },
 ];
 
 const BUY_BUDGET_RANGES = [
@@ -80,7 +86,7 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
   // Active parameter values from URL
   const activeLocation = searchParams.get('location') || '';
   const activeBhk = searchParams.get('bedroomCount') || searchParams.get('bhk') || '';
-  const activeType = searchParams.get('propertyType') || '';
+  const activeType = searchParams.get('propertyType') || searchParams.get('typology') || '';
   const activeMinPrice = searchParams.get('minPrice') || '';
   const activeMaxPrice = searchParams.get('maxPrice') || '';
   const activeInventory = searchParams.get('inventoryType') || '';
@@ -153,6 +159,7 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
     setOrDelete('bedroomCount', draftBhk);
     params.delete('bhk'); // remove duplicate if any
     setOrDelete('propertyType', draftType);
+    params.delete('typology'); // remove alias duplicate if any
     setOrDelete('minPrice', draftMinPrice);
     setOrDelete('maxPrice', draftMaxPrice);
     setOrDelete('inventoryType', draftInventory);
@@ -281,7 +288,7 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
             id="filter-property-type-select"
             aria-label="Property Type"
             value={activeType}
-            onChange={(e) => updateUrlParam({ propertyType: e.target.value })}
+            onChange={(e) => updateUrlParam({ propertyType: e.target.value, typology: null })}
             className="w-full appearance-none bg-[#FAFAF8] border border-[rgba(17,17,17,0.1)] rounded-lg pl-3 pr-8 py-2 text-xs font-medium text-[#111111] focus:outline-hidden focus:ring-1 focus:ring-[#111111] cursor-pointer"
           >
             {PROPERTY_TYPE_OPTIONS.map(opt => (

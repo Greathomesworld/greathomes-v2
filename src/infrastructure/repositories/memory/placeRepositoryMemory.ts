@@ -249,12 +249,10 @@ export class PlaceRepositoryMemory implements PlaceRepository {
 }
 
 import { PlaceRepositoryPostgres } from '../postgres/placeRepositoryPostgres';
+import { createDualPersistenceRepository } from '@/src/lib/persistenceGuard';
 
-const usePostgres = process.env.PERSISTENCE_PROVIDER === 'postgres';
-if (usePostgres && !process.env.DATABASE_URL) {
-  throw new Error('FATAL: PERSISTENCE_PROVIDER=postgres requires DATABASE_URL.');
-}
-
-export const placeRepository: PlaceRepository = usePostgres
-  ? new PlaceRepositoryPostgres()
-  : new PlaceRepositoryMemory();
+export const placeRepository: PlaceRepository = createDualPersistenceRepository<PlaceRepository>({
+  key: 'place',
+  createPostgres: () => new PlaceRepositoryPostgres(),
+  createMemory: () => new PlaceRepositoryMemory(),
+});

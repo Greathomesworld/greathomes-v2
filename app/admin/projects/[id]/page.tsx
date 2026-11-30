@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { AdminPageHeader } from '@/src/components/admin/AdminPageHeader';
@@ -19,16 +19,28 @@ import { parseVideoUrl, getVideoThumbnail } from '@/src/lib/videoUtils';
 import { MediaDropzone } from '@/src/components/admin/media/MediaDropzone';
 import { MediaPreviewGrid } from '@/src/components/admin/media/MediaPreviewGrid';
 import { TypologyFloorPlanControl } from '@/src/components/admin/typologies/TypologyFloorPlanControl';
+import { ConfigurationEditorModal } from '@/src/components/admin/typologies/ConfigurationEditorModal';
 import { ProjectFloorPlanViewer } from '@/src/components/projects/ProjectFloorPlanViewer';
 import { ProjectLocationMap } from '@/src/components/projects/ProjectLocationMap';
 import { isValidCoordinate, resolveProjectCoordinates } from '@/src/domain/projects/viewModels/projectLocationViewModel';
 import { ProjectIntelligenceControl } from '@/src/components/admin/intelligence/ProjectIntelligenceControl';
-import { parseIndianCurrencyPrice, parsePositiveAreaSqft } from '@/src/lib/priceUtils';
+import {
+  formatIndianSqft,
+  formatInrCompact,
+  isConfigurationPriceOnRequest,
+} from '@/src/lib/priceUtils';
 import {
   AvailabilityControlModal,
   AvailabilityStatusBadge,
   normalizeAvailabilityStatus,
 } from '@/src/components/admin/typologies/AvailabilityControlModal';
+import {
+  formatPriceBasisLabel,
+  formatPriceBasisShortLabel,
+  formatStructuredTypologyDisplay,
+  getDistinctConfigVariantLabel,
+  resolveConfigurationTypology,
+} from '@/src/domain/projects/typology';
 
 function formatCoordinates(lat: number, lng: number): string {
   const latDir = lat >= 0 ? 'N' : 'S';
@@ -60,31 +72,32 @@ export default function ProjectDetailPage() {
   const [isFloorPlanViewerOpen, setIsFloorPlanViewerOpen] = useState(false);
   const [viewerConfigId, setViewerConfigId] = useState<string | null>(null);
 
-  // Edit Configuration modal states
-  const [editingConfig, setEditingConfig] = useState<any | null>(null);
-  const [editConfigName, setEditConfigName] = useState('');
-  const [editConfigBhk, setEditConfigBhk] = useState('');
-  const [editConfigPrice, setEditConfigPrice] = useState('');
-  const [editConfigPriceOnRequest, setEditConfigPriceOnRequest] = useState(false);
-  const [editConfigPriceBasis, setEditConfigPriceBasis] = useState('CARPET_AREA');
-  const [editConfigCarpet, setEditConfigCarpet] = useState('');
-  const [editConfigBuiltUp, setEditConfigBuiltUp] = useState('');
-  const [editConfigSuperBuiltUp, setEditConfigSuperBuiltUp] = useState('');
-  const [isSavingEdit, setIsSavingEdit] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
-  const [editFieldErrors, setEditFieldErrors] = useState<Record<string, string>>({});
+  // Unified Configuration Editor modal & Delete dialog states
+  const [configEditorState, setConfigEditorState] = useState<{
+    isOpen: boolean;
+    mode: 'create' | 'edit';
+    config: any | null;
+  }>({ isOpen: false, mode: 'create', config: null });
+  const [deletingConfigTarget, setDeletingConfigTarget] = useState<any | null>(null);
+  const handledEditDeepLinkRef = useRef<string | null>(null);
 
-  // New config form states
-  const [newConfigName, setNewConfigName] = useState('');
-  const [newConfigBhk, setNewConfigBhk] = useState('');
-  const [newConfigPrice, setNewConfigBhkPrice] = useState('');
-  const [newConfigPriceOnRequest, setNewConfigPriceOnRequest] = useState(false);
-  const [newConfigPriceBasis, setNewConfigPriceBasis] = useState('CARPET_AREA');
-  const [newConfigCarpet, setNewConfigCarpet] = useState('');
-  const [newConfigBuiltUp, setNewConfigBuiltUp] = useState('');
-  const [newConfigSuperBuiltUp, setNewConfigSuperBuiltUp] = useState('');
-  const [newConfigAvailability, setNewConfigAvailability] = useState('NOT_AVAILABLE');
-  const [addFieldErrors, setAddFieldErrors] = useState<Record<string, string>>({});
+  const projectId = project?.id;
+  const projectName = project?.name;
+  const projectPropertyType = project?.propertyType;
+  const projectPriceOnRequest = Boolean(project?.priceOnRequest);
+
+  const editorProjectContext = useMemo(
+    () =>
+      projectId && projectName
+        ? {
+            id: projectId,
+            name: projectName,
+            propertyType: projectPropertyType,
+            priceOnRequest: projectPriceOnRequest,
+          }
+        : null,
+    [projectId, projectName, projectPropertyType, projectPriceOnRequest]
+  );
 
   // New FAQ states
   const [newFaqQuestion, setNewFaqQuestion] = useState('');
@@ -212,6 +225,21 @@ export default function ProjectDetailPage() {
     }
   }, [id]);
 
+  // Support deep-linking ?tab=configs&editConfigId=<configurationId>
+  useEffect(() => {
+    if (typeof window === 'undefined' || !project?.configurations?.length) return;
+    const urlParams = new URLSearchParams(window.location.search);
+    const editConfigId = urlParams.get('editConfigId');
+    if (!editConfigId || handledEditDeepLinkRef.current === editConfigId) return;
+
+    const target = project.configurations.find((c: any) => c.id === editConfigId);
+    if (target) {
+      handledEditDeepLinkRef.current = editConfigId;
+      setActiveTab('configs');
+      setConfigEditorState({ isOpen: true, mode: 'edit', config: target });
+    }
+  }, [project]);
+
   const handleLifecycleAction = async () => {
     if (!dialogAction) return;
     try {
@@ -250,256 +278,21 @@ export default function ProjectDetailPage() {
     }
   };
 
-  // Add configuration submit
-  const handleAddConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingSub(true);
-    setSubError(null);
-    setAddFieldErrors({});
-
-    try {
-      const fieldErrs: Record<string, string> = {};
-      if (!newConfigName.trim()) {
-        fieldErrs.name = 'Configuration name is required.';
-      }
-
-      let parsedPrice: number | null = null;
-      if (newConfigPrice.trim() !== '') {
-        parsedPrice = parseIndianCurrencyPrice(newConfigPrice);
-        if (parsedPrice === null) {
-          fieldErrs.price = 'Please enter a valid price (e.g. 8500000 or 85,00,000).';
-        }
-      } else if (newConfigPriceOnRequest) {
-        parsedPrice = 0;
-      } else {
-        fieldErrs.price = 'Please enter a valid price (e.g. 8500000 or 85,00,000) or enable Price on Request.';
-      }
-
-      const carpetVal = parsePositiveAreaSqft(newConfigCarpet);
-      if (carpetVal === null) {
-        fieldErrs.carpetArea = 'Carpet Area is mandatory and must be greater than 0.';
-      }
-
-      let builtUpVal: number | null = null;
-      if (newConfigBuiltUp.trim() !== '') {
-        builtUpVal = parsePositiveAreaSqft(newConfigBuiltUp);
-        if (builtUpVal === null) {
-          fieldErrs.builtUpArea = 'Built-up Area must be a valid number greater than 0.';
-        }
-      } else if (newConfigPriceBasis === 'BUILT_UP_AREA') {
-        fieldErrs.builtUpArea = 'Built-up Area is required when price basis is set to Built-up Area.';
-      }
-
-      let superBuiltUpVal: number | null = null;
-      if (newConfigSuperBuiltUp.trim() !== '') {
-        superBuiltUpVal = parsePositiveAreaSqft(newConfigSuperBuiltUp);
-        if (superBuiltUpVal === null) {
-          fieldErrs.superBuiltUpArea = 'Super Built-up Area must be a valid number greater than 0.';
-        }
-      } else if (newConfigPriceBasis === 'SUPER_BUILT_UP_AREA') {
-        fieldErrs.superBuiltUpArea = 'Super Built-up Area is required when price basis is set to Super Built-up Area.';
-      }
-
-      let bhkVal: number | null = null;
-      if (newConfigBhk.trim() !== '') {
-        const parsedBhk = Number(newConfigBhk.trim());
-        if (!Number.isInteger(parsedBhk) || parsedBhk < 0) {
-          fieldErrs.bedroomCount = 'Bedroom count must be a non-negative whole number.';
-        } else {
-          bhkVal = parsedBhk;
-        }
-      }
-
-      if (Object.keys(fieldErrs).length > 0) {
-        setAddFieldErrors(fieldErrs);
-        throw new Error(Object.values(fieldErrs)[0]);
-      }
-
-      const body = {
-        name: newConfigName.trim(),
-        bedroomCount: bhkVal,
-        price: parsedPrice,
-        priceOnRequest: newConfigPriceOnRequest,
-        priceBasis: newConfigPriceBasis,
-        carpetArea: carpetVal,
-        builtUpArea: builtUpVal,
-        superBuiltUpArea: superBuiltUpVal,
-        availability: newConfigAvailability,
-      };
-
-      const res = await fetch(`/api/projects/${id}/configurations`, {
-        method: 'POST',
-        headers: {
-          ...getAdminHeaders(),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to add typology.');
-      }
-
-      // Reset form & reload
-      setNewConfigName('');
-      setNewConfigBhk('');
-      setNewConfigBhkPrice('');
-      setNewConfigPriceOnRequest(false);
-      setNewConfigCarpet('');
-      setNewConfigBuiltUp('');
-      setNewConfigSuperBuiltUp('');
-      setNewConfigAvailability('NOT_AVAILABLE');
-      setAddFieldErrors({});
-      await fetchProjectData(true);
-    } catch (err: any) {
-      setSubError(err.message || 'Failed to add typology.');
-    } finally {
-      setSavingSub(false);
-    }
+  const handleOpenCreateConfig = () => {
+    setConfigEditorState({ isOpen: true, mode: 'create', config: null });
   };
 
-  // Open edit configuration modal
   const handleOpenEditConfig = (config: any) => {
-    setEditingConfig(config);
-    setEditConfigName(config.name || '');
-    setEditConfigBhk(config.bedroomCount != null ? config.bedroomCount.toString() : '');
-    setEditConfigPrice(config.price != null && config.price > 0 ? config.price.toString() : '');
-    setEditConfigPriceOnRequest(Boolean(config.priceOnRequest));
-    setEditConfigPriceBasis(config.priceBasis || 'CARPET_AREA');
-    setEditConfigCarpet(config.carpetArea != null ? config.carpetArea.toString() : '');
-    setEditConfigBuiltUp(config.builtUpArea != null ? config.builtUpArea.toString() : '');
-    setEditConfigSuperBuiltUp(config.superBuiltUpArea != null ? config.superBuiltUpArea.toString() : '');
-    setEditError(null);
-    setEditFieldErrors({});
+    setConfigEditorState({ isOpen: true, mode: 'edit', config });
   };
 
-  // Submit edit configuration
-  const handleUpdateConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingConfig) return;
-
-    setIsSavingEdit(true);
-    setEditError(null);
-    setEditFieldErrors({});
-
-    try {
-      const fieldErrs: Record<string, string> = {};
-      if (!editConfigName.trim()) {
-        fieldErrs.name = 'Configuration name is required.';
-      }
-
-      let parsedPrice: number | undefined = undefined;
-      if (editConfigPrice.trim() !== '') {
-        const p = parseIndianCurrencyPrice(editConfigPrice);
-        if (p === null) {
-          fieldErrs.price = 'Please enter a valid price (e.g. 8500000 or 85,00,000).';
-        } else {
-          parsedPrice = p;
-        }
-      } else if (!editConfigPriceOnRequest) {
-        fieldErrs.price = 'A valid positive price is required when Price on Request is disabled.';
-      }
-
-      const carpetVal = parsePositiveAreaSqft(editConfigCarpet);
-      if (carpetVal === null) {
-        fieldErrs.carpetArea = 'Carpet Area is mandatory and must be greater than 0.';
-      }
-
-      let builtUpVal: number | null = null;
-      if (editConfigBuiltUp.trim() !== '') {
-        builtUpVal = parsePositiveAreaSqft(editConfigBuiltUp);
-        if (builtUpVal === null) {
-          fieldErrs.builtUpArea = 'Built-up Area must be a valid number greater than 0.';
-        }
-      } else if (editConfigPriceBasis === 'BUILT_UP_AREA') {
-        fieldErrs.builtUpArea = 'Built-up Area is required when price basis is set to Built-up Area.';
-      }
-
-      let superBuiltUpVal: number | null = null;
-      if (editConfigSuperBuiltUp.trim() !== '') {
-        superBuiltUpVal = parsePositiveAreaSqft(editConfigSuperBuiltUp);
-        if (superBuiltUpVal === null) {
-          fieldErrs.superBuiltUpArea = 'Super Built-up Area must be a valid number greater than 0.';
-        }
-      } else if (editConfigPriceBasis === 'SUPER_BUILT_UP_AREA') {
-        fieldErrs.superBuiltUpArea = 'Super Built-up Area is required when price basis is set to Super Built-up Area.';
-      }
-
-      let bhkVal: number | null = null;
-      if (editConfigBhk.trim() !== '') {
-        const parsedBhk = Number(editConfigBhk.trim());
-        if (!Number.isInteger(parsedBhk) || parsedBhk < 0) {
-          fieldErrs.bedroomCount = 'Bedroom count must be a non-negative whole number.';
-        } else {
-          bhkVal = parsedBhk;
-        }
-      }
-
-      if (Object.keys(fieldErrs).length > 0) {
-        setEditFieldErrors(fieldErrs);
-        throw new Error(Object.values(fieldErrs)[0]);
-      }
-
-      const body: Record<string, any> = {
-        name: editConfigName.trim(),
-        bedroomCount: bhkVal,
-        priceOnRequest: editConfigPriceOnRequest,
-        priceBasis: editConfigPriceBasis,
-        carpetArea: carpetVal,
-        builtUpArea: builtUpVal,
-        superBuiltUpArea: superBuiltUpVal,
-      };
-      if (parsedPrice !== undefined) {
-        body.price = parsedPrice;
-      }
-
-      const res = await fetch(`/api/projects/${id}/configurations/${editingConfig.id}`, {
-        method: 'PATCH',
-        headers: {
-          ...getAdminHeaders(),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Failed to update configuration.');
-      }
-
-      // Immediately update local project state so changes reflect without delay
-      setProject((prev: any) => {
-        if (!prev || !Array.isArray(prev.configurations)) return prev;
-        return {
-          ...prev,
-          configurations: prev.configurations.map((c: any) =>
-            c.id === editingConfig.id
-              ? {
-                  ...c,
-                  ...data,
-                  floorPlans: c.floorPlans || [],
-                }
-              : c
-          ),
-        };
-      });
-
-      setEditingConfig(null);
-      setEditFieldErrors({});
-      await fetchProjectData(true);
-    } catch (err: any) {
-      setEditError(err.message || 'Failed to update configuration.');
-    } finally {
-      setIsSavingEdit(false);
-    }
-  };
-
-  // Delete configuration
-  const handleDeleteConfig = async (configId: string) => {
-    if (!confirm('Are you sure you want to delete this typology?')) return;
+  // Delete configuration via AdminConfirmDialog (iframe-safe)
+  const confirmDeleteConfig = async () => {
+    if (!deletingConfigTarget) return;
+    const configId = deletingConfigTarget.id;
     try {
       setDeletingConfigId(configId);
+      setSubError(null);
       const res = await fetch(`/api/projects/${id}/configurations/${configId}`, {
         method: 'DELETE',
         headers: getAdminHeaders(),
@@ -508,9 +301,13 @@ export default function ProjectDetailPage() {
       if (!res.ok) {
         throw new Error(data.error || 'Failed to delete configuration');
       }
+      setDeletingConfigTarget(null);
+      setSubSuccess('Configuration deleted successfully.');
+      setTimeout(() => setSubSuccess(null), 4000);
       await fetchProjectData(true);
     } catch (err: any) {
-      alert(err.message || 'Failed to delete configuration');
+      setSubError(err.message || 'Failed to delete configuration');
+      setDeletingConfigTarget(null);
     } finally {
       setDeletingConfigId(null);
     }
@@ -1436,389 +1233,411 @@ export default function ProjectDetailPage() {
 
               {/* Attached Typologies Card */}
               <div className="bg-white border border-neutral-200/80 rounded-xl p-6 space-y-5 shadow-2xs">
-                <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-neutral-100">
                   <div>
-                    <h4 className="text-sm font-bold text-neutral-800 uppercase tracking-wider font-display">Attached Typologies & Configurations</h4>
-                    <p className="text-xs text-neutral-500 mt-0.5 font-sans">Manage floor plan layouts, area specifications, pricing basis, and New Booking availability.</p>
+                    <h4 className="text-sm font-bold text-neutral-800 uppercase tracking-wider font-display">
+                      Attached Typologies &amp; Configurations
+                    </h4>
+                    <p className="text-xs text-neutral-500 mt-0.5 font-sans">
+                      Manage structured typologies, area specifications, pricing basis, floor plans, and New Booking availability.
+                    </p>
                   </div>
-                  <span className="text-xs font-bold px-2.5 py-1 bg-neutral-100 text-neutral-700 rounded-full font-mono border border-neutral-200">
-                    {project.configurations?.length || 0} Total
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-xs font-bold px-2.5 py-1 bg-neutral-100 text-neutral-700 rounded-lg font-mono tabular-nums border border-neutral-200">
+                      {project.configurations?.length || 0} Total
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleOpenCreateConfig}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] text-xs font-bold text-white bg-neutral-900 hover:bg-neutral-800 rounded-xl transition-colors font-display shadow-xs"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>Add Configuration</span>
+                    </button>
+                  </div>
                 </div>
 
                 {project.configurations?.length === 0 ? (
-                  <p className="text-sm text-neutral-500 py-6 text-center bg-neutral-50 rounded-lg border border-dashed border-neutral-200">
-                    No typologies attached yet. Published projects require at least one typography configuration.
-                  </p>
+                  <div className="py-8 px-4 text-center bg-neutral-50 rounded-xl border border-dashed border-neutral-200 space-y-3">
+                    <p className="text-sm text-neutral-600 font-body">
+                      No typologies attached yet. Published projects require at least one typology configuration.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleOpenCreateConfig}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-bold text-white bg-neutral-900 hover:bg-neutral-800 rounded-xl transition font-display"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>Add First Configuration</span>
+                    </button>
+                  </div>
                 ) : (
                   <>
-                    {/* Desktop Table View */}
+                    {/* Desktop Table View — exact 100% column width alignment */}
                     <div className="hidden md:block overflow-x-auto">
-                      <table className="w-full text-left text-sm border-collapse table-fixed min-w-[920px]">
+                      <table className="w-full text-left text-sm border-collapse table-fixed min-w-[980px]">
                         <thead>
-                          <tr className="border-b border-neutral-200/80 text-[11px] font-bold text-neutral-400 uppercase tracking-wider font-display bg-neutral-50/60">
-                            <th className="py-3.5 px-3 w-[15%] font-bold text-neutral-500 tracking-wider">Name</th>
-                            <th className="py-3.5 px-2 w-[7%] text-center font-bold text-neutral-500 tracking-wider">BHK</th>
-                            <th className="py-3.5 px-3 w-[16%] font-bold text-neutral-500 tracking-wider">Areas</th>
-                            <th className="py-3.5 px-2 w-[10%] font-bold text-neutral-500 tracking-wider">Basis</th>
-                            <th className="py-3.5 px-2 w-[10%] font-bold text-neutral-500 tracking-wider">Price</th>
-                            <th className="py-3.5 px-2 w-[10%] font-bold text-neutral-500 tracking-wider">Eff. Rate</th>
-                            <th className="py-3.5 px-2 w-[13%] font-bold text-neutral-500 tracking-wider">Floor Plans</th>
-                            <th className="py-3.5 px-2 w-[12%] font-bold text-neutral-500 tracking-wider">Availability</th>
-                            <th className="py-3.5 px-2 w-[7%] text-right font-bold text-neutral-500 tracking-wider">Actions</th>
+                          <tr className="border-b border-neutral-200/80 text-[11px] font-bold text-neutral-500 uppercase tracking-wider font-display bg-neutral-50/70">
+                            <th className="py-3.5 px-3 w-[18%]">Unit &amp; Label</th>
+                            <th className="py-3.5 px-3 w-[17%]">Areas (sq.ft.)</th>
+                            <th className="py-3.5 px-2 w-[9%]">Basis</th>
+                            <th className="py-3.5 px-2 w-[12%]">Price</th>
+                            <th className="py-3.5 px-2 w-[10%]">Eff. Rate</th>
+                            <th className="py-3.5 px-2 w-[14%]">Floor Plans</th>
+                            <th className="py-3.5 px-2 w-[12%]">Availability</th>
+                            <th className="py-3.5 px-2 w-[8%] text-right">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-neutral-100">
-                          {project.configurations.map((config: any) => (
-                            <tr key={config.id} className="hover:bg-neutral-50/40 transition-colors align-top border-b border-neutral-100/50">
-                              <td className="py-4 px-3 w-[15%] min-w-0">
-                                <span className="font-bold text-neutral-900 font-display text-sm block leading-snug break-words">{config.name}</span>
-                              </td>
-                              <td className="py-4 px-2 w-[7%] text-center">
-                                <span className="inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold text-neutral-700 bg-neutral-100 rounded-md border border-neutral-200/80 font-display">
-                                  {config.bedroomCount ? `${config.bedroomCount} BHK` : '—'}
-                                </span>
-                              </td>
-                              <td className="py-4 px-3 w-[16%] min-w-0">
-                                <div className="space-y-1 text-xs font-sans">
-                                  {config.carpetArea ? (
-                                    <div className="flex items-center gap-2">
-                                      <span className="w-11 text-[11px] font-medium text-neutral-400 uppercase tracking-wider shrink-0">Carpet</span>
-                                      <span className="font-semibold text-neutral-800 font-mono">{config.carpetArea.toLocaleString('en-IN')} <span className="text-[10px] text-neutral-500 font-normal">sq.ft.</span></span>
-                                    </div>
-                                  ) : null}
-                                  {config.builtUpArea ? (
-                                    <div className="flex items-center gap-2">
-                                      <span className="w-11 text-[11px] font-medium text-neutral-400 uppercase tracking-wider shrink-0">Built</span>
-                                      <span className="font-semibold text-neutral-800 font-mono">{config.builtUpArea.toLocaleString('en-IN')} <span className="text-[10px] text-neutral-500 font-normal">sq.ft.</span></span>
-                                    </div>
-                                  ) : null}
-                                  {config.superBuiltUpArea ? (
-                                    <div className="flex items-center gap-2">
-                                      <span className="w-11 text-[11px] font-medium text-neutral-400 uppercase tracking-wider shrink-0">Super</span>
-                                      <span className="font-semibold text-neutral-800 font-mono">{config.superBuiltUpArea.toLocaleString('en-IN')} <span className="text-[10px] text-neutral-500 font-normal">sq.ft.</span></span>
-                                    </div>
-                                  ) : null}
-                                  {!config.carpetArea && !config.builtUpArea && !config.superBuiltUpArea && (
-                                    <span className="text-neutral-400 font-mono">—</span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="py-4 px-2 w-[10%]">
-                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-neutral-100 text-neutral-600 border border-neutral-200/80 font-mono whitespace-nowrap">
-                                  {config.priceBasis === 'CARPET_AREA' ? 'Carpet' : config.priceBasis === 'BUILT_UP_AREA' ? 'Built-Up' : config.priceBasis === 'SUPER_BUILT_UP_AREA' ? 'Super' : config.priceBasis || '—'}
-                                </span>
-                              </td>
-                              <td className="py-4 px-2 w-[10%] whitespace-nowrap">
-                                <div className="space-y-1">
-                                  <span className="font-bold text-sm text-neutral-900 font-display block">
-                                    {config.price && config.price > 0 ? `₹${config.price.toLocaleString('en-IN')}` : '—'}
+                          {project.configurations.map((config: any) => {
+                            const resolvedTypology = resolveConfigurationTypology(
+                              config.typology,
+                              project?.propertyType
+                            );
+                            const structuredLabel = formatStructuredTypologyDisplay({
+                              bedroomCount: config.bedroomCount,
+                              typology: resolvedTypology,
+                            });
+                            const distinctVariant = getDistinctConfigVariantLabel({
+                              bedroomCount: config.bedroomCount,
+                              typology: resolvedTypology,
+                              name: config.name,
+                            });
+                            const isPor = isConfigurationPriceOnRequest(
+                              { priceOnRequest: config.priceOnRequest, price: config.price },
+                              { priceOnRequest: project.priceOnRequest }
+                            );
+
+                            return (
+                              <tr
+                                key={config.id}
+                                className="hover:bg-neutral-50/50 transition-colors align-top"
+                              >
+                                <td className="py-4 px-3 w-[18%] min-w-0">
+                                  <span className="font-bold text-neutral-900 font-display text-sm block leading-snug break-words">
+                                    {structuredLabel}
                                   </span>
-                                  {(config.priceOnRequest || project.priceOnRequest) && (
-                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 font-display">
-                                      {project.priceOnRequest ? 'Project PoR' : 'Price on Request'}
+                                  {distinctVariant && (
+                                    <span className="text-xs text-neutral-500 font-body block mt-0.5 break-words">
+                                      {distinctVariant}
                                     </span>
                                   )}
-                                </div>
-                              </td>
-                              <td className="py-4 px-2 w-[10%] whitespace-nowrap">
-                                <span className="text-xs font-medium text-neutral-500 font-mono">
-                                  {config.effectivePricePerSqft && config.effectivePricePerSqft > 0 ? `₹${config.effectivePricePerSqft.toLocaleString('en-IN')}` : '—'}
-                                </span>
-                              </td>
-                              <td className="py-4 px-2 w-[13%] min-w-0">
-                                <TypologyFloorPlanControl
-                                  projectId={project.id}
-                                  projectName={project.name}
-                                  configuration={config}
-                                  projectMedia={project.media || []}
-                                  onUpdated={() => fetchProjectData(true)}
-                                  onOpenViewer={(configId) => {
-                                    setViewerConfigId(configId);
-                                    setIsFloorPlanViewerOpen(true);
-                                  }}
-                                />
-                              </td>
-                              <td className="py-4 px-2 w-[12%] min-w-0">
-                                <div className="space-y-1.5">
-                                  <AvailabilityStatusBadge status={config.availability} />
-                                  {config.availabilityLastVerifiedAt && (
-                                    <span className="block text-[10px] text-neutral-400 font-mono leading-tight">
-                                      {new Date(config.availabilityLastVerifiedAt).toLocaleDateString('en-IN')}
-                                      {config.availabilityUpdatedByStaffName ? ` · ${config.availabilityUpdatedByStaffName}` : ''}
+                                </td>
+                                <td className="py-4 px-3 w-[17%] min-w-0">
+                                  <div className="space-y-1 text-xs font-sans">
+                                    {config.carpetArea ? (
+                                      <div className="flex items-center gap-2">
+                                        <span className="w-12 text-[11px] font-medium text-neutral-400 shrink-0">
+                                          Carpet
+                                        </span>
+                                        <span className="font-semibold text-neutral-800 font-mono tabular-nums">
+                                          {formatIndianSqft(config.carpetArea)}
+                                        </span>
+                                      </div>
+                                    ) : null}
+                                    {config.builtUpArea ? (
+                                      <div className="flex items-center gap-2">
+                                        <span className="w-12 text-[11px] font-medium text-neutral-400 shrink-0">
+                                          Built-up
+                                        </span>
+                                        <span className="font-semibold text-neutral-800 font-mono tabular-nums">
+                                          {formatIndianSqft(config.builtUpArea)}
+                                        </span>
+                                      </div>
+                                    ) : null}
+                                    {config.superBuiltUpArea ? (
+                                      <div className="flex items-center gap-2">
+                                        <span className="w-12 text-[11px] font-medium text-neutral-400 shrink-0">
+                                          Super
+                                        </span>
+                                        <span className="font-semibold text-neutral-800 font-mono tabular-nums">
+                                          {formatIndianSqft(config.superBuiltUpArea)}
+                                        </span>
+                                      </div>
+                                    ) : null}
+                                    {!config.carpetArea &&
+                                      !config.builtUpArea &&
+                                      !config.superBuiltUpArea && (
+                                        <span className="text-neutral-400 font-mono">—</span>
+                                      )}
+                                  </div>
+                                </td>
+                                <td className="py-4 px-2 w-[9%]">
+                                  <span className="text-xs font-display font-semibold text-neutral-700">
+                                    {formatPriceBasisShortLabel(config.priceBasis)}
+                                  </span>
+                                </td>
+                                <td className="py-4 px-2 w-[12%]">
+                                  {isPor ? (
+                                    <div className="space-y-1">
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 font-display">
+                                        {project.priceOnRequest && !config.priceOnRequest
+                                          ? 'Project PoR'
+                                          : 'Price on Request'}
+                                      </span>
+                                      {config.price > 0 && (
+                                        <span className="block text-[11px] text-neutral-500 font-mono tabular-nums">
+                                          Ref: {formatInrCompact(config.price)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="font-bold text-sm text-neutral-900 font-mono tabular-nums block">
+                                      {formatInrCompact(config.price)}
                                     </span>
                                   )}
-                                  <button
-                                    type="button"
-                                    onClick={() => setAvailabilityTargetConfig(config)}
-                                    className="inline-flex items-center px-2 py-1 text-[11px] font-semibold font-display text-neutral-700 hover:text-neutral-950 bg-neutral-50 hover:bg-neutral-100 border border-neutral-200 rounded-md transition"
-                                  >
-                                    Update
-                                  </button>
-                                </div>
-                              </td>
-                              <td className="py-4 px-2 w-[7%] text-right">
-                                <div className="flex items-center justify-end gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditConfig(config)}
-                                    className="p-1.5 text-neutral-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition min-w-[36px] min-h-[36px] flex items-center justify-center"
-                                    title="Edit typology"
-                                    aria-label="Edit typology"
-                                  >
-                                    <Edit3 className="h-4 w-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={deletingConfigId === config.id}
-                                    onClick={() => handleDeleteConfig(config.id)}
-                                    className="p-1.5 text-neutral-500 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition min-w-[36px] min-h-[36px] flex items-center justify-center"
-                                    title="Remove typology"
-                                    aria-label="Remove typology"
-                                  >
-                                    {deletingConfigId === config.id ? (
-                                      <Loader2 className="h-4 w-4 animate-spin text-rose-500" />
-                                    ) : (
-                                      <Trash2 className="h-4 w-4" />
+                                </td>
+                                <td className="py-4 px-2 w-[10%] whitespace-nowrap">
+                                  {isPor ? (
+                                    <div className="space-y-0.5">
+                                      <span className="text-xs font-display text-neutral-500 block">
+                                        Hidden (PoR)
+                                      </span>
+                                      {config.effectivePricePerSqft > 0 && (
+                                        <span className="text-[10px] text-neutral-400 font-mono tabular-nums block">
+                                          Ref: ₹{config.effectivePricePerSqft.toLocaleString('en-IN')}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-xs font-semibold text-neutral-700 font-mono tabular-nums">
+                                      {config.effectivePricePerSqft && config.effectivePricePerSqft > 0
+                                        ? `₹${config.effectivePricePerSqft.toLocaleString('en-IN')}`
+                                        : '—'}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-4 px-2 w-[14%] min-w-0">
+                                  <TypologyFloorPlanControl
+                                    projectId={project.id}
+                                    projectName={project.name}
+                                    configuration={config}
+                                    projectMedia={project.media || []}
+                                    onUpdated={() => fetchProjectData(true)}
+                                    onOpenViewer={(configId) => {
+                                      setViewerConfigId(configId);
+                                      setIsFloorPlanViewerOpen(true);
+                                    }}
+                                  />
+                                </td>
+                                <td className="py-4 px-2 w-[12%] min-w-0">
+                                  <div className="space-y-1.5">
+                                    <AvailabilityStatusBadge status={config.availability} />
+                                    {config.availabilityLastVerifiedAt && (
+                                      <span className="block text-[10px] text-neutral-400 font-mono leading-tight">
+                                        {new Date(
+                                          config.availabilityLastVerifiedAt
+                                        ).toLocaleDateString('en-IN')}
+                                        {config.availabilityUpdatedByStaffName
+                                          ? ` · ${config.availabilityUpdatedByStaffName}`
+                                          : ''}
+                                      </span>
                                     )}
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
+                                    <button
+                                      type="button"
+                                      onClick={() => setAvailabilityTargetConfig(config)}
+                                      className="inline-flex items-center px-2 py-1 text-[11px] font-semibold font-display text-neutral-700 hover:text-neutral-950 bg-neutral-50 hover:bg-neutral-100 border border-neutral-200 rounded-md transition"
+                                    >
+                                      Update
+                                    </button>
+                                  </div>
+                                </td>
+                                <td className="py-4 px-2 w-[8%] text-right">
+                                  <div className="flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditConfig(config)}
+                                      className="p-1.5 text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 rounded-lg transition min-w-[36px] min-h-[36px] flex items-center justify-center"
+                                      title="Edit configuration"
+                                      aria-label="Edit configuration"
+                                    >
+                                      <Edit3 className="h-4 w-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingConfigId === config.id}
+                                      onClick={() => setDeletingConfigTarget(config)}
+                                      className="p-1.5 text-neutral-500 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition min-w-[36px] min-h-[36px] flex items-center justify-center"
+                                      title="Delete configuration"
+                                      aria-label="Delete configuration"
+                                    >
+                                      {deletingConfigId === config.id ? (
+                                        <Loader2 className="h-4 w-4 animate-spin text-rose-500" />
+                                      ) : (
+                                        <Trash2 className="h-4 w-4" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
 
                     {/* Mobile Card Stacked View */}
                     <div className="md:hidden divide-y divide-neutral-200/80 -mx-6 -mb-6">
-                      {project.configurations.map((config: any) => (
-                        <div key={config.id} className="p-4 space-y-3 bg-white">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="space-y-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-neutral-100 text-neutral-700 font-display">
-                                  {config.bedroomCount ? `${config.bedroomCount} BHK` : 'Typology'}
-                                </span>
-                                <AvailabilityStatusBadge status={config.availability} />
-                              </div>
-                              <h5 className="text-base font-bold text-neutral-900 font-display">{config.name}</h5>
-                              {config.availabilityLastVerifiedAt && (
-                                <p className="text-[11px] text-neutral-500 font-mono">
-                                  Verified {new Date(config.availabilityLastVerifiedAt).toLocaleDateString('en-IN')}
-                                  {config.availabilityUpdatedByStaffName ? ` by ${config.availabilityUpdatedByStaffName}` : ''}
-                                </p>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditConfig(config)}
-                                className="p-2 text-neutral-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition min-w-[44px] min-h-[44px] flex items-center justify-center"
-                                title="Edit typology"
-                              >
-                                <Edit3 className="h-4 w-4" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingConfigId === config.id}
-                                onClick={() => handleDeleteConfig(config.id)}
-                                className="p-2 text-neutral-500 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition min-w-[44px] min-h-[44px] flex items-center justify-center"
-                                title="Remove typology"
-                              >
-                                {deletingConfigId === config.id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin text-rose-500" />
-                                ) : (
-                                  <Trash2 className="h-4 w-4" />
+                      {project.configurations.map((config: any) => {
+                        const resolvedTypology = resolveConfigurationTypology(
+                          config.typology,
+                          project?.propertyType
+                        );
+                        const structuredLabel = formatStructuredTypologyDisplay({
+                          bedroomCount: config.bedroomCount,
+                          typology: resolvedTypology,
+                        });
+                        const distinctVariant = getDistinctConfigVariantLabel({
+                          bedroomCount: config.bedroomCount,
+                          typology: resolvedTypology,
+                          name: config.name,
+                        });
+                        const isPor = isConfigurationPriceOnRequest(
+                          { priceOnRequest: config.priceOnRequest, price: config.price },
+                          { priceOnRequest: project.priceOnRequest }
+                        );
+
+                        return (
+                          <div key={config.id} className="p-4 space-y-3 bg-white">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <AvailabilityStatusBadge status={config.availability} />
+                                </div>
+                                <h5 className="text-base font-bold text-neutral-900 font-display">
+                                  {structuredLabel}
+                                </h5>
+                                {distinctVariant && (
+                                  <p className="text-xs text-neutral-500 font-body">
+                                    {distinctVariant}
+                                  </p>
                                 )}
-                              </button>
+                                {config.availabilityLastVerifiedAt && (
+                                  <p className="text-[11px] text-neutral-500 font-mono">
+                                    Verified{' '}
+                                    {new Date(
+                                      config.availabilityLastVerifiedAt
+                                    ).toLocaleDateString('en-IN')}
+                                    {config.availabilityUpdatedByStaffName
+                                      ? ` by ${config.availabilityUpdatedByStaffName}`
+                                      : ''}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditConfig(config)}
+                                  className="p-2 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 rounded-lg transition min-w-[44px] min-h-[44px] flex items-center justify-center"
+                                  title="Edit configuration"
+                                  aria-label="Edit configuration"
+                                >
+                                  <Edit3 className="h-4 w-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingConfigId === config.id}
+                                  onClick={() => setDeletingConfigTarget(config)}
+                                  className="p-2 text-neutral-600 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition min-w-[44px] min-h-[44px] flex items-center justify-center"
+                                  title="Delete configuration"
+                                  aria-label="Delete configuration"
+                                >
+                                  {deletingConfigId === config.id ? (
+                                    <Loader2 className="h-4 w-4 animate-spin text-rose-500" />
+                                  ) : (
+                                    <Trash2 className="h-4 w-4" />
+                                  )}
+                                </button>
+                              </div>
                             </div>
-                          </div>
 
-                          <div className="grid grid-cols-2 gap-2 text-xs bg-neutral-50 p-3 rounded-lg border border-neutral-100">
-                            <div>
-                              <span className="text-[10px] uppercase text-neutral-400 font-sans block">Price ({config.priceBasis || 'Basis'})</span>
-                              <span className="font-bold text-neutral-900 text-sm font-display block">
-                                {config.price && config.price > 0 ? `₹${config.price.toLocaleString('en-IN')}` : '—'}
-                              </span>
-                              {(config.priceOnRequest || project.priceOnRequest) && (
-                                <span className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 font-display">
-                                  {project.priceOnRequest ? 'Project PoR' : 'Price on Request'}
+                            <div className="grid grid-cols-2 gap-2 text-xs bg-neutral-50 p-3 rounded-lg border border-neutral-100">
+                              <div>
+                                <span className="text-[10px] uppercase text-neutral-500 font-display font-semibold block">
+                                  Price ({formatPriceBasisShortLabel(config.priceBasis)})
+                                </span>
+                                {isPor ? (
+                                  <div className="mt-1 space-y-0.5">
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 font-display">
+                                      {project.priceOnRequest && !config.priceOnRequest
+                                        ? 'Project PoR'
+                                        : 'Price on Request'}
+                                    </span>
+                                    {config.price > 0 && (
+                                      <span className="block text-[11px] text-neutral-500 font-mono tabular-nums">
+                                        Ref: {formatInrCompact(config.price)}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="font-bold text-neutral-900 text-sm font-mono tabular-nums block mt-0.5">
+                                    {formatInrCompact(config.price)}
+                                  </span>
+                                )}
+                              </div>
+                              <div>
+                                <span className="text-[10px] uppercase text-neutral-500 font-display font-semibold block">
+                                  Effective Rate
+                                </span>
+                                <span className="font-semibold text-neutral-700 font-mono tabular-nums block mt-0.5">
+                                  {isPor
+                                    ? 'Hidden (PoR)'
+                                    : config.effectivePricePerSqft &&
+                                      config.effectivePricePerSqft > 0
+                                    ? `₹${config.effectivePricePerSqft.toLocaleString('en-IN')}/sq.ft.`
+                                    : '—'}
+                                </span>
+                                <span className="text-[10px] text-neutral-400 font-body block">
+                                  {formatPriceBasisLabel(config.priceBasis)}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-600 font-mono tabular-nums pt-1">
+                              {config.carpetArea && (
+                                <span>
+                                  Carpet: <strong>{formatIndianSqft(config.carpetArea)}</strong> sq.ft.
+                                </span>
+                              )}
+                              {config.builtUpArea && (
+                                <span>
+                                  Built-up: <strong>{formatIndianSqft(config.builtUpArea)}</strong> sq.ft.
+                                </span>
+                              )}
+                              {config.superBuiltUpArea && (
+                                <span>
+                                  Super: <strong>{formatIndianSqft(config.superBuiltUpArea)}</strong> sq.ft.
                                 </span>
                               )}
                             </div>
-                            <div>
-                              <span className="text-[10px] uppercase text-neutral-400 font-sans block">Effective Rate</span>
-                              <span className="font-semibold text-neutral-700 font-mono">
-                                {config.effectivePricePerSqft && config.effectivePricePerSqft > 0 ? `₹${config.effectivePricePerSqft.toLocaleString('en-IN')}/sq.ft.` : '—'}
-                              </span>
+
+                            <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                              <TypologyFloorPlanControl
+                                projectId={project.id}
+                                projectName={project.name}
+                                configuration={config}
+                                projectMedia={project.media || []}
+                                onUpdated={() => fetchProjectData(true)}
+                                onOpenViewer={(configId) => {
+                                  setViewerConfigId(configId);
+                                  setIsFloorPlanViewerOpen(true);
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setAvailabilityTargetConfig(config)}
+                                className="px-3.5 py-2 min-h-[44px] text-xs font-semibold font-display text-neutral-800 bg-neutral-100 hover:bg-neutral-200 rounded-lg border border-neutral-200 transition"
+                              >
+                                Update Availability
+                              </button>
                             </div>
                           </div>
-
-                          <div className="flex items-center gap-3 text-xs text-neutral-600 font-mono pt-1">
-                            {config.carpetArea && <span>Carpet: <strong>{config.carpetArea} sq.ft.</strong></span>}
-                            {config.builtUpArea && <span>Built: <strong>{config.builtUpArea} sq.ft.</strong></span>}
-                            {config.superBuiltUpArea && <span>Super: <strong>{config.superBuiltUpArea} sq.ft.</strong></span>}
-                          </div>
-
-                          <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
-                            <TypologyFloorPlanControl
-                              projectId={project.id}
-                              projectName={project.name}
-                              configuration={config}
-                              projectMedia={project.media || []}
-                              onUpdated={fetchProjectData}
-                              onOpenViewer={(configId) => {
-                                setViewerConfigId(configId);
-                                setIsFloorPlanViewerOpen(true);
-                              }}
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setAvailabilityTargetConfig(config)}
-                              className="px-3 py-2 text-xs font-semibold font-display text-neutral-800 bg-neutral-100 hover:bg-neutral-200 rounded-lg border border-neutral-200 transition"
-                            >
-                              Update Availability
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </>
                 )}
               </div>
-
-              {/* Add Typology Form */}
-              <form onSubmit={handleAddConfig} className="bg-white border border-neutral-200/80 rounded-xl p-6 space-y-5 shadow-2xs">
-                <div className="flex items-center justify-between pb-2 border-b border-neutral-100">
-                  <div>
-                    <h4 className="text-sm font-bold text-neutral-800 uppercase tracking-wider font-display">Add Typology / Configuration</h4>
-                    <p className="text-xs text-neutral-500 mt-0.5 font-sans">Define a new bedroom layout, area specifications, and base pricing.</p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-600 mb-1 font-display">
-                      Config Name <span className="text-rose-500">*</span>
-                    </label>
-                    <input type="text" value={newConfigName} onChange={(e) => setNewConfigName(e.target.value)} placeholder="e.g. 3 BHK Luxury" className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:bg-white focus:border-indigo-500 focus:outline-hidden transition" required />
-                    {addFieldErrors.name && <p className="text-[11px] text-rose-600 mt-1">{addFieldErrors.name}</p>}
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-600 mb-1 font-display">Bedroom Count (BHK)</label>
-                    <input type="number" min="0" step="1" value={newConfigBhk} onChange={(e) => setNewConfigBhk(e.target.value)} placeholder="e.g. 3" className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:bg-white focus:border-indigo-500 focus:outline-hidden transition" />
-                    {addFieldErrors.bedroomCount && <p className="text-[11px] text-rose-600 mt-1">{addFieldErrors.bedroomCount}</p>}
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-600 mb-1 font-display">
-                      Price Basis <span className="text-rose-500">*</span>
-                    </label>
-                    <select value={newConfigPriceBasis} onChange={(e) => setNewConfigPriceBasis(e.target.value)} className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:bg-white focus:border-indigo-500 focus:outline-hidden transition">
-                      <option value="CARPET_AREA">Carpet Area</option>
-                      <option value="BUILT_UP_AREA">Built-up Area</option>
-                      <option value="SUPER_BUILT_UP_AREA">Super Built-up Area</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-600 mb-1 font-display">
-                      {newConfigPriceOnRequest ? 'Internal Price (₹ INR, Optional)' : 'Price (₹ INR)'}{' '}
-                      {!newConfigPriceOnRequest && <span className="text-rose-500">*</span>}
-                    </label>
-                    <input
-                      type="text"
-                      value={newConfigPrice}
-                      onChange={(e) => setNewConfigBhkPrice(e.target.value)}
-                      placeholder={newConfigPriceOnRequest ? 'Optional internal reference price' : 'e.g. 85,00,000'}
-                      className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:bg-white focus:border-indigo-500 focus:outline-hidden transition font-mono"
-                      required={!newConfigPriceOnRequest}
-                    />
-                    {addFieldErrors.price && <p className="text-[11px] text-rose-600 mt-1">{addFieldErrors.price}</p>}
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-600 mb-1 font-display">
-                      Carpet Area (sq.ft.) <span className="text-rose-500">*</span>
-                    </label>
-                    <input type="number" step="any" min="0.01" value={newConfigCarpet} onChange={(e) => setNewConfigCarpet(e.target.value)} placeholder="e.g. 1045" className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:bg-white focus:border-indigo-500 focus:outline-hidden transition" required />
-                    {addFieldErrors.carpetArea && <p className="text-[11px] text-rose-600 mt-1">{addFieldErrors.carpetArea}</p>}
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-600 mb-1 font-display">
-                      Built-up Area (sq.ft.){' '}
-                      {newConfigPriceBasis === 'BUILT_UP_AREA' && <span className="text-rose-500">*</span>}
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0.01"
-                      value={newConfigBuiltUp}
-                      onChange={(e) => setNewConfigBuiltUp(e.target.value)}
-                      placeholder="e.g. 1210"
-                      className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:bg-white focus:border-indigo-500 focus:outline-hidden transition"
-                      required={newConfigPriceBasis === 'BUILT_UP_AREA'}
-                    />
-                    {addFieldErrors.builtUpArea && <p className="text-[11px] text-rose-600 mt-1">{addFieldErrors.builtUpArea}</p>}
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-neutral-600 mb-1 font-display">
-                      Super Built-up Area (sq.ft.){' '}
-                      {newConfigPriceBasis === 'SUPER_BUILT_UP_AREA' && <span className="text-rose-500">*</span>}
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0.01"
-                      value={newConfigSuperBuiltUp}
-                      onChange={(e) => setNewConfigSuperBuiltUp(e.target.value)}
-                      placeholder="e.g. 1420"
-                      className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:bg-white focus:border-indigo-500 focus:outline-hidden transition"
-                      required={newConfigPriceBasis === 'SUPER_BUILT_UP_AREA'}
-                    />
-                    {addFieldErrors.superBuiltUpArea && <p className="text-[11px] text-rose-600 mt-1">{addFieldErrors.superBuiltUpArea}</p>}
-                  </div>
-                  <div className="sm:col-span-2 lg:col-span-2">
-                    <label className="block text-xs font-semibold text-neutral-600 mb-1 font-display">
-                      Initial Availability Status
-                    </label>
-                    <select
-                      value={newConfigAvailability}
-                      onChange={(e) => setNewConfigAvailability(e.target.value)}
-                      className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:bg-white focus:border-indigo-500 focus:outline-hidden transition"
-                    >
-                      <option value="NOT_AVAILABLE">Not Available (Fail-closed default)</option>
-                      <option value="AVAILABLE">Available</option>
-                      <option value="LIMITED">Limited Availability</option>
-                      <option value="ON_REQUEST">On Request</option>
-                      <option value="SOLD_OUT">Sold Out</option>
-                    </select>
-                  </div>
-                  <div className="sm:col-span-2 lg:col-span-4 pt-1">
-                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={newConfigPriceOnRequest}
-                        onChange={(e) => setNewConfigPriceOnRequest(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-indigo-600 focus:ring-indigo-500"
-                      />
-                      <div>
-                        <span className="text-xs font-bold text-neutral-800 font-display block">
-                          Mark Typology as Price on Request
-                        </span>
-                        <span className="text-[11px] text-neutral-500 font-sans block">
-                          Public visitors will see &ldquo;Price on Request&rdquo; for this typology. Any internal price entered above is preserved for staff only.
-                        </span>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end pt-2 border-t border-neutral-100">
-                  <button type="submit" disabled={savingSub} className="flex items-center gap-1.5 px-5 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-neutral-300 rounded-lg transition-colors font-display shadow-xs min-h-[40px]">
-                    <Plus className="h-4 w-4" />
-                    {savingSub ? 'Saving Typology...' : 'Add Typology Configuration'}
-                  </button>
-                </div>
-              </form>
             </div>
             );
           })()}
@@ -2413,218 +2232,70 @@ export default function ProjectDetailPage() {
         activeConfigurationId={viewerConfigId}
       />
 
-      {/* Edit Configuration Modal */}
-      {editingConfig && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl space-y-6 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-neutral-200 pb-4">
-              <div>
-                <h3 className="text-base font-bold text-neutral-900 font-display">Edit Typology / Configuration</h3>
-                <p className="text-xs text-neutral-500 font-sans">Update pricing, areas, and specifications for {editingConfig.name}</p>
-              </div>
-              <button
-                onClick={() => setEditingConfig(null)}
-                className="p-1 rounded-lg text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 transition"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {editError && (
-              <div className="flex items-center gap-2 p-3 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg">
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>{editError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleUpdateConfig} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-neutral-500 mb-1">
-                    Configuration Name <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={editConfigName}
-                    onChange={(e) => setEditConfigName(e.target.value)}
-                    placeholder="e.g. 3 BHK Luxury Suite"
-                    className={`w-full text-sm bg-neutral-50 border ${
-                      editFieldErrors.name ? 'border-rose-400' : 'border-neutral-200'
-                    } rounded-lg p-2.5 focus:outline-hidden`}
-                    required
-                  />
-                  {editFieldErrors.name && (
-                    <p className="text-[11px] text-rose-600 mt-1">{editFieldErrors.name}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-500 mb-1">Bedroom Count (BHK)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={editConfigBhk}
-                    onChange={(e) => setEditConfigBhk(e.target.value)}
-                    placeholder="e.g. 3"
-                    className={`w-full text-sm bg-neutral-50 border ${
-                      editFieldErrors.bedroomCount ? 'border-rose-400' : 'border-neutral-200'
-                    } rounded-lg p-2.5 focus:outline-hidden`}
-                  />
-                  {editFieldErrors.bedroomCount && (
-                    <p className="text-[11px] text-rose-600 mt-1">{editFieldErrors.bedroomCount}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-500 mb-1">
-                    Price Basis <span className="text-rose-500">*</span>
-                  </label>
-                  <select
-                    value={editConfigPriceBasis}
-                    onChange={(e) => setEditConfigPriceBasis(e.target.value)}
-                    className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:outline-hidden"
-                  >
-                    <option value="CARPET_AREA">Carpet Area</option>
-                    <option value="BUILT_UP_AREA">Built-up Area</option>
-                    <option value="SUPER_BUILT_UP_AREA">Super Built-up Area</option>
-                  </select>
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-neutral-500 mb-1">
-                    {editConfigPriceOnRequest ? 'Internal Reference Price (₹ INR, Preserved)' : 'Price (₹ INR)'}{' '}
-                    {!editConfigPriceOnRequest && <span className="text-rose-500">*</span>}
-                  </label>
-                  <input
-                    type="text"
-                    value={editConfigPrice}
-                    onChange={(e) => setEditConfigPrice(e.target.value)}
-                    placeholder={editConfigPriceOnRequest ? 'Optional internal reference price' : 'e.g. 85,00,000'}
-                    className={`w-full text-sm bg-neutral-50 border ${
-                      editFieldErrors.price ? 'border-rose-400' : 'border-neutral-200'
-                    } rounded-lg p-2.5 focus:outline-hidden font-mono`}
-                    required={!editConfigPriceOnRequest}
-                  />
-                  {editFieldErrors.price && (
-                    <p className="text-[11px] text-rose-600 mt-1">{editFieldErrors.price}</p>
-                  )}
-                  <div className="mt-2.5 p-2.5 rounded-lg bg-neutral-50 border border-neutral-200/80">
-                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={editConfigPriceOnRequest}
-                        onChange={(e) => setEditConfigPriceOnRequest(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-indigo-600 focus:ring-indigo-500"
-                      />
-                      <div>
-                        <span className="text-xs font-bold text-neutral-800 font-display block">
-                          Mark Typology as Price on Request
-                        </span>
-                        <span className="text-[11px] text-neutral-500 font-sans block">
-                          Public visitors will see &ldquo;Price on Request&rdquo; while the internal reference price is preserved in the database.
-                        </span>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-500 mb-1">
-                    Carpet Area (sq.ft.) <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    value={editConfigCarpet}
-                    onChange={(e) => setEditConfigCarpet(e.target.value)}
-                    placeholder="e.g. 1045"
-                    className={`w-full text-sm bg-neutral-50 border ${
-                      editFieldErrors.carpetArea ? 'border-rose-400' : 'border-neutral-200'
-                    } rounded-lg p-2.5 focus:outline-hidden`}
-                    required
-                  />
-                  {editFieldErrors.carpetArea && (
-                    <p className="text-[11px] text-rose-600 mt-1">{editFieldErrors.carpetArea}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-500 mb-1">
-                    Built-up Area (sq.ft.){' '}
-                    {editConfigPriceBasis === 'BUILT_UP_AREA' && <span className="text-rose-500">*</span>}
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    value={editConfigBuiltUp}
-                    onChange={(e) => setEditConfigBuiltUp(e.target.value)}
-                    placeholder="e.g. 1210"
-                    className={`w-full text-sm bg-neutral-50 border ${
-                      editFieldErrors.builtUpArea ? 'border-rose-400' : 'border-neutral-200'
-                    } rounded-lg p-2.5 focus:outline-hidden`}
-                    required={editConfigPriceBasis === 'BUILT_UP_AREA'}
-                  />
-                  {editFieldErrors.builtUpArea && (
-                    <p className="text-[11px] text-rose-600 mt-1">{editFieldErrors.builtUpArea}</p>
-                  )}
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-neutral-500 mb-1">
-                    Super Built-up Area (sq.ft.){' '}
-                    {editConfigPriceBasis === 'SUPER_BUILT_UP_AREA' && <span className="text-rose-500">*</span>}
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    value={editConfigSuperBuiltUp}
-                    onChange={(e) => setEditConfigSuperBuiltUp(e.target.value)}
-                    placeholder="e.g. 1420"
-                    className={`w-full text-sm bg-neutral-50 border ${
-                      editFieldErrors.superBuiltUpArea ? 'border-rose-400' : 'border-neutral-200'
-                    } rounded-lg p-2.5 focus:outline-hidden`}
-                    required={editConfigPriceBasis === 'SUPER_BUILT_UP_AREA'}
-                  />
-                  {editFieldErrors.superBuiltUpArea && (
-                    <p className="text-[11px] text-rose-600 mt-1">{editFieldErrors.superBuiltUpArea}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="border-t border-neutral-200 pt-4 flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setEditingConfig(null)}
-                  className="px-4 py-2 text-xs font-bold text-neutral-700 bg-white hover:bg-neutral-100 border border-neutral-300 rounded-lg transition font-display"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingEdit}
-                  className="flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-neutral-300 rounded-lg transition font-display"
-                >
-                  {isSavingEdit ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>Saving Changes...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Save className="h-4 w-4" />
-                      <span>Save Changes</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {/* Unified Create / Edit Configuration Modal */}
+      {project && (
+        <ConfigurationEditorModal
+          isOpen={configEditorState.isOpen}
+          mode={configEditorState.mode}
+          project={editorProjectContext}
+          initialConfig={configEditorState.config}
+          onClose={() => setConfigEditorState({ isOpen: false, mode: 'create', config: null })}
+          onSaved={async (savedData, savedMode) => {
+            if (savedMode === 'edit' && savedData?.id) {
+              setProject((prev: any) => {
+                if (!prev || !Array.isArray(prev.configurations)) return prev;
+                return {
+                  ...prev,
+                  configurations: prev.configurations.map((c: any) =>
+                    c.id === savedData.id
+                      ? {
+                          ...c,
+                          ...savedData,
+                          floorPlans: c.floorPlans || [],
+                        }
+                      : c
+                  ),
+                };
+              });
+            }
+            setSubSuccess(
+              savedMode === 'create'
+                ? 'Configuration created successfully.'
+                : 'Configuration updated successfully.'
+            );
+            setTimeout(() => setSubSuccess(null), 4000);
+            await fetchProjectData(true);
+          }}
+        />
       )}
+
+      {/* Delete Configuration Confirmation Dialog */}
+      <AdminConfirmDialog
+        isOpen={Boolean(deletingConfigTarget)}
+        title="Delete Configuration?"
+        message={
+          deletingConfigTarget
+            ? `Permanently delete "${
+                deletingConfigTarget.name?.trim() ||
+                formatStructuredTypologyDisplay({
+                  bedroomCount: deletingConfigTarget.bedroomCount,
+                  typology: resolveConfigurationTypology(
+                    deletingConfigTarget.typology,
+                    project?.propertyType
+                  ),
+                })
+              }" from ${project?.name || 'this project'}? Attached floor plan links will be removed.`
+            : ''
+        }
+        confirmLabel="Delete Configuration"
+        cancelLabel="Cancel"
+        isDestructive={true}
+        isLoading={Boolean(deletingConfigId)}
+        onCancel={() => setDeletingConfigTarget(null)}
+        onConfirm={() => {
+          void confirmDeleteConfig();
+        }}
+      />
 
       {/* Walkthrough Video Modal */}
       {isVideoModalOpen && (

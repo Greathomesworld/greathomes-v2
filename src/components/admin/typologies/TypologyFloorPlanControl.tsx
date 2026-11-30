@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import {
   FileImage,
   Upload,
@@ -20,7 +20,9 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { getAdminHeaders } from '@/src/lib/adminAuth';
+import { AdminConfirmDialog } from '@/src/components/admin/AdminConfirmDialog';
 import { PublicProjectConfigurationDto, PublicProjectMediaDto } from '@/src/domain/projects/dto/projectDto';
+import { formatStructuredTypologyDisplay } from '@/src/domain/projects/typology';
 
 export interface TypologyFloorPlanControlProps {
   projectId: string;
@@ -31,11 +33,13 @@ export interface TypologyFloorPlanControlProps {
   onOpenViewer?: (configId: string) => void;
 }
 
+const EMPTY_PROJECT_MEDIA: PublicProjectMediaDto[] = [];
+
 export function TypologyFloorPlanControl({
   projectId,
   projectName,
   configuration,
-  projectMedia = [],
+  projectMedia = EMPTY_PROJECT_MEDIA,
   onUpdated,
   onOpenViewer,
 }: TypologyFloorPlanControlProps) {
@@ -47,8 +51,32 @@ export function TypologyFloorPlanControl({
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isManageMode, setIsManageMode] = useState(false);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<any | null>(null);
+  const configLabel =
+    configuration.name?.trim() ||
+    formatStructuredTypologyDisplay({
+      bedroomCount: configuration.bedroomCount,
+      typology: configuration.typology,
+    });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isManageMode && previewIndex === null) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (pendingDeleteItem) return;
+        e.preventDefault();
+        if (previewIndex !== null) {
+          setPreviewIndex(null);
+        } else if (isManageMode) {
+          setIsManageMode(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isManageMode, previewIndex, pendingDeleteItem]);
 
   // Authoritatively resolve ALL floor plans for this specific configuration
   const allFloorPlans = useMemo(() => {
@@ -156,8 +184,8 @@ export function TypologyFloorPlanControl({
       const formData = new FormData();
       files.forEach((f) => formData.append('files', f));
       formData.append('category', 'FLOOR_PLANS');
-      formData.append('altText', `${projectName} - ${configuration.name} Floor Plan`);
-      formData.append('caption', `${configuration.name} Architectural Layout`);
+      formData.append('altText', `${projectName} - ${configLabel} Floor Plan`);
+      formData.append('caption', `${configLabel} Architectural Layout`);
       formData.append('watermarkMode', 'AUTO');
 
       setUploadProgress('Processing WebP/AVIF derivatives & watermarks...');
@@ -273,9 +301,15 @@ export function TypologyFloorPlanControl({
     }
   };
 
-  const handleDeleteItem = async (item: any) => {
+  const handleDeleteItem = (item: any) => {
+    setPendingDeleteItem(item);
+  };
+
+  const confirmDeleteItem = async () => {
+    const item = pendingDeleteItem;
+    if (!item) return;
     const mediaId = item.mediaId || item.id;
-    if (!confirm(`Remove floor plan layout from ${configuration.name}?`)) return;
+    setPendingDeleteItem(null);
 
     setActiveActionId(mediaId);
     setErrorMessage(null);
@@ -324,7 +358,12 @@ export function TypologyFloorPlanControl({
           <div className="flex-1">
             <span>{errorMessage}</span>
           </div>
-          <button onClick={() => setErrorMessage(null)} className="text-rose-500 hover:text-rose-700">
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            aria-label="Dismiss error"
+            className="text-rose-500 hover:text-rose-700"
+          >
             <X className="h-3 w-3" />
           </button>
         </div>
@@ -365,12 +404,12 @@ export function TypologyFloorPlanControl({
                         setPreviewIndex(idx);
                       }
                     }}
-                    title={item.altText || `${configuration.name} Layout ${idx + 1}`}
+                    title={item.altText || `${configLabel} Layout ${idx + 1}`}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={item.url}
-                      alt={item.altText || `${configuration.name} layout ${idx + 1}`}
+                      alt={item.altText || `${configLabel} layout ${idx + 1}`}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                     />
 
@@ -470,23 +509,39 @@ export function TypologyFloorPlanControl({
         )}
       </div>
 
-      {/* Expanded Manage Mode Dropdown (Desktop absolute / Mobile relative card) */}
+      {/* Manage Layouts Modal (fixed overlay avoids clipping inside overflow-x-auto tables) */}
       {allFloorPlans.length > 0 && isManageMode && (
-        <div className="static md:absolute md:right-0 md:top-[48px] md:z-50 w-full md:w-80 bg-white rounded-xl border border-neutral-200 shadow-xl p-3 space-y-2.5 text-left transition-all duration-150">
-          <div className="flex items-center justify-between pb-1.5 border-b border-neutral-100">
-            <span className="text-[11px] font-bold text-neutral-600 uppercase tracking-wider font-display">
-              Manage Layouts ({allFloorPlans.length})
-            </span>
-            <button
-              type="button"
-              onClick={() => setIsManageMode(false)}
-              className="p-1 rounded-md text-neutral-400 hover:text-neutral-600 hover:bg-neutral-100 transition"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsManageMode(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Manage floor plan layouts for ${configLabel}`}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-neutral-200 shadow-2xl p-4 space-y-3 text-left max-h-[85vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-neutral-100 shrink-0">
+              <div className="min-w-0">
+                <span className="text-xs font-bold text-neutral-900 uppercase tracking-wider font-display block">
+                  Manage Layouts ({allFloorPlans.length})
+                </span>
+                <span className="text-[11px] text-neutral-500 font-body truncate block">
+                  {configLabel}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsManageMode(false)}
+                aria-label="Close manage layouts"
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-          <div className="flex flex-col gap-1.5 max-h-52 overflow-y-auto pr-1">
+            <div className="flex flex-col gap-1.5 overflow-y-auto pr-1 flex-1">
             {allFloorPlans.map((item, idx) => {
               const itemMediaId = item.mediaId || item.id;
               const isPrimaryItem =
@@ -588,11 +643,12 @@ export function TypologyFloorPlanControl({
             type="button"
             disabled={isUploading}
             onClick={() => fileInputRef.current?.click()}
-            className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/50 rounded-lg transition font-display disabled:opacity-50"
+            className="w-full flex items-center justify-center gap-1.5 py-2 px-3 min-h-[40px] text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/50 rounded-xl transition font-display disabled:opacity-50 shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Add Layout Image</span>
           </button>
+          </div>
         </div>
       )}
 
@@ -610,14 +666,16 @@ export function TypologyFloorPlanControl({
             <div className="flex items-center justify-between px-6 py-4 border-b border-neutral-200 bg-neutral-50">
               <div>
                 <h3 className="text-sm font-bold text-neutral-900 font-display">
-                  {projectName} — {configuration.name} Floor Plan ({previewIndex + 1} of {allFloorPlans.length})
+                  {projectName} — {configLabel} Floor Plan ({previewIndex + 1} of {allFloorPlans.length})
                 </h3>
                 <p className="text-xs text-neutral-500 font-sans">
-                  {allFloorPlans[previewIndex].altText || `${configuration.name} Layout`}
+                  {allFloorPlans[previewIndex].altText || `${configLabel} Layout`}
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setPreviewIndex(null)}
+                aria-label="Close preview"
                 className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 hover:bg-neutral-200 transition"
               >
                 <X className="h-5 w-5" />
@@ -628,7 +686,9 @@ export function TypologyFloorPlanControl({
             <div className="relative p-4 overflow-auto flex items-center justify-center bg-neutral-900/5 min-h-[350px]">
               {previewIndex > 0 && (
                 <button
+                  type="button"
                   onClick={() => setPreviewIndex((prev) => (prev !== null ? prev - 1 : 0))}
+                  aria-label="Previous floor plan"
                   className="absolute left-4 z-10 p-2 rounded-full bg-white/80 hover:bg-white text-neutral-800 shadow-md transition"
                 >
                   <ChevronLeft className="h-5 w-5" />
@@ -638,13 +698,15 @@ export function TypologyFloorPlanControl({
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={allFloorPlans[previewIndex].url}
-                alt={allFloorPlans[previewIndex].altText || `${configuration.name} floor plan`}
+                alt={allFloorPlans[previewIndex].altText || `${configLabel} floor plan`}
                 className="max-w-full max-h-[70vh] object-contain rounded-lg shadow-sm"
               />
 
               {previewIndex < allFloorPlans.length - 1 && (
                 <button
+                  type="button"
                   onClick={() => setPreviewIndex((prev) => (prev !== null ? prev + 1 : 0))}
+                  aria-label="Next floor plan"
                   className="absolute right-4 z-10 p-2 rounded-full bg-white/80 hover:bg-white text-neutral-800 shadow-md transition"
                 >
                   <ChevronRight className="h-5 w-5" />
@@ -656,6 +718,7 @@ export function TypologyFloorPlanControl({
             <div className="flex items-center justify-between px-6 py-3 border-t border-neutral-200 bg-neutral-50 text-xs text-neutral-500 font-sans">
               <span>Phase 08 Sharp WebP/AVIF Watermarked Asset</span>
               <button
+                type="button"
                 onClick={() => setPreviewIndex(null)}
                 className="px-4 py-1.5 text-xs font-bold text-neutral-700 bg-white border border-neutral-300 rounded-lg hover:bg-neutral-100 font-display transition"
               >
@@ -663,6 +726,24 @@ export function TypologyFloorPlanControl({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {pendingDeleteItem && (
+        <div className="fixed inset-0 z-[60]">
+          <AdminConfirmDialog
+            isOpen={true}
+            title="Remove Floor Plan Layout?"
+            message={`Remove this floor plan layout from ${configLabel}? If this is the primary floor plan, the next available layout will be promoted automatically.`}
+            confirmLabel="Remove Layout"
+            cancelLabel="Cancel"
+            isDestructive={true}
+            isLoading={Boolean(activeActionId && activeActionId !== 'reorder')}
+            onCancel={() => setPendingDeleteItem(null)}
+            onConfirm={() => {
+              void confirmDeleteItem();
+            }}
+          />
         </div>
       )}
     </div>

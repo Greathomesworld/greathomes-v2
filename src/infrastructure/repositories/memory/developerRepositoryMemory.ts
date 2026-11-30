@@ -189,29 +189,23 @@ export class DeveloperSeoRepositoryMemory implements DeveloperSeoRepository {
 import { DeveloperRepositoryPostgres } from '../postgres/developerRepositoryPostgres';
 import { DeveloperMediaRepositoryPostgres, DeveloperSeoRepositoryPostgres } from '../postgres/projectRepositoryPostgres';
 import { DeveloperSeo, DeveloperSeoRepository } from '@/src/domain/repositories/developerRepository';
+import { createDualPersistenceRepository } from '@/src/lib/persistenceGuard';
 
-const usePostgres = process.env.PERSISTENCE_PROVIDER === 'postgres';
-if (usePostgres && !process.env.DATABASE_URL) {
-  throw new Error('FATAL: PERSISTENCE_PROVIDER=postgres requires DATABASE_URL.');
-}
+export const developerRepository: DeveloperRepository = createDualPersistenceRepository<DeveloperRepository>({
+  key: 'developer',
+  createPostgres: () => new DeveloperRepositoryPostgres(),
+  createMemory: () => new DeveloperRepositoryMemory(),
+});
 
-const g = globalThis as unknown as {
-  __ghDeveloperRepo?: DeveloperRepository;
-  __ghDeveloperMediaRepo?: DeveloperMediaRepository;
-  __ghDeveloperSeoRepo?: DeveloperSeoRepository;
-};
+export const developerMediaRepository: DeveloperMediaRepository = createDualPersistenceRepository<DeveloperMediaRepository>({
+  key: 'developerMedia',
+  createPostgres: () => new DeveloperMediaRepositoryPostgres(),
+  createMemory: () => new DeveloperMediaRepositoryMemory(),
+});
 
-if (!g.__ghDeveloperRepo) {
-  g.__ghDeveloperRepo = usePostgres ? new DeveloperRepositoryPostgres() : new DeveloperRepositoryMemory();
-}
-if (!g.__ghDeveloperMediaRepo) {
-  g.__ghDeveloperMediaRepo = usePostgres ? new DeveloperMediaRepositoryPostgres() : new DeveloperMediaRepositoryMemory();
-}
-if (!g.__ghDeveloperSeoRepo) {
-  g.__ghDeveloperSeoRepo = usePostgres ? new DeveloperSeoRepositoryPostgres() : new DeveloperSeoRepositoryMemory();
-}
-
-export const developerRepository: DeveloperRepository = g.__ghDeveloperRepo;
-export const developerMediaRepository: DeveloperMediaRepository = g.__ghDeveloperMediaRepo;
-export const developerSeoRepository: DeveloperSeoRepository = g.__ghDeveloperSeoRepo;
+export const developerSeoRepository: DeveloperSeoRepository = createDualPersistenceRepository<DeveloperSeoRepository>({
+  key: 'developerSeo',
+  createPostgres: () => new DeveloperSeoRepositoryPostgres(),
+  createMemory: () => new DeveloperSeoRepositoryMemory(),
+});
 

@@ -137,7 +137,13 @@ export class ProjectConfigurationRepositoryMemory implements ProjectConfiguratio
 
   private resolveMediaRepository(): ProjectMediaRepositoryMemory | undefined {
     if (this.mediaRepo) return this.mediaRepo;
-    const globalRef = globalThis as unknown as { __ghProjectMediaRepo?: unknown };
+    const globalRef = globalThis as unknown as {
+      __ghProjectMediaRepo?: unknown;
+      __ghRepoMem_projectMedia?: unknown;
+    };
+    if (globalRef.__ghRepoMem_projectMedia instanceof ProjectMediaRepositoryMemory) {
+      return globalRef.__ghRepoMem_projectMedia;
+    }
     if (globalRef.__ghProjectMediaRepo instanceof ProjectMediaRepositoryMemory) {
       return globalRef.__ghProjectMediaRepo;
     }
@@ -165,6 +171,8 @@ export class ProjectConfigurationRepositoryMemory implements ProjectConfiguratio
     const config: ProjectConfiguration = {
       ...data,
       id: uuidv4(),
+      bedroomCount: data.bedroomCount !== undefined ? data.bedroomCount : null,
+      typology: data.typology,
       priceOnRequest: Boolean(data.priceOnRequest),
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -186,7 +194,8 @@ export class ProjectConfigurationRepositoryMemory implements ProjectConfiguratio
       builtUpArea: data.builtUpArea !== undefined ? (data.builtUpArea ?? undefined) : existing.builtUpArea,
       superBuiltUpArea:
         data.superBuiltUpArea !== undefined ? (data.superBuiltUpArea ?? undefined) : existing.superBuiltUpArea,
-      bedroomCount: data.bedroomCount !== undefined ? (data.bedroomCount ?? undefined) : existing.bedroomCount,
+      bedroomCount: data.bedroomCount !== undefined ? data.bedroomCount : existing.bedroomCount,
+      typology: data.typology !== undefined ? data.typology : existing.typology,
       updatedAt: new Date(),
     };
 
@@ -224,9 +233,10 @@ export class ProjectConfigurationRepositoryMemory implements ProjectConfiguratio
   }
 
   async findDuplicates(projectId: string, name: string, excludeId?: string): Promise<ProjectConfiguration[]> {
-    const normalized = name.trim().toLowerCase();
+    const normalized = (name || '').trim().toLowerCase();
+    if (!normalized) return [];
     return this.configurations.filter(
-      c => c.projectId === projectId && c.id !== excludeId && c.name.trim().toLowerCase() === normalized
+      c => c.projectId === projectId && c.id !== excludeId && (c.name || '').trim().toLowerCase() === normalized
     );
   }
 }
@@ -594,48 +604,46 @@ import {
   ProjectFaqRepositoryPostgres,
   ProjectSeoRepositoryPostgres,
 } from '../postgres/projectRepositoryPostgres';
+import { createDualPersistenceRepository } from '@/src/lib/persistenceGuard';
 
-const usePostgres = process.env.PERSISTENCE_PROVIDER === 'postgres';
-if (usePostgres && !process.env.DATABASE_URL) {
-  throw new Error('FATAL: PERSISTENCE_PROVIDER=postgres requires DATABASE_URL.');
-}
+export const projectRepository: ProjectRepository = createDualPersistenceRepository<ProjectRepository>({
+  key: 'project',
+  createPostgres: () => new ProjectRepositoryPostgres(),
+  createMemory: () => new ProjectRepositoryMemory(),
+});
 
-const g = globalThis as unknown as {
-  __ghProjectRepo?: ProjectRepository;
-  __ghProjectConfigRepo?: ProjectConfigurationRepository;
-  __ghProjectMediaRepo?: ProjectMediaRepository;
-  __ghProjectReraRepo?: ProjectReraRepository;
-  __ghAmenityRepo?: AmenityRepository;
-  __ghProjectFaqRepo?: ProjectFaqRepository;
-  __ghProjectSeoRepo?: ProjectSeoRepository;
-};
+export const projectConfigurationRepository: ProjectConfigurationRepository = createDualPersistenceRepository<ProjectConfigurationRepository>({
+  key: 'projectConfig',
+  createPostgres: () => new ProjectConfigurationRepositoryPostgres(),
+  createMemory: () => new ProjectConfigurationRepositoryMemory(),
+});
 
-if (!g.__ghProjectRepo) {
-  g.__ghProjectRepo = usePostgres ? new ProjectRepositoryPostgres() : new ProjectRepositoryMemory();
-}
-if (!g.__ghProjectConfigRepo) {
-  g.__ghProjectConfigRepo = usePostgres ? new ProjectConfigurationRepositoryPostgres() : new ProjectConfigurationRepositoryMemory();
-}
-if (!g.__ghProjectMediaRepo) {
-  g.__ghProjectMediaRepo = usePostgres ? new ProjectMediaRepositoryPostgres() : new ProjectMediaRepositoryMemory();
-}
-if (!g.__ghProjectReraRepo) {
-  g.__ghProjectReraRepo = usePostgres ? new ProjectReraRepositoryPostgres() : new ProjectReraRepositoryMemory();
-}
-if (!g.__ghAmenityRepo) {
-  g.__ghAmenityRepo = usePostgres ? new AmenityRepositoryPostgres() : new AmenityRepositoryMemory();
-}
-if (!g.__ghProjectFaqRepo) {
-  g.__ghProjectFaqRepo = usePostgres ? new ProjectFaqRepositoryPostgres() : new ProjectFaqRepositoryMemory();
-}
-if (!g.__ghProjectSeoRepo) {
-  g.__ghProjectSeoRepo = usePostgres ? new ProjectSeoRepositoryPostgres() : new ProjectSeoRepositoryMemory();
-}
+export const projectMediaRepository: ProjectMediaRepository = createDualPersistenceRepository<ProjectMediaRepository>({
+  key: 'projectMedia',
+  createPostgres: () => new ProjectMediaRepositoryPostgres(),
+  createMemory: () => new ProjectMediaRepositoryMemory(),
+});
 
-export const projectRepository: ProjectRepository = g.__ghProjectRepo;
-export const projectConfigurationRepository: ProjectConfigurationRepository = g.__ghProjectConfigRepo;
-export const projectMediaRepository: ProjectMediaRepository = g.__ghProjectMediaRepo;
-export const projectReraRepository: ProjectReraRepository = g.__ghProjectReraRepo;
-export const amenityRepository: AmenityRepository = g.__ghAmenityRepo;
-export const projectFaqRepository: ProjectFaqRepository = g.__ghProjectFaqRepo;
-export const projectSeoRepository: ProjectSeoRepository = g.__ghProjectSeoRepo;
+export const projectReraRepository: ProjectReraRepository = createDualPersistenceRepository<ProjectReraRepository>({
+  key: 'projectRera',
+  createPostgres: () => new ProjectReraRepositoryPostgres(),
+  createMemory: () => new ProjectReraRepositoryMemory(),
+});
+
+export const amenityRepository: AmenityRepository = createDualPersistenceRepository<AmenityRepository>({
+  key: 'amenity',
+  createPostgres: () => new AmenityRepositoryPostgres(),
+  createMemory: () => new AmenityRepositoryMemory(),
+});
+
+export const projectFaqRepository: ProjectFaqRepository = createDualPersistenceRepository<ProjectFaqRepository>({
+  key: 'projectFaq',
+  createPostgres: () => new ProjectFaqRepositoryPostgres(),
+  createMemory: () => new ProjectFaqRepositoryMemory(),
+});
+
+export const projectSeoRepository: ProjectSeoRepository = createDualPersistenceRepository<ProjectSeoRepository>({
+  key: 'projectSeo',
+  createPostgres: () => new ProjectSeoRepositoryPostgres(),
+  createMemory: () => new ProjectSeoRepositoryMemory(),
+});
