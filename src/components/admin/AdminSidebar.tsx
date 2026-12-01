@@ -262,6 +262,12 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
           icon: <ClipboardList className="h-4 w-4" />,
           superAdminOnly: true,
         },
+        {
+          title: 'Preview vs Prod Audit',
+          href: '/admin/system/migration-compare',
+          icon: <Database className="h-4 w-4" />,
+          superAdminOnly: true,
+        },
       ],
     },
   ];

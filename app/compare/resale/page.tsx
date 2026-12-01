@@ -5,6 +5,10 @@ import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Scale, ArrowLeft, Trash2, Home, MapPin, ExternalLink } from 'lucide-react';
 import { ResaleComparisonDto } from '@/src/domain/comparison/entities';
+import {
+  ComparePageSkeleton,
+  CompareTableMatrixSkeleton,
+} from '@/src/components/comparison/CompareSkeletons';
 
 function CompareResaleContent() {
   const searchParams = useSearchParams();
@@ -71,7 +75,7 @@ function CompareResaleContent() {
       </div>
 
       {loading ? (
-        <div className="py-20 text-center text-stone-500">Loading resale comparison...</div>
+        <CompareTableMatrixSkeleton mode="resale" withRegion />
       ) : error ? (
         <div className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 p-6 rounded-2xl text-center text-red-700 dark:text-red-400">
           <p>{error}</p>
@@ -168,7 +172,7 @@ function CompareResaleContent() {
 export default function CompareResalePage() {
   return (
     <div className="min-h-screen bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 flex flex-col font-sans">
-      <Suspense fallback={<div className="py-20 text-center">Loading comparison...</div>}>
+      <Suspense fallback={<ComparePageSkeleton mode="resale" />}>
         <CompareResaleContent />
       </Suspense>
     </div>

@@ -59,7 +59,7 @@ export function HomeWhyGreatHomes() {
 
           <h2 
             id="why-great-homes-heading"
-            className="text-3xl sm:text-5xl font-editorial font-bold text-[#111111] tracking-tight leading-[1.15]"
+            className="text-3xl sm:text-5xl font-editorial font-normal text-[#111111] tracking-tight leading-[1.15]"
           >
             Your Home Journey, <span className="text-[#E85D3F]">Simplified.</span>
           </h2>

@@ -71,6 +71,21 @@ export class EnquiryContinuationAuthError extends Error {
 // In-process map to serialize concurrent duplicate submissions within the same Node runtime
 const inFlightEnquiries = new Map<string, Promise<CreateEnquiryResponseDto>>();
 
+export interface ResolvedSafeEnquiryAttribution {
+  visitorId: string | null;
+  sessionId: string | null;
+  rotated: boolean;
+}
+
+export interface SubmitEnquiryExecutionOptions {
+  /** In-flight or resolved attribution promise started by the route handler so attribution runs in parallel with context lookup */
+  attributionPromise?: Promise<ResolvedSafeEnquiryAttribution>;
+  /** True when the caller has already invoked resolveSafeEnquiryAttribution for this request */
+  attributionPreResolved?: boolean;
+  /** Post-response task scheduler (e.g. Next.js `after`) for non-blocking post-commit notifications */
+  deferTask?: (task: () => Promise<void>) => void;
+}
+
 interface ResolvedEnquiryContext {
   canonicalTargetId: string;
   projectId: string | null;
@@ -158,22 +173,25 @@ export class EnquiryService {
       if (!projectTarget) {
         throw new EnquiryValidationError('Project identifier is required for project enquiry.');
       }
-      const project = dto.projectId
-        ? await this.projectService.getProjectById(dto.projectId)
-        : await this.projectService.getProjectBySlug(dto.projectSlug!);
+      const project = await this.projectService.getProjectEnquiryContext({
+        id: dto.projectId,
+        slug: dto.projectId ? undefined : dto.projectSlug,
+        configurationId: dto.configurationId || null,
+        isInternalStaff: false,
+      });
       if (!project) {
         throw new EnquiryValidationError('The requested project could not be found or is not available.');
       }
       projectId = project.id;
       projectSlug = project.slug;
       projectName = project.name;
-      locationName = project.location?.name ?? null;
+      locationName = project.locationName ?? null;
       propertyType = propertyType || project.propertyType;
-      priceDisplay = project.pricing?.startingPrice ? formatIndianPrice(project.pricing.startingPrice) : 'Price on Request';
+      priceDisplay = project.startingPrice ? formatIndianPrice(project.startingPrice) : 'Price on Request';
       canonicalTargetId = project.id;
 
       if (dto.configurationId) {
-        const conf = project.configurations?.find((c) => c.id === dto.configurationId);
+        const conf = project.selectedConfiguration;
         if (!conf) {
           throw new EnquiryValidationError('The requested configuration does not exist for this project.');
         }
@@ -196,10 +214,13 @@ export class EnquiryService {
           throw new EnquiryValidationError('The requested resale listing could not be found or is not available for enquiry.');
         }
 
-        // If parent project is associated, enforce parent project exists and is PUBLISHED
+        // If parent project is associated, enforce parent project exists and is PUBLISHED via lightweight lookup
         let parentProject = null;
         if (rawListing.projectId) {
-          parentProject = await this.projectService.getProjectById(rawListing.projectId, false);
+          parentProject = await this.projectService.getProjectEnquiryContext({
+            id: rawListing.projectId,
+            isInternalStaff: false,
+          });
           if (!parentProject) {
             throw new EnquiryValidationError('The project for this resale listing is not currently available for enquiry.');
           }
@@ -223,7 +244,7 @@ export class EnquiryService {
           projectId = parentProject.id;
           projectSlug = parentProject.slug;
           projectName = parentProject.name;
-          locationName = parentProject.location?.name ?? null;
+          locationName = parentProject.locationName ?? null;
         } else if (rawListing.projectId) {
           projectId = rawListing.projectId;
         }
@@ -266,10 +287,13 @@ export class EnquiryService {
           throw new EnquiryValidationError('The requested rental listing could not be found or is not available for enquiry.');
         }
 
-        // If parent project is associated, enforce parent project exists and is PUBLISHED
+        // If parent project is associated, enforce parent project exists and is PUBLISHED via lightweight lookup
         let parentProject = null;
         if (rawListing.projectId) {
-          parentProject = await this.projectService.getProjectById(rawListing.projectId, false);
+          parentProject = await this.projectService.getProjectEnquiryContext({
+            id: rawListing.projectId,
+            isInternalStaff: false,
+          });
           if (!parentProject) {
             throw new EnquiryValidationError('The project for this rental listing is not currently available for enquiry.');
           }
@@ -293,7 +317,7 @@ export class EnquiryService {
           projectId = parentProject.id;
           projectSlug = parentProject.slug;
           projectName = parentProject.name;
-          locationName = parentProject.location?.name ?? null;
+          locationName = parentProject.locationName ?? null;
         } else if (rawListing.projectId) {
           projectId = rawListing.projectId;
         }
@@ -403,7 +427,11 @@ export class EnquiryService {
   /**
    * Public enquiry submission handler with server-side entity resolution & durable idempotency
    */
-  async submitEnquiry(dto: CreateEnquiryRequestDto, req?: any): Promise<CreateEnquiryResponseDto> {
+  async submitEnquiry(
+    dto: CreateEnquiryRequestDto,
+    req?: any,
+    options?: SubmitEnquiryExecutionOptions
+  ): Promise<CreateEnquiryResponseDto> {
     if (!dto.name || !dto.name.trim()) {
       throw new EnquiryValidationError('Your name is required.');
     }
@@ -468,7 +496,8 @@ export class EnquiryService {
       resolved,
       idempotencyKey,
       explicitClientKey,
-      req
+      req,
+      options
     );
     inFlightEnquiries.set(inFlightKey, executionPromise);
     try {
@@ -578,7 +607,8 @@ export class EnquiryService {
     resolved: ResolvedEnquiryContext,
     idempotencyKey: string,
     explicitClientKey: string | null,
-    req?: any
+    req?: any,
+    options?: SubmitEnquiryExecutionOptions
   ): Promise<CreateEnquiryResponseDto> {
     const hasExplicitClientKey = Boolean(explicitClientKey);
     const isLeadFirstFlow = dto.flowMode === 'LEAD_FIRST_PROJECT';
@@ -605,19 +635,9 @@ export class EnquiryService {
       listingSource,
     } = resolved;
 
-    // Fast-path durable idempotency check
-    if (typeof this.repo.findByIdempotencyKey === 'function') {
-      const existingByKey = await this.repo.findByIdempotencyKey(idempotencyKey);
-      if (existingByKey) {
-        return await this.buildDuplicateResponse(existingByKey, {
-          explicitClientKey,
-          requestCustomerId: dto.customerId || null,
-          wantsContinuation: isLeadFirstFlow,
-        });
-      }
-    }
-
-    // Rolling 30-second duplicate check across 30s bucket edges (when client did not supply a distinct key)
+    // Rolling 30-second duplicate check across 30s bucket edges (only when client did not supply an explicit idempotency key).
+    // When an explicit idempotency key is present, atomic `createIdempotent` (INSERT ... ON CONFLICT DO NOTHING + fallback lookup)
+    // guarantees exact duplicate detection and continuation-token rotation without a redundant pre-insert SELECT.
     if (!hasExplicitClientKey) {
       try {
         const recentList = await this.repo.list({
@@ -644,17 +664,22 @@ export class EnquiryService {
       }
     }
 
-    // Ensure any referenced visitorId and sessionId exist in PostgreSQL before enquiry insert,
-    // and rotate/clear attribution safely on customer conflict or database failure.
+    // Reuse attribution already resolved by the trusted route handler (never duplicate DB attribution queries).
+    // For direct internal/test callers that omit attribution options, resolve safely once here.
     let resolvedVisitorId: string | null = dto.visitorId || null;
     let resolvedSessionId: string | null = dto.sessionId || null;
-    if (resolvedVisitorId || resolvedSessionId) {
+    if (options?.attributionPromise) {
+      const safeAttribution = await options.attributionPromise;
+      resolvedVisitorId = safeAttribution.visitorId;
+      resolvedSessionId = safeAttribution.sessionId;
+    } else if (!options?.attributionPreResolved && (resolvedVisitorId || resolvedSessionId)) {
       const safeAttribution = await customerIntelligenceService.resolveSafeEnquiryAttribution({
         visitorId: resolvedVisitorId,
         sessionId: resolvedSessionId,
         authenticatedCustomerId: dto.customerId || null,
         req: req || null,
         sourcePage: dto.sourcePage || null,
+        deferTask: options?.deferTask,
       });
       resolvedVisitorId = safeAttribution.visitorId;
       resolvedSessionId = safeAttribution.sessionId;
@@ -790,22 +815,36 @@ export class EnquiryService {
     }
 
     if (createdEnquiry.customerId) {
-      try {
-        await notificationService.createNotification({
-          customerId: createdEnquiry.customerId,
-          type: 'ENQUIRY_RECEIVED',
-          title: 'Enquiry Received',
-          message: `Your enquiry for ${createdEnquiry.listingTitle || createdEnquiry.projectName || 'property'} (Ref: ${referenceNumber}) has been received.`,
-          resourceType: createdEnquiry.contextType === 'RESALE' ? 'RESALE_LISTING' : createdEnquiry.contextType === 'RENTAL' ? 'RENTAL_LISTING' : 'PROJECT',
-          resourceId: createdEnquiry.listingId || createdEnquiry.projectId || createdEnquiry.id,
-          projectId: createdEnquiry.projectId || null,
-          metadata: {
-            enquiryId: createdEnquiry.id,
-            referenceNumber,
-          },
-        });
-      } catch {
-        // Non-blocking notification hook
+      const notificationPayload = {
+        customerId: createdEnquiry.customerId,
+        type: 'ENQUIRY_RECEIVED' as const,
+        title: 'Enquiry Received',
+        message: `Your enquiry for ${createdEnquiry.listingTitle || createdEnquiry.projectName || 'property'} (Ref: ${referenceNumber}) has been received.`,
+        resourceType: (createdEnquiry.contextType === 'RESALE'
+          ? 'RESALE_LISTING'
+          : createdEnquiry.contextType === 'RENTAL'
+            ? 'RENTAL_LISTING'
+            : 'PROJECT') as 'RESALE_LISTING' | 'RENTAL_LISTING' | 'PROJECT',
+        resourceId: createdEnquiry.listingId || createdEnquiry.projectId || createdEnquiry.id,
+        projectId: createdEnquiry.projectId || null,
+        metadata: {
+          enquiryId: createdEnquiry.id,
+          referenceNumber,
+        },
+      };
+
+      const dispatchNotification = async () => {
+        try {
+          await notificationService.createNotification(notificationPayload);
+        } catch {
+          // Non-blocking notification hook — must never affect lead capture
+        }
+      };
+
+      if (options?.deferTask) {
+        options.deferTask(dispatchNotification);
+      } else {
+        await dispatchNotification();
       }
     }
 

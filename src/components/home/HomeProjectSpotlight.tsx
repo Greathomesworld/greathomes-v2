@@ -33,10 +33,10 @@ export function HomeProjectSpotlight({ project }: HomeProjectSpotlightProps) {
             <span>Curated Development Spotlight</span>
           </div>
 
-          {/* Project Title — Playfair Display / font-editorial strictly enforced */}
+          {/* Project Title — Fjalla One / font-editorial strictly enforced */}
           <h2 
             id="spotlight-project-heading"
-            className="text-3xl sm:text-4xl md:text-5xl lg:text-5xl font-editorial font-bold leading-[1.15] tracking-tight text-white"
+            className="text-3xl sm:text-4xl md:text-5xl lg:text-5xl font-editorial font-normal leading-[1.15] tracking-tight text-white"
           >
             {project.name}
           </h2>
@@ -102,6 +102,7 @@ export function HomeProjectSpotlight({ project }: HomeProjectSpotlightProps) {
           <div className="pt-2 flex flex-wrap items-center gap-4">
             <Link
               href={`/projects/${project.slug}`}
+              prefetch={false}
               className="inline-flex items-center gap-2 px-7 py-3.5 bg-[#E85D3F] hover:bg-[#D54D30] text-white rounded-md font-display font-bold transition-all text-sm uppercase tracking-wider shadow-lg hover:shadow-orange-950/40 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#111111]"
             >
               <span>Explore Masterplan</span>
@@ -114,6 +115,7 @@ export function HomeProjectSpotlight({ project }: HomeProjectSpotlightProps) {
                   ? `/locations/${encodeURIComponent(project.locationSlug)}`
                   : '/locations'
               }
+              prefetch={false}
               className="inline-flex items-center gap-1.5 px-5 py-3.5 bg-transparent hover:bg-white/10 text-neutral-300 hover:text-white border border-white/20 hover:border-white/40 rounded-md font-display font-semibold transition-colors text-xs uppercase tracking-wider"
             >
               <span>Browse Area Projects</span>

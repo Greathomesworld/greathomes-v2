@@ -56,7 +56,7 @@ export function HomeExpertAssistance() {
 
             <h2 
               id="expert-assistance-heading"
-              className="text-3xl sm:text-4xl lg:text-5xl font-editorial font-bold text-[#111111] tracking-tight leading-[1.15]"
+              className="text-3xl sm:text-4xl lg:text-5xl font-editorial font-normal text-[#111111] tracking-tight leading-[1.15]"
             >
               Let Us Help You Find the <span className="text-[#E85D3F]">Right Home.</span>
             </h2>

@@ -5,6 +5,10 @@ import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Scale, ArrowLeft, Trash2, ShieldCheck, MapPin, Building, ExternalLink } from 'lucide-react';
 import { ProjectComparisonDto } from '@/src/domain/comparison/entities';
+import {
+  ComparePageSkeleton,
+  CompareTableMatrixSkeleton,
+} from '@/src/components/comparison/CompareSkeletons';
 
 function CompareProjectsContent() {
   const searchParams = useSearchParams();
@@ -101,7 +105,7 @@ function CompareProjectsContent() {
       </div>
 
       {loading ? (
-        <div className="py-20 text-center text-stone-500">Loading project comparison...</div>
+        <CompareTableMatrixSkeleton mode="projects" withRegion />
       ) : error ? (
         <div className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 p-6 rounded-2xl text-center text-red-700 dark:text-red-400">
           <p>{error}</p>
@@ -216,7 +220,7 @@ function CompareProjectsContent() {
 export default function CompareProjectsPage() {
   return (
     <div className="min-h-screen bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 flex flex-col font-sans">
-      <Suspense fallback={<div className="py-20 text-center">Loading comparison...</div>}>
+      <Suspense fallback={<ComparePageSkeleton mode="projects" />}>
         <CompareProjectsContent />
       </Suspense>
     </div>

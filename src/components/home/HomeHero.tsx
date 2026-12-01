@@ -101,7 +101,7 @@ export function HomeHero({ popularLocations }: HomeHeroProps = {}) {
   };
 
   return (
-    <section className="relative z-20 w-full bg-[#FAFAF8] text-[#111111] min-h-[580px] sm:min-h-[620px] lg:min-h-[660px] flex items-center border-b border-neutral-200/80">
+    <section className="relative z-20 w-full bg-[#FAFAF8] text-[#111111] min-h-[610px] sm:min-h-[620px] lg:min-h-[660px] flex items-center border-b border-neutral-200/80">
       {/* 1. Victoria Memorial Golden Hour Background Image with White Faded Editorial Scrim */}
       <div className="absolute inset-0 z-0 select-none pointer-events-none overflow-hidden">
         <Image
@@ -129,7 +129,7 @@ export function HomeHero({ popularLocations }: HomeHeroProps = {}) {
             </div>
 
             {/* Main Editorial Hero Headline */}
-            <h1 className="text-4xl sm:text-5xl lg:text-6xl xl:text-7xl font-editorial font-bold text-[#111111] tracking-tight leading-[1.08] sm:leading-[1.05] text-center">
+            <h1 className="text-4xl sm:text-5xl lg:text-6xl xl:text-7xl font-editorial font-normal text-[#111111] tracking-tight leading-[1.08] sm:leading-[1.05] text-center text-balance">
               Find Your <br className="hidden sm:inline" />
               <span className="text-[#E85D3F]">Great Place</span>
             </h1>
@@ -173,6 +173,7 @@ export function HomeHero({ popularLocations }: HomeHeroProps = {}) {
                 <Link
                   key={loc.slug}
                   href={href}
+                  prefetch={false}
                   rel={href.includes('?') ? 'nofollow' : undefined}
                   className="px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-full bg-white/90 hover:bg-white text-neutral-800 hover:text-[#E85D3F] border border-neutral-300/80 hover:border-[#E85D3F] text-[11px] sm:text-xs font-display font-medium shadow-2xs transition-all duration-150 active:scale-95"
                 >

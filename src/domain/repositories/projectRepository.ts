@@ -22,11 +22,37 @@ export interface ProjectFilterOptions {
   isPublished?: boolean;
 }
 
+export interface ProjectEnquiryConfigurationSummary {
+  id: string;
+  name: string;
+  bedroomCount: number | null;
+  price: number;
+  priceOnRequest: boolean;
+}
+
+export interface ProjectEnquiryContext {
+  id: string;
+  slug: string;
+  name: string;
+  locationName: string | null;
+  propertyType: string;
+  startingPrice: number | null;
+  priceOnRequest: boolean;
+  lifecycleStatus: string;
+  isPublished: boolean;
+  selectedConfiguration?: ProjectEnquiryConfigurationSummary | null;
+}
+
 export interface ProjectRepository {
   create(project: Omit<Project, 'id' | 'createdAt' | 'updatedAt'>): Promise<Project>;
   findById(id: string): Promise<Project | null>;
   findByIds(ids: string[]): Promise<Project[]>;
   findBySlug(slug: string): Promise<Project | null>;
+  findEnquiryContext?(params: {
+    id?: string;
+    slug?: string;
+    configurationId?: string | null;
+  }): Promise<ProjectEnquiryContext | null>;
   findAll(): Promise<Project[]>;
   list(filter?: ProjectFilterOptions): Promise<Project[]>;
   findByDeveloperId(developerId: string): Promise<Project[]>;

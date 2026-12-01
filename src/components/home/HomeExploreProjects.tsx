@@ -174,27 +174,33 @@ export function HomeExploreProjects({ projects = [] }: HomeExploreProjectsProps)
 
         {/* 4-Column Responsive Grid matching reference */}
         {filteredProjects.length === 0 ? (
-          <div className="bg-[#FAFAF8] border border-neutral-200 rounded-xl p-12 text-center max-w-md mx-auto my-8">
-            <Building2 className="w-12 h-12 text-neutral-400 mx-auto mb-3 stroke-1" aria-hidden="true" />
-            <p className="text-base font-display font-bold text-neutral-900">
-              No developments currently in this category
-            </p>
-            <p className="text-xs text-neutral-500 font-body mt-1.5 mb-5">
-              Additional verified residential master plans across Kolkata are continually being curated by our advisory team.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('ALL');
-                setCurrentPage(0);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#111111] hover:bg-neutral-800 rounded-lg font-display transition-colors cursor-pointer"
-            >
-              <span>Show All Projects</span>
-            </button>
+          <div className="bg-[#FAFAF8] border border-neutral-200 rounded-xl p-8 sm:p-12 text-center w-full min-h-[340px] sm:min-h-[380px] flex flex-col items-center justify-center">
+            <div className="max-w-md mx-auto">
+              <Building2 className="w-12 h-12 text-neutral-400 mx-auto mb-3 stroke-1" aria-hidden="true" />
+              <p className="text-base font-display font-bold text-neutral-900">
+                No developments currently in this category
+              </p>
+              <p className="text-xs text-neutral-500 font-body mt-1.5 mb-5">
+                Additional verified residential master plans across Kolkata are continually being curated by our advisory team.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('ALL');
+                  setCurrentPage(0);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#111111] hover:bg-neutral-800 rounded-lg font-display transition-colors cursor-pointer"
+              >
+                <span>Show All Projects</span>
+              </button>
+            </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch sm:min-h-[380px] ${
+              safePage > 0 && filteredProjects.length > 4 ? 'lg:min-h-[820px] content-start' : ''
+            }`}
+          >
             {visibleProjects.map((project) => {
               const badge = getStageBadgeStyle(project.status);
               const showImage = Boolean(project.imageUrl) && !failedImages[project.id];
@@ -247,7 +253,7 @@ export function HomeExploreProjects({ projects = [] }: HomeExploreProjectsProps)
                       {/* Name & RERA Verified row */}
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <h3 className="text-base font-display font-bold text-[#111111] group-hover:text-[#E85D3F] transition-colors line-clamp-1 leading-snug">
-                          <Link href={`/projects/${project.slug}`}>
+                          <Link href={`/projects/${project.slug}`} prefetch={false}>
                             {project.name}
                           </Link>
                         </h3>
@@ -274,7 +280,7 @@ export function HomeExploreProjects({ projects = [] }: HomeExploreProjectsProps)
                       </p>
 
                       {/* Typology and Area Pill Tags */}
-                      <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                      <div className="flex flex-wrap items-center gap-1.5 mb-2 min-h-[28px]">
                         {project.configurationString && (
                           <span className="px-2.5 py-1 rounded-md bg-[#FAFAF8] border border-[rgba(17,17,17,0.06)] text-[11px] font-medium text-neutral-700 font-body">
                             {project.configurationString}
@@ -301,6 +307,7 @@ export function HomeExploreProjects({ projects = [] }: HomeExploreProjectsProps)
 
                         <Link
                           href={`/projects/${project.slug}`}
+                          prefetch={false}
                           aria-label={`View details for ${project.name}`}
                           className="w-8 h-8 rounded-full bg-[#FFF5EE] text-[#E85D3F] border border-[rgba(232,93,63,0.2)] flex items-center justify-center group-hover:bg-[#E85D3F] group-hover:text-white transition-all shadow-2xs shrink-0"
                         >

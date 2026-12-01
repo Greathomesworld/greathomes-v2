@@ -9,12 +9,11 @@ import {
   Clock,
   ShieldCheck,
   ArrowRight,
-  Loader2,
   AlertCircle,
   Search,
-  Filter,
 } from 'lucide-react';
 import { CustomerEnquiryDto } from '@/src/domain/enquiry/dto/enquiryDto';
+import { EnquiriesListSkeleton } from '@/src/components/account/AccountSkeletons';
 
 export default function CustomerEnquiriesView() {
   const [enquiries, setEnquiries] = useState<CustomerEnquiryDto[]>([]);
@@ -67,12 +66,7 @@ export default function CustomerEnquiriesView() {
       </div>
 
       {/* Loading state */}
-      {isLoading && (
-        <div className="py-16 text-center space-y-3">
-          <Loader2 className="w-6 h-6 animate-spin text-[#E85D3F] mx-auto" />
-          <p className="text-xs font-display text-[#111111]/60">Loading your enquiries...</p>
-        </div>
-      )}
+      {isLoading && <EnquiriesListSkeleton withRegion />}
 
       {/* Error state */}
       {error && !isLoading && (

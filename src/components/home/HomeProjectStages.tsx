@@ -134,6 +134,7 @@ export function HomeProjectStages({ stageCounts }: HomeProjectStagesProps) {
               <Link
                 key={stage.id}
                 href={stage.href}
+                prefetch={false}
                 rel="nofollow"
                 aria-label={`${stage.title}: ${countLabel}`}
                 className={`group relative rounded-2xl border ${stage.cardBg} ${stage.borderClass} p-6 flex flex-col justify-between shadow-xs hover:shadow-lg transition-all duration-300 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 motion-reduce:transition-none overflow-hidden`}

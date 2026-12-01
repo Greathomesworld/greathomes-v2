@@ -1,9 +1,10 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useRouter, usePathname, useSearchParams } from 'next/navigation';
-import { SlidersHorizontal, X, Check, MapPin, ChevronDown } from 'lucide-react';
+import { usePathname } from 'next/navigation';
+import { SlidersHorizontal, X, ChevronDown, Loader2 } from 'lucide-react';
 import { ActiveFilterChips } from './ActiveFilterChips';
+import { useDiscoveryNavigation } from './DiscoveryNavigationContext';
 
 interface LocationOption {
   id: string;
@@ -76,22 +77,29 @@ const STAGE_OPTIONS = [
 ];
 
 export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryFilterBarProps) {
-  const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useSearchParams();
+  const {
+    activeSearch,
+    activeSearchParams,
+    showDelayedPending,
+    pendingSource,
+    navigate,
+  } = useDiscoveryNavigation();
+
+  const isFiltering = showDelayedPending && pendingSource === 'filter';
 
   // Mobile drawer state
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
-  // Active parameter values from URL
-  const activeLocation = searchParams.get('location') || '';
-  const activeBhk = searchParams.get('bedroomCount') || searchParams.get('bhk') || '';
-  const activeType = searchParams.get('propertyType') || searchParams.get('typology') || '';
-  const activeMinPrice = searchParams.get('minPrice') || '';
-  const activeMaxPrice = searchParams.get('maxPrice') || '';
-  const activeInventory = searchParams.get('inventoryType') || '';
-  const activeFurnishing = searchParams.get('furnishing') || '';
-  const activeStage = searchParams.get('stage') || searchParams.get('status') || '';
+  // Active parameter values from optimistic URL state
+  const activeLocation = activeSearchParams.get('location') || '';
+  const activeBhk = activeSearchParams.get('bedroomCount') || activeSearchParams.get('bhk') || '';
+  const activeType = activeSearchParams.get('propertyType') || activeSearchParams.get('typology') || '';
+  const activeMinPrice = activeSearchParams.get('minPrice') || '';
+  const activeMaxPrice = activeSearchParams.get('maxPrice') || '';
+  const activeInventory = activeSearchParams.get('inventoryType') || '';
+  const activeFurnishing = activeSearchParams.get('furnishing') || '';
+  const activeStage = activeSearchParams.get('stage') || activeSearchParams.get('status') || '';
 
   // Local draft state for mobile drawer
   const [draftLocation, setDraftLocation] = useState(activeLocation);
@@ -103,7 +111,7 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
   const [draftFurnishing, setDraftFurnishing] = useState(activeFurnishing);
   const [draftStage, setDraftStage] = useState(activeStage);
 
-  // Synchronize draft state when drawer opens or searchParams change
+  // Synchronize draft state when drawer opens or URL params change
   useEffect(() => {
     setDraftLocation(activeLocation);
     setDraftBhk(activeBhk);
@@ -115,7 +123,7 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
     setDraftStage(activeStage);
   }, [activeLocation, activeBhk, activeType, activeMinPrice, activeMaxPrice, activeInventory, activeFurnishing, activeStage, mobileDrawerOpen]);
 
-  const activeQuery = searchParams.get('q') || searchParams.get('query') || '';
+  const activeQuery = activeSearchParams.get('q') || activeSearchParams.get('query') || '';
 
   // Count active filters (excluding default sort)
   let activeFilterCount = 0;
@@ -128,9 +136,9 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
   if (activeFurnishing && activeFurnishing !== 'ALL') activeFilterCount++;
   if (activeStage) activeFilterCount++;
 
-  // Helper to apply desktop filter update immediately
+  // Helper to apply desktop filter update immediately via shared transition
   const updateUrlParam = (updates: Record<string, string | null>) => {
-    const params = new URLSearchParams(searchParams.toString());
+    const params = new URLSearchParams(activeSearch);
     params.delete('page'); // Reset to page 1
 
     Object.entries(updates).forEach(([key, val]) => {
@@ -142,12 +150,15 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
     });
 
     const qs = params.toString();
-    router.push(qs ? `${pathname}?${qs}` : pathname);
+    navigate(qs ? `${pathname}?${qs}` : pathname, {
+      source: 'filter',
+      scroll: false,
+    });
   };
 
   // Helper to apply all draft mobile filters
   const applyMobileFilters = () => {
-    const params = new URLSearchParams(searchParams.toString());
+    const params = new URLSearchParams(activeSearch);
     params.delete('page');
 
     const setOrDelete = (key: string, val: string) => {
@@ -169,7 +180,10 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
 
     setMobileDrawerOpen(false);
     const qs = params.toString();
-    router.push(qs ? `${pathname}?${qs}` : pathname);
+    navigate(qs ? `${pathname}?${qs}` : pathname, {
+      source: 'filter',
+      scroll: false,
+    });
   };
 
   // Clear all mobile filters
@@ -244,7 +258,13 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
       )}
 
       {/* 2. Desktop Filter Bar */}
-      <div className="hidden lg:flex items-center gap-3 p-3 bg-white border border-[rgba(17,17,17,0.08)] rounded-xl shadow-xs flex-wrap">
+      <div
+        className={`hidden lg:flex items-center gap-3 p-3 bg-white border rounded-xl shadow-xs flex-wrap transition-colors duration-200 ${
+          isFiltering
+            ? 'border-[rgba(232,93,63,0.28)]'
+            : 'border-[rgba(17,17,17,0.08)]'
+        }`}
+      >
         {/* Location Dropdown */}
         <div className="relative min-w-[160px]">
           <select
@@ -372,12 +392,21 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
         <button
           type="button"
           onClick={() => setMobileDrawerOpen(true)}
-          className="flex-1 flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-white border border-[rgba(17,17,17,0.12)] rounded-xl text-sm font-semibold text-[#111111] shadow-2xs hover:bg-neutral-50 active:scale-98 transition-all cursor-pointer"
+          className={`flex-1 flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-white border rounded-xl text-sm font-semibold text-[#111111] shadow-2xs hover:bg-neutral-50 active:scale-98 transition-all cursor-pointer ${
+            isFiltering
+              ? 'border-[rgba(232,93,63,0.35)]'
+              : 'border-[rgba(17,17,17,0.12)]'
+          }`}
           aria-expanded={mobileDrawerOpen}
           aria-controls="mobile-filter-drawer"
+          aria-busy={isFiltering || undefined}
         >
-          <SlidersHorizontal className="w-4 h-4 text-[#E85D3F]" />
-          <span>Filters</span>
+          {isFiltering ? (
+            <Loader2 className="w-4 h-4 text-[#E85D3F] animate-spin motion-reduce:animate-none" aria-hidden="true" />
+          ) : (
+            <SlidersHorizontal className="w-4 h-4 text-[#E85D3F]" aria-hidden="true" />
+          )}
+          <span>{isFiltering ? 'Updating filters…' : 'Filters'}</span>
           {activeFilterCount > 0 && (
             <span className="bg-[#111111] text-white text-xs w-5 h-5 rounded-full flex items-center justify-center font-bold">
               {activeFilterCount}

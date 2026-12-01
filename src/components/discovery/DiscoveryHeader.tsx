@@ -1,7 +1,8 @@
 'use client';
 
-import { useRouter, usePathname, useSearchParams } from 'next/navigation';
-import { ArrowUpDown } from 'lucide-react';
+import { usePathname } from 'next/navigation';
+import { ArrowUpDown, Loader2 } from 'lucide-react';
+import { useDiscoveryNavigation } from './DiscoveryNavigationContext';
 
 interface DiscoveryHeaderProps {
   title: string;
@@ -21,13 +22,28 @@ export function DiscoveryHeader({
   itemTypeLabel = 'properties',
   breakdown,
 }: DiscoveryHeaderProps) {
-  const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const currentSort = searchParams.get('sort') || 'RECOMMENDED';
+  const {
+    activeSearch,
+    activeSearchParams,
+    showDelayedPending,
+    pendingSource,
+    pendingPage,
+    navigate,
+  } = useDiscoveryNavigation();
+
+  const currentSort = activeSearchParams.get('sort') || 'RECOMMENDED';
+  const isSorting = showDelayedPending && pendingSource === 'sort';
+
+  const pendingStatusText =
+    pendingSource === 'sort'
+      ? 'Sorting…'
+      : pendingSource === 'pagination' && pendingPage
+      ? `Loading page ${pendingPage}…`
+      : 'Updating…';
 
   const handleSortChange = (newSort: string) => {
-    const params = new URLSearchParams(searchParams.toString());
+    const params = new URLSearchParams(activeSearch);
     if (newSort === 'RECOMMENDED') {
       params.delete('sort');
     } else {
@@ -35,7 +51,10 @@ export function DiscoveryHeader({
     }
     params.delete('page'); // Reset to first page
     const qs = params.toString();
-    router.push(qs ? `${pathname}?${qs}` : pathname);
+    navigate(qs ? `${pathname}?${qs}` : pathname, {
+      source: 'sort',
+      scroll: false,
+    });
   };
 
   return (
@@ -63,19 +82,47 @@ export function DiscoveryHeader({
               ({breakdown.newBookingCount ?? 0} new booking · {breakdown.resaleCount ?? 0} resale)
             </span>
           )}
+          {showDelayedPending && (
+            <span
+              role="status"
+              aria-live="polite"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500"
+            >
+              <Loader2
+                className="w-3 h-3 text-[#E85D3F] animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              <span>{pendingStatusText}</span>
+            </span>
+          )}
         </div>
 
         {/* Sort Controls */}
         <div className="flex items-center gap-2 self-end sm:self-auto">
-          <label htmlFor="discovery-sort-select" className="text-xs font-medium text-neutral-500 flex items-center gap-1">
-            <ArrowUpDown className="w-3.5 h-3.5 text-neutral-400" />
+          <label
+            htmlFor="discovery-sort-select"
+            className="text-xs font-medium text-neutral-500 flex items-center gap-1"
+          >
+            {isSorting ? (
+              <Loader2
+                className="w-3.5 h-3.5 text-[#E85D3F] animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            ) : (
+              <ArrowUpDown className="w-3.5 h-3.5 text-neutral-400" aria-hidden="true" />
+            )}
             <span>Sort by:</span>
           </label>
           <select
             id="discovery-sort-select"
             value={currentSort}
             onChange={(e) => handleSortChange(e.target.value)}
-            className="bg-white border border-[rgba(17,17,17,0.12)] rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:outline-hidden focus:ring-1 focus:ring-[#111111] cursor-pointer"
+            aria-busy={isSorting || undefined}
+            className={`bg-white border rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:outline-hidden focus:ring-1 focus:ring-[#111111] cursor-pointer transition-colors ${
+              isSorting
+                ? 'border-[rgba(232,93,63,0.4)]'
+                : 'border-[rgba(17,17,17,0.12)]'
+            }`}
           >
             <option value="RECOMMENDED">Recommended</option>
             <option value="PRICE_ASC">Price: Low to High</option>

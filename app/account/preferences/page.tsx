@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Sliders, Bell, Check, Loader2, Shield } from 'lucide-react';
 import { CustomerPreferencesDto } from '@/src/domain/customer/entities';
 import { useVisitorTelemetry } from '@/src/components/telemetry/VisitorTelemetryProvider';
+import { PreferencesPageSkeleton } from '@/src/components/account/AccountSkeletons';
 
 const POPULAR_LOCATIONS = [
   'Rajarhat',
@@ -140,11 +141,7 @@ export default function PreferencesPage() {
   };
 
   if (loading) {
-    return (
-      <div className="py-20 flex justify-center">
-        <Loader2 className="w-8 h-8 animate-spin text-slate-400" />
-      </div>
-    );
+    return <PreferencesPageSkeleton />;
   }
 
   return (

@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Image from 'next/image';
 import {
   MessageSquare,
@@ -15,6 +15,14 @@ import { useEnquiry } from '../enquiry/EnquiryContext';
 
 export function HomeAssistanceCta() {
   const { openEnquiry } = useEnquiry();
+  const [failedAvatars, setFailedAvatars] = useState<Record<number, boolean>>({});
+  const [archFailed, setArchFailed] = useState(false);
+
+  const buyerAvatars = [
+    'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80',
+    'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=100&q=80',
+    'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=100&q=80',
+  ];
 
   const benefits = [
     {
@@ -73,7 +81,7 @@ export function HomeAssistanceCta() {
               {/* Headline */}
               <h2
                 id="assistance-heading"
-                className="text-3xl sm:text-5xl lg:text-6xl font-editorial font-bold text-white tracking-tight leading-[1.08] text-balance"
+                className="text-3xl sm:text-5xl lg:text-6xl font-editorial font-normal text-white tracking-tight leading-[1.08] text-balance"
               >
                 Not Sure <br className="hidden sm:inline" />
                 Where to <span className="text-[#E85D3F]">Start?</span>
@@ -176,17 +184,21 @@ export function HomeAssistanceCta() {
             <div className="relative w-full max-w-xl mx-auto lg:max-w-none">
               {/* Background Arch Photo Framing (Visible on sm+ viewports) */}
               <div
-                className="absolute -top-6 -right-2 sm:right-4 w-40 sm:w-52 h-44 sm:h-56 rounded-t-full overflow-hidden border border-white/15 opacity-70 z-0 pointer-events-none hidden sm:block shadow-2xl"
+                className="absolute -top-6 -right-2 sm:right-4 w-40 sm:w-52 h-44 sm:h-56 rounded-t-full overflow-hidden border border-white/15 bg-neutral-900 opacity-70 z-0 pointer-events-none hidden sm:block shadow-2xl"
                 aria-hidden="true"
               >
-                <Image
-                  src="https://images.unsplash.com/photo-1545324418-cc1a3fa10c00?auto=format&fit=crop&w=800&q=80"
-                  alt="Modern residential towers in Kolkata"
-                  fill
-                  sizes="220px"
-                  className="object-cover"
-                  referrerPolicy="no-referrer"
-                />
+                {!archFailed && (
+                  <Image
+                    src="https://images.unsplash.com/photo-1545324418-cc1a3fa10c00?auto=format&fit=crop&w=800&q=80"
+                    alt="Modern residential towers in Kolkata"
+                    fill
+                    loading="lazy"
+                    sizes="220px"
+                    className="object-cover"
+                    referrerPolicy="no-referrer"
+                    onError={() => setArchFailed(true)}
+                  />
+                )}
                 <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0D] via-transparent to-transparent" />
               </div>
 
@@ -253,27 +265,29 @@ export function HomeAssistanceCta() {
               {/* Social Proof Badge (Bottom Right Overlay on Photo) */}
               <div className="absolute bottom-3 right-3 sm:bottom-4 sm:right-4 z-20 flex items-center gap-3 p-2.5 sm:p-3 bg-black/80 backdrop-blur-md border border-white/20 rounded-xl shadow-2xl text-xs font-display">
                 <div className="flex -space-x-2 shrink-0">
-                  <img
-                    src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80"
-                    alt=""
-                    aria-hidden="true"
-                    className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-black object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                  <img
-                    src="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=100&q=80"
-                    alt=""
-                    aria-hidden="true"
-                    className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-black object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                  <img
-                    src="https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=100&q=80"
-                    alt=""
-                    aria-hidden="true"
-                    className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-black object-cover"
-                    referrerPolicy="no-referrer"
-                  />
+                  {buyerAvatars.map((avatarSrc, idx) =>
+                    !failedAvatars[idx] ? (
+                      <Image
+                        key={idx}
+                        src={avatarSrc}
+                        alt=""
+                        aria-hidden="true"
+                        width={28}
+                        height={28}
+                        loading="lazy"
+                        sizes="28px"
+                        className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-black object-cover bg-neutral-800 shrink-0"
+                        referrerPolicy="no-referrer"
+                        onError={() => setFailedAvatars((prev) => ({ ...prev, [idx]: true }))}
+                      />
+                    ) : (
+                      <span
+                        key={idx}
+                        aria-hidden="true"
+                        className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-black bg-neutral-800 inline-block shrink-0"
+                      />
+                    )
+                  )}
                 </div>
                 <div className="pr-1">
                   <span className="text-[11px] sm:text-xs font-bold text-white block leading-tight">

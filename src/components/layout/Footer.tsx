@@ -28,22 +28,22 @@ export function Footer() {
             </h4>
             <ul className="space-y-2.5 text-xs sm:text-sm font-body text-white/80">
               <li>
-                <Link href="/projects" className="hover:text-white transition-colors">
+                <Link href="/projects" prefetch={false} className="hover:text-white transition-colors">
                   All Projects
                 </Link>
               </li>
               <li>
-                <Link href="/buy" className="hover:text-white transition-colors">
+                <Link href="/buy" prefetch={false} className="hover:text-white transition-colors">
                   Buy &amp; Resale Homes
                 </Link>
               </li>
               <li>
-                <Link href="/rent" className="hover:text-white transition-colors">
+                <Link href="/rent" prefetch={false} className="hover:text-white transition-colors">
                   Rentals in Kolkata
                 </Link>
               </li>
               <li>
-                <Link href="/post-property" className="hover:text-white transition-colors">
+                <Link href="/post-property" prefetch={false} className="hover:text-white transition-colors">
                   Post Property Free
                 </Link>
               </li>
@@ -57,27 +57,27 @@ export function Footer() {
             </h4>
             <ul className="space-y-2.5 text-xs sm:text-sm font-body text-white/80">
               <li>
-                <Link href="/locations" className="hover:text-white transition-colors">
+                <Link href="/locations" prefetch={false} className="hover:text-white transition-colors">
                   Kolkata Locations
                 </Link>
               </li>
               <li>
-                <Link href="/developers" className="hover:text-white transition-colors">
+                <Link href="/developers" prefetch={false} className="hover:text-white transition-colors">
                   Verified Developers
                 </Link>
               </li>
               <li>
-                <Link href="/reviews" className="hover:text-white transition-colors">
+                <Link href="/reviews" prefetch={false} className="hover:text-white transition-colors">
                   Project Reviews
                 </Link>
               </li>
               <li>
-                <Link href="/guides" className="hover:text-white transition-colors">
+                <Link href="/guides" prefetch={false} className="hover:text-white transition-colors">
                   Homebuyer Guides
                 </Link>
               </li>
               <li>
-                <Link href="/market" className="hover:text-white transition-colors">
+                <Link href="/market" prefetch={false} className="hover:text-white transition-colors">
                   Market Intelligence
                 </Link>
               </li>
@@ -91,27 +91,27 @@ export function Footer() {
             </h4>
             <ul className="space-y-2.5 text-xs sm:text-sm font-body text-white/80">
               <li>
-                <Link href="/buy/2-bhk-flats-in-kolkata" className="hover:text-white transition-colors">
+                <Link href="/buy/2-bhk-flats-in-kolkata" prefetch={false} className="hover:text-white transition-colors">
                   2 BHK Flats in Kolkata
                 </Link>
               </li>
               <li>
-                <Link href="/buy/3-bhk-flats-in-kolkata" className="hover:text-white transition-colors">
+                <Link href="/buy/3-bhk-flats-in-kolkata" prefetch={false} className="hover:text-white transition-colors">
                   3 BHK Flats in Kolkata
                 </Link>
               </li>
               <li>
-                <Link href="/buy/3-bhk-flats-in-rajarhat" className="hover:text-white transition-colors">
+                <Link href="/buy/3-bhk-flats-in-rajarhat" prefetch={false} className="hover:text-white transition-colors">
                   3 BHK Flats in Rajarhat
                 </Link>
               </li>
               <li>
-                <Link href="/buy/3-bhk-flats-in-new-town" className="hover:text-white transition-colors">
+                <Link href="/buy/3-bhk-flats-in-new-town" prefetch={false} className="hover:text-white transition-colors">
                   3 BHK Flats in New Town
                 </Link>
               </li>
               <li>
-                <Link href="/buy/3-bhk-flats-in-em-bypass" className="hover:text-white transition-colors">
+                <Link href="/buy/3-bhk-flats-in-em-bypass" prefetch={false} className="hover:text-white transition-colors">
                   3 BHK Flats in EM Bypass
                 </Link>
               </li>
@@ -125,25 +125,26 @@ export function Footer() {
             </h4>
             <ul className="space-y-2.5 text-xs sm:text-sm font-body text-white/80">
               <li>
-                <Link href="/#why-great-homes" className="hover:text-white transition-colors">
+                <Link href="/#why-great-homes" prefetch={false} className="hover:text-white transition-colors">
                   About Great Homes
                 </Link>
               </li>
               {customer ? (
                 <>
                   <li>
-                    <Link href="/account/profile" className="hover:text-white transition-colors">
+                    <Link href="/account/profile" prefetch={false} className="hover:text-white transition-colors">
                       My Account ({customer.name.split(' ')[0]})
                     </Link>
                   </li>
                   <li>
-                    <Link href="/account/saved" className="hover:text-white transition-colors">
+                    <Link href="/account/saved" prefetch={false} className="hover:text-white transition-colors">
                       Saved Homes
                     </Link>
                   </li>
                   <li>
                     <Link
                       href="/account/recently-viewed"
+                      prefetch={false}
                       className="hover:text-white transition-colors"
                     >
                       Recently Viewed

@@ -9,7 +9,6 @@ import {
   Share2,
   ArrowRight,
   CheckCircle2,
-  TrendingUp,
   Check,
 } from 'lucide-react';
 import { PublicProjectDto } from '@/src/domain/projects/dto/projectDto';
@@ -17,6 +16,7 @@ import { useEnquiry } from '@/src/components/enquiry/EnquiryContext';
 import { useProjectInteraction } from './ProjectInteractionContext';
 import { useVisitorTelemetry } from '@/src/components/telemetry/VisitorTelemetryProvider';
 import { formatIndianPrice } from '@/src/components/discovery/formatters';
+import { resolveAdvisoryRateAreaBasis } from './advisoryPricingBasis';
 
 interface GreatHomesAdvisoryCardProps {
   project: PublicProjectDto;
@@ -55,16 +55,31 @@ export function GreatHomesAdvisoryCard({
   const isResale = mode === 'RESALE';
   const isFullWidthMode = isResale || isRental;
 
-  // Preserve existing pricing business rules from DTO
-  const startingPrice = project.pricing?.startingPrice ?? project.startingPrice ?? null;
-  const hasStartingPrice = typeof startingPrice === 'number' && startingPrice > 0;
+  // Preserve existing pricing business rules from DTO with defensive Price on Request guards
+  const isPriceOnRequest = Boolean(project.priceOnRequest || project.pricing?.priceOnRequest);
+  const startingPrice = isPriceOnRequest
+    ? null
+    : project.pricing?.startingPrice ?? project.startingPrice ?? null;
+  const hasStartingPrice =
+    !isPriceOnRequest &&
+    typeof startingPrice === 'number' &&
+    Number.isFinite(startingPrice) &&
+    startingPrice > 0;
   const priceDisplay = hasStartingPrice ? formatIndianPrice(startingPrice) : 'Price on Request';
 
-  const lowestSqftPrice = project.pricing?.lowestEffectivePricePerSqft ?? null;
-  const hasRatePerSqFt = typeof lowestSqftPrice === 'number' && lowestSqftPrice > 0;
+  const lowestSqftPrice = isPriceOnRequest
+    ? null
+    : project.pricing?.lowestEffectivePricePerSqft ?? null;
+  const hasRatePerSqFt =
+    !isPriceOnRequest &&
+    typeof lowestSqftPrice === 'number' &&
+    Number.isFinite(lowestSqftPrice) &&
+    lowestSqftPrice > 0;
   const ratePerSqFtDisplay = hasRatePerSqFt
     ? `₹${Math.round(lowestSqftPrice).toLocaleString('en-IN')}`
     : null;
+
+  const rateAreaBasis = hasRatePerSqFt ? resolveAdvisoryRateAreaBasis(project) : null;
 
   const hasBrochure = Boolean(project.hasBrochure || project.brochure?.available);
 
@@ -153,26 +168,32 @@ export function GreatHomesAdvisoryCard({
     <div
       id="great-homes-advisory-card"
       data-advisory-mode={mode}
-      className={`bg-white rounded-2xl border border-[#111111]/10 shadow-[0_4px_20px_rgba(17,17,17,0.04)] p-4 xl:p-5 w-full ${
-        isFullWidthMode ? 'sm:p-6 lg:p-7' : ''
+      className={`bg-white rounded-2xl border border-[#111111]/10 shadow-[0_4px_20px_rgba(17,17,17,0.04)] p-3.5 xl:p-4 w-full ${
+        isFullWidthMode ? 'sm:p-5 lg:p-6' : ''
       } ${className}`}
     >
       <div
         className={
           isFullWidthMode
-            ? 'flex flex-col gap-4 lg:grid lg:grid-cols-12 lg:gap-8 lg:items-center'
-            : 'flex flex-col gap-4'
+            ? 'flex flex-col gap-3.5 lg:grid lg:grid-cols-12 lg:gap-7 lg:items-center'
+            : 'flex flex-col gap-3'
         }
       >
-        {/* Left / Top Group: Identity Header, Pricing Panel, and Benefit Statements */}
-        <div className={isFullWidthMode ? 'flex flex-col gap-4 lg:col-span-7 min-w-0' : 'flex flex-col gap-4 min-w-0'}>
-          {/* 1-3. Headset Icon + Heading + Project-Specific Subtitle */}
-          <div className="flex items-center gap-2.5 xl:gap-3 pb-3.5 border-b border-[#111111]/[0.08]">
-            <div className="w-9 h-9 xl:w-10 xl:h-10 rounded-xl bg-[#FDF0EC] flex items-center justify-center text-[#E85D3F] shrink-0">
-              <Headphones className="w-4.5 h-4.5 xl:w-5 xl:h-5" strokeWidth={1.85} aria-hidden="true" />
+        {/* Left / Top Group: Identity Header, Version 2 Pricing Panel, and Benefit Statements */}
+        <div
+          className={
+            isFullWidthMode
+              ? 'flex flex-col gap-3 lg:col-span-7 min-w-0'
+              : 'flex flex-col gap-3 min-w-0'
+          }
+        >
+          {/* 1. Compact Header: Headset Icon + Heading + Project Subtitle */}
+          <div className="flex items-center gap-2.5 pb-2.5 border-b border-[#111111]/[0.08]">
+            <div className="w-9 h-9 rounded-xl bg-[#FDF0EC] flex items-center justify-center text-[#E85D3F] shrink-0">
+              <Headphones className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1">
-              <h3 className="font-editorial text-[17px] xl:text-[19px] leading-tight text-[#111111] tracking-tight whitespace-nowrap">
+              <h3 className="font-editorial text-[17px] xl:text-[18px] leading-tight text-[#111111] tracking-tight whitespace-nowrap">
                 Great Homes Advisory
               </h3>
               <p
@@ -184,17 +205,17 @@ export function GreatHomesAdvisoryCard({
             </div>
           </div>
 
-          {/* 4. Horizontal Two-Column Pricing Panel */}
+          {/* 2. Redesigned Version 2 Soft Peach/Coral Two-Column Pricing Panel */}
           <div
             data-testid="advisory-pricing-panel"
-            className={`bg-[#F7F7F5] rounded-xl p-3 xl:p-3.5 border border-[#111111]/[0.08] ${
+            className={`bg-[#FFF6F3] rounded-xl p-2.5 xl:p-3 border border-[#E85D3F]/18 ${
               isFullWidthMode ? 'max-w-md' : ''
             }`}
           >
             <div
               className={
                 ratePerSqFtDisplay
-                  ? 'grid grid-cols-2 gap-2.5 xl:gap-3 items-center'
+                  ? 'grid grid-cols-2 gap-2.5 xl:gap-3 items-start'
                   : 'grid grid-cols-1'
               }
             >
@@ -206,43 +227,59 @@ export function GreatHomesAdvisoryCard({
                   data-testid="advisory-starting-price"
                   className={`mt-0.5 text-[#111111] leading-tight whitespace-nowrap ${
                     hasStartingPrice
-                      ? 'font-editorial text-lg xl:text-[22px]'
+                      ? 'font-editorial text-xl xl:text-[24px]'
                       : 'font-display font-bold text-sm xl:text-base'
                   }`}
                 >
                   {priceDisplay}
                 </div>
+                {hasStartingPrice && (
+                  <div
+                    data-testid="advisory-starting-price-onwards"
+                    className="mt-0.5 text-[10px] xl:text-[11px] font-body font-medium text-[#C84A2D] leading-tight"
+                  >
+                    Onwards
+                  </div>
+                )}
               </div>
 
               {ratePerSqFtDisplay && (
-                <div className="min-w-0 border-l border-[#111111]/10 pl-2.5 xl:pl-3">
+                <div className="min-w-0 border-l border-[#E85D3F]/15 pl-2.5 xl:pl-3">
                   <div className="text-[9px] xl:text-[10px] font-display font-semibold uppercase tracking-wider text-[#111111]/55 whitespace-nowrap">
                     RATE / SQ. FT.
                   </div>
                   <div
                     data-testid="advisory-rate-sqft"
-                    className="mt-0.5 font-editorial text-lg xl:text-[22px] text-[#111111] leading-tight whitespace-nowrap"
+                    className="mt-0.5 font-editorial text-[17px] xl:text-[20px] text-[#111111] leading-tight whitespace-nowrap"
                   >
                     {ratePerSqFtDisplay}
                   </div>
+                  {rateAreaBasis && (
+                    <div
+                      data-testid="advisory-rate-area-basis"
+                      className="mt-0.5 text-[10px] xl:text-[11px] font-body font-medium text-[#111111]/65 leading-snug"
+                    >
+                      {rateAreaBasis.label}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
 
-          {/* 5. Four Benefit Statements */}
+          {/* 3. Four Benefit Statements */}
           <ul
             className={
               isFullWidthMode
-                ? 'grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs font-body text-[#111111]/80'
-                : 'space-y-2 text-xs font-body text-[#111111]/80'
+                ? 'grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs font-body text-[#111111]/80'
+                : 'space-y-1.5 text-xs font-body text-[#111111]/80'
             }
           >
             {BENEFIT_STATEMENTS.map((statement) => (
               <li key={statement} className="flex items-center gap-2">
                 <CheckCircle2
-                  className="w-4 h-4 text-[#E85D3F] shrink-0"
-                  strokeWidth={1.85}
+                  className="w-3.5 h-3.5 text-[#E85D3F] shrink-0"
+                  strokeWidth={1.9}
                   aria-hidden="true"
                 />
                 <span className="leading-snug">{statement}</span>
@@ -251,33 +288,16 @@ export function GreatHomesAdvisoryCard({
           </ul>
         </div>
 
-        {/* Right / Bottom Group: Pale Coral Availability Callout, CTAs, and Utility Actions */}
+        {/* Right / Bottom Group: Primary CTA, Secondary Brochure CTA, and Utility Actions */}
         <div
           className={
             isFullWidthMode
-              ? 'flex flex-col gap-3 lg:col-span-5 lg:pl-7 lg:border-l lg:border-[#111111]/[0.08] min-w-0'
-              : 'flex flex-col gap-3 min-w-0'
+              ? 'flex flex-col gap-2.5 lg:col-span-5 lg:pl-7 lg:border-l lg:border-[#111111]/[0.08] min-w-0'
+              : 'flex flex-col gap-2.5 min-w-0'
           }
         >
-          {/* 6. Pale Coral Availability Callout */}
-          <div className="rounded-xl bg-[#FFF6F3] border border-[#E85D3F]/20 px-3 xl:px-3.5 py-2.5">
-            <div className="flex items-center gap-1.5">
-              <TrendingUp
-                className="w-3.5 h-3.5 text-[#E85D3F] shrink-0"
-                strokeWidth={2.1}
-                aria-hidden="true"
-              />
-              <span className="text-[11px] xl:text-xs font-display font-bold text-[#111111] leading-snug">
-                Want latest price & availability?
-              </span>
-            </div>
-            <p className="mt-0.5 text-[11px] font-body text-[#111111]/65 leading-snug">
-              Get verified units, payment plans, and developer availability.
-            </p>
-          </div>
-
-          {/* 7 & 8. Primary and Secondary CTAs */}
-          <div className="space-y-2">
+          {/* 4 & 5. Primary and Secondary CTAs */}
+          <div className="space-y-1.5">
             <button
               type="button"
               onClick={() => handleOpenEnquiry(false)}
@@ -299,23 +319,23 @@ export function GreatHomesAdvisoryCard({
                 type="button"
                 onClick={handleDownloadBrochure}
                 data-testid="advisory-download-brochure-button"
-                className="w-full h-10 px-3 xl:px-4 rounded-xl border border-[#E85D3F]/30 hover:border-[#E85D3F]/55 bg-white hover:bg-[#FFF6F3]/40 text-[#111111] text-xs xl:text-[13px] font-display font-semibold inline-flex items-center justify-center gap-1.5 xl:gap-2 whitespace-nowrap transition-colors shadow-2xs cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#E85D3F]"
+                className="w-full h-9 px-3 xl:px-4 rounded-xl border border-[#E85D3F]/30 hover:border-[#E85D3F]/55 bg-white hover:bg-[#FFF6F3]/40 text-[#111111] text-xs xl:text-[13px] font-display font-semibold inline-flex items-center justify-center gap-1.5 xl:gap-2 whitespace-nowrap transition-colors shadow-2xs cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#E85D3F]"
               >
-                <Download className="w-3.5 h-3.5 xl:w-4 xl:h-4 text-[#E85D3F] shrink-0" aria-hidden="true" />
+                <Download className="w-3.5 h-3.5 text-[#E85D3F] shrink-0" aria-hidden="true" />
                 <span>Download Brochure</span>
               </button>
             )}
           </div>
 
-          {/* 9. Three Equal-Width Utility Actions: Visit, Call, Share */}
-          <div className="grid grid-cols-3 gap-1.5 xl:gap-2 pt-0.5">
+          {/* 6. Three Equal-Width Utility Actions: Visit, Call, Share */}
+          <div className="grid grid-cols-3 gap-1.5 xl:gap-2 pt-2 border-t border-[#111111]/[0.08]">
             <button
               type="button"
               onClick={() => handleOpenEnquiry(true)}
               data-testid="advisory-visit-button"
               className="h-9 px-1.5 xl:px-2 rounded-lg border border-[#111111]/12 bg-white hover:bg-[#FAFAF8] text-[#111111]/85 hover:text-[#111111] transition-colors text-[11px] xl:text-xs font-display font-medium inline-flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#E85D3F]"
             >
-              <Calendar className="w-3 h-3 xl:w-3.5 xl:h-3.5 text-[#111111]/60 shrink-0" aria-hidden="true" />
+              <Calendar className="w-3 h-3 xl:w-3.5 xl:h-3.5 text-[#E85D3F] shrink-0" aria-hidden="true" />
               <span>Visit</span>
             </button>
 
@@ -324,7 +344,7 @@ export function GreatHomesAdvisoryCard({
               data-testid="advisory-call-link"
               className="h-9 px-1.5 xl:px-2 rounded-lg border border-[#111111]/12 bg-white hover:bg-[#FAFAF8] text-[#111111]/85 hover:text-[#111111] transition-colors text-[11px] xl:text-xs font-display font-medium inline-flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#E85D3F]"
             >
-              <Phone className="w-3 h-3 xl:w-3.5 xl:h-3.5 text-[#111111]/60 shrink-0" aria-hidden="true" />
+              <Phone className="w-3 h-3 xl:w-3.5 xl:h-3.5 text-[#E85D3F] shrink-0" aria-hidden="true" />
               <span>Call</span>
             </a>
 
@@ -341,7 +361,7 @@ export function GreatHomesAdvisoryCard({
                 </>
               ) : (
                 <>
-                  <Share2 className="w-3 h-3 xl:w-3.5 xl:h-3.5 text-[#111111]/60 shrink-0" aria-hidden="true" />
+                  <Share2 className="w-3 h-3 xl:w-3.5 xl:h-3.5 text-[#E85D3F] shrink-0" aria-hidden="true" />
                   <span>Share</span>
                 </>
               )}

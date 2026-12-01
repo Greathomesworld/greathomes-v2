@@ -1,3 +1,4 @@
+import React, { Suspense } from 'react';
 import type { Metadata } from 'next';
 export const revalidate = 60;
 import { ensureSeedData } from '@/src/infrastructure/seed';
@@ -31,6 +32,7 @@ import { HomeTrustCredibility } from '@/src/components/home/HomeTrustCredibility
 import { HomeExpertAssistance } from '@/src/components/home/HomeExpertAssistance';
 import { HomeIntelligenceGuides } from '@/src/components/home/HomeIntelligenceGuides';
 import { HomeAssistanceCta } from '@/src/components/home/HomeAssistanceCta';
+import { HomePageSkeleton } from '@/src/components/home/HomePageSkeleton';
 import { buildPageMetadata } from '@/src/domain/seo/metadataBuilder';
 
 export const metadata: Metadata = buildPageMetadata({
@@ -87,7 +89,7 @@ function buildHomepageListingTitle(item: any, type: 'RESALE' | 'RENTAL'): string
   return baseLabel;
 }
 
-export default async function HomePage() {
+async function HomePageContent() {
   try {
     await ensureSeedData();
   } catch (seedError) {
@@ -460,5 +462,13 @@ export default async function HomePage() {
       {/* 14. Final Assistance (Talk to Great Homes) */}
       <HomeAssistanceCta />
     </div>
+  );
+}
+
+export default function HomePage() {
+  return (
+    <Suspense fallback={<HomePageSkeleton />}>
+      <HomePageContent />
+    </Suspense>
   );
 }

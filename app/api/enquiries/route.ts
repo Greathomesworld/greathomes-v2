@@ -1,11 +1,17 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureSeedData } from '@/src/infrastructure/seed';
-import { enquiryService, EnquiryValidationError } from '@/src/domain/enquiry/services/enquiryService';
+import {
+  enquiryService,
+  EnquiryValidationError,
+  type ResolvedSafeEnquiryAttribution,
+} from '@/src/domain/enquiry/services/enquiryService';
 import { verifyCustomerAuth } from '@/src/domain/customer/customerAuth';
 import { customerIntelligenceService } from '@/src/domain/visitorIntelligence/services/customerIntelligenceService';
 import { extractCookiesFromRequest, isOptedOutRequest, setVisitorSessionCookies } from '@/src/domain/visitorIntelligence/validation';
 import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/requestContext';
 import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
+import { schedulePostResponseTask } from '@/src/lib/postResponse';
 import {
   checkRateLimit,
   createRateLimitResponse,
@@ -29,6 +35,8 @@ export async function POST(req: NextRequest) {
     }
     throw err;
   }
+
+  let attributionPromise: Promise<ResolvedSafeEnquiryAttribution> | null = null;
 
   try {
     await ensureSeedData();
@@ -75,10 +83,17 @@ export async function POST(req: NextRequest) {
     delete sanitizedBody.requirementsProvidedCount;
     delete sanitizedBody.requirementsUpdatedAt;
 
-    // Verify customer session server-side
+    const deferTask = (task: () => Promise<void>) =>
+      schedulePostResponseTask(task, 'enquiry-post-response');
+
+    // Verify customer session server-side (0 DB queries for anonymous requests;
+    // defers stale last_seen_at writes via Next.js after())
     let verifiedCustomerId: string | null = null;
     try {
-      const auth = await verifyCustomerAuth(req);
+      const auth = await verifyCustomerAuth(req, {
+        deferLastSeenUpdate: (task) =>
+          schedulePostResponseTask(task, 'customer-auth-last-seen'),
+      });
       if (auth.authorized && auth.customerId) {
         verifiedCustomerId = auth.customerId;
       }
@@ -91,101 +106,144 @@ export async function POST(req: NextRequest) {
     const rawVisitorId = optedOut ? null : cookies.visitorId || sanitizedBody.visitorId || null;
     const rawSessionId = optedOut ? null : cookies.sessionId || sanitizedBody.sessionId || null;
 
-    const safeAttribution = optedOut
-      ? { visitorId: null, sessionId: null, rotated: false }
-      : await customerIntelligenceService.resolveSafeEnquiryAttribution({
-          visitorId: rawVisitorId,
-          sessionId: rawSessionId,
-          authenticatedCustomerId: verifiedCustomerId,
-          req,
-          sourcePage: sanitizedBody.sourcePage || '/',
-          ipAddress,
-        });
+    // Start safe attribution resolution ONCE without blocking project-context lookup:
+    // resolveSafeEnquiryAttribution runs concurrently with enquiryService.resolveEnquiryContext().
+    attributionPromise = optedOut
+      ? Promise.resolve({ visitorId: null, sessionId: null, rotated: false })
+      : customerIntelligenceService
+          .resolveSafeEnquiryAttribution({
+            visitorId: rawVisitorId,
+            sessionId: rawSessionId,
+            authenticatedCustomerId: verifiedCustomerId,
+            req,
+            sourcePage: sanitizedBody.sourcePage || '/',
+            ipAddress,
+            deferTask,
+          })
+          .catch(() => ({ visitorId: null, sessionId: null, rotated: false }));
 
+    sanitizedBody.customerId = verifiedCustomerId || undefined;
+    sanitizedBody.visitorId = undefined;
+    sanitizedBody.sessionId = undefined;
+
+    const result = await enquiryService.submitEnquiry(sanitizedBody, req, {
+      attributionPromise,
+      attributionPreResolved: true,
+      deferTask,
+    });
+
+    const safeAttribution = await attributionPromise;
     const visitorId = safeAttribution.visitorId;
     const sessionId = safeAttribution.sessionId;
 
-    sanitizedBody.customerId = verifiedCustomerId || undefined;
-    sanitizedBody.visitorId = visitorId || undefined;
-    sanitizedBody.sessionId = sessionId || undefined;
-
-    const result = await enquiryService.submitEnquiry(sanitizedBody, req);
     const response = NextResponse.json(result, { status: 201 });
     if (result.continuationToken) {
       response.headers.set('Cache-Control', 'no-store');
     }
 
-    if (!optedOut && safeAttribution.rotated && visitorId && sessionId) {
-      setVisitorSessionCookies(response, visitorId, sessionId);
+    // Preserve visitor/session cookie rotation & first-visit cookie issuance before flushing HTTP 201
+    let telemetryVisitorId = visitorId;
+    let telemetrySessionId = sessionId;
+
+    if (!optedOut) {
+      if (!result.deduplicated) {
+        if (!telemetryVisitorId) telemetryVisitorId = crypto.randomUUID();
+        if (!telemetrySessionId) telemetrySessionId = crypto.randomUUID();
+        setVisitorSessionCookies(response, telemetryVisitorId, telemetrySessionId);
+      } else if (safeAttribution.rotated && visitorId && sessionId) {
+        setVisitorSessionCookies(response, visitorId, sessionId);
+      }
     }
 
-    // Record telemetry event ONLY for newly created enquiries (never on idempotent replay)
-    if (!optedOut && !result.deduplicated) {
-      try {
-        const entityType =
-          sanitizedBody.contextType === 'RESALE'
-            ? 'RESALE_LISTING'
-            : sanitizedBody.contextType === 'RENTAL'
+    // Defer ENQUIRY_SUBMITTED (and optional SITE_VISIT_REQUESTED) telemetry via Next.js after()
+    // ONLY for newly created enquiries (never on idempotent replay).
+    if (!optedOut && !result.deduplicated && result.enquiryId) {
+      // Snapshot only minimal telemetry headers (excluding raw cookies/auth) so ingestEvent
+      // always uses the exact verified/rotated telemetryVisitorId & telemetrySessionId.
+      const telemetryHeaders = new Headers();
+      const ua = req.headers.get('user-agent');
+      if (ua) telemetryHeaders.set('user-agent', ua);
+      const dnt = req.headers.get('dnt');
+      if (dnt) telemetryHeaders.set('dnt', dnt);
+      const gpc = req.headers.get('sec-gpc');
+      if (gpc) telemetryHeaders.set('sec-gpc', gpc);
+      const telemetryReqSnapshot = new Request(req.url, {
+        headers: telemetryHeaders,
+      });
+      const entityType =
+        sanitizedBody.contextType === 'RESALE'
+          ? 'RESALE_LISTING'
+          : sanitizedBody.contextType === 'RENTAL'
             ? 'RENTAL_LISTING'
             : sanitizedBody.contextType === 'PROJECT' || sanitizedBody.contextType === 'CONFIGURATION'
-            ? 'PROJECT'
-            : 'ENQUIRY';
-        const entitySlug = sanitizedBody.projectSlug || sanitizedBody.listingSlug || null;
+              ? 'PROJECT'
+              : 'ENQUIRY';
+      const entitySlug = sanitizedBody.projectSlug || sanitizedBody.listingSlug || null;
+      const pagePath = sanitizedBody.sourcePage || '/';
+      const enquiryId = result.enquiryId;
+      const referenceNumber = result.referenceNumber;
+      const siteVisitId = result.siteVisitId;
+      const requestSiteVisit = Boolean(sanitizedBody.requestSiteVisit);
+      const visitType = sanitizedBody.visitType || 'IN_PERSON';
+      const contextType = sanitizedBody.contextType;
+      const preferredBhk = sanitizedBody.preferredBhk || null;
+      const ctaSource =
+        typeof sanitizedBody.ctaSource === 'string' ? sanitizedBody.ctaSource.slice(0, 64) : null;
+      const flowMode =
+        sanitizedBody.flowMode === 'LEAD_FIRST_PROJECT' ? 'LEAD_FIRST_PROJECT' : 'STANDARD';
 
+      schedulePostResponseTask(async () => {
         const ingested = await customerIntelligenceService.ingestEvent(
-          req,
+          telemetryReqSnapshot,
           {
-            visitorId,
-            sessionId,
+            visitorId: telemetryVisitorId,
+            sessionId: telemetrySessionId,
             eventType: 'ENQUIRY_SUBMITTED',
-            pagePath: sanitizedBody.sourcePage || '/',
+            pagePath,
             entityType,
-            entityId: result.enquiryId,
+            entityId: enquiryId,
             entitySlug,
             metadata: {
-              contextType: sanitizedBody.contextType,
-              referenceNumber: result.referenceNumber,
-              requestSiteVisit: Boolean(sanitizedBody.requestSiteVisit),
-              preferredBhk: sanitizedBody.preferredBhk || null,
-              ctaSource: typeof sanitizedBody.ctaSource === 'string' ? sanitizedBody.ctaSource.slice(0, 64) : null,
-              flowMode: sanitizedBody.flowMode === 'LEAD_FIRST_PROJECT' ? 'LEAD_FIRST_PROJECT' : 'STANDARD',
+              contextType,
+              referenceNumber,
+              requestSiteVisit,
+              preferredBhk,
+              ctaSource,
+              flowMode,
             },
           },
           verifiedCustomerId,
           ipAddress
         );
 
-        if (sanitizedBody.requestSiteVisit && result.siteVisitId) {
+        if (requestSiteVisit && siteVisitId) {
           await customerIntelligenceService.ingestEvent(
-            req,
+            telemetryReqSnapshot,
             {
               visitorId: ingested.visitorId,
               sessionId: ingested.sessionId,
               eventType: 'SITE_VISIT_REQUESTED',
-              pagePath: sanitizedBody.sourcePage || '/',
+              pagePath,
               entityType: 'SITE_VISIT',
-              entityId: result.siteVisitId,
+              entityId: siteVisitId,
               entitySlug,
               metadata: {
-                enquiryId: result.enquiryId,
-                visitType: sanitizedBody.visitType || 'IN_PERSON',
+                enquiryId,
+                visitType,
               },
             },
             verifiedCustomerId,
             ipAddress
           );
         }
-
-        if (ingested.visitorId && ingested.sessionId) {
-          setVisitorSessionCookies(response, ingested.visitorId, ingested.sessionId);
-        }
-      } catch {
-        // Non-blocking telemetry
-      }
+      }, 'enquiry-telemetry');
     }
 
     return withCorrelationHeaders(response, requestId);
   } catch (error: any) {
+    if (attributionPromise) {
+      void attributionPromise.catch(() => null);
+    }
     if (error instanceof EnquiryValidationError) {
       const response = NextResponse.json(
         { success: false, message: error.message },

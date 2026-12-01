@@ -80,6 +80,7 @@ export function MobileBottomNav() {
           <Link
             key={item.label}
             href={item.href}
+            prefetch={item.href === '/' || item.href === '/projects' ? undefined : false}
             className={itemClassName}
           >
             <Icon className="w-5 h-5 mb-0.5" />

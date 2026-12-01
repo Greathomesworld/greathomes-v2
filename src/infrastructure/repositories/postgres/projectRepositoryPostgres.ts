@@ -63,6 +63,7 @@ export interface DeveloperSeo {
 import {
   ProjectRepository,
   ProjectFilterOptions,
+  ProjectEnquiryContext,
   ProjectConfigurationRepository,
   ProjectMediaRepository,
   ProjectReraRepository,
@@ -348,6 +349,172 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
       if (rows.length === 0) return null;
       return this.mapRowToEntity(rows[0]);
     }
+  }
+
+  /**
+   * Lightweight single-query project lookup for lead/enquiry context resolution.
+   * Executes a single parameterized `projects LEFT JOIN locations` query (with scalar
+   * pricing aggregation and optional selected configuration join) instead of full
+   * 11-query project DTO hydration.
+   */
+  async findEnquiryContext(params: {
+    id?: string;
+    slug?: string;
+    configurationId?: string | null;
+  }): Promise<ProjectEnquiryContext | null> {
+    const hasId = Boolean(params.id && params.id.trim());
+    const hasSlug = Boolean(params.slug && params.slug.trim());
+    if (!hasId && !hasSlug) return null;
+
+    if (hasId && !isUuid(params.id!.trim())) {
+      return null;
+    }
+
+    const db = requirePostgresDb('Project');
+    const targetId = hasId ? params.id!.trim() : null;
+    const targetSlug = !hasId && hasSlug ? params.slug!.trim() : null;
+    const rawConfigId = params.configurationId?.trim() || null;
+    const validConfigId = rawConfigId && isUuid(rawConfigId) ? rawConfigId : null;
+
+    const whereCondition = targetId
+      ? sql`p.id = ${targetId}::uuid`
+      : sql`LOWER(p.slug) = LOWER(${targetSlug})`;
+
+    const runQuery = async (includePriceOnRequest: boolean) => {
+      if (includePriceOnRequest) {
+        const configJoin = validConfigId
+          ? sql`LEFT JOIN project_configurations sel_c ON sel_c.id = ${validConfigId}::uuid AND sel_c.project_id = p.id`
+          : sql``;
+        const configColumns = validConfigId
+          ? sql`,
+            sel_c.id AS selected_config_id,
+            sel_c.name AS selected_config_name,
+            sel_c.bedroom_count AS selected_config_bedroom_count,
+            sel_c.price AS selected_config_price,
+            sel_c.price_on_request AS selected_config_price_on_request`
+          : sql``;
+
+        return await db.execute(sql`
+          SELECT
+            p.id,
+            p.slug,
+            p.name,
+            p.property_type,
+            p.starting_price,
+            p.price_on_request,
+            p.lifecycle_status,
+            p.is_published,
+            l.name AS location_name,
+            (SELECT COUNT(*)::int FROM project_configurations pc WHERE pc.project_id = p.id) AS config_count,
+            (SELECT MIN(pc.price) FROM project_configurations pc WHERE pc.project_id = p.id AND pc.price_on_request = false AND pc.price > 0) AS min_visible_config_price
+            ${configColumns}
+          FROM projects p
+          LEFT JOIN locations l ON l.id = p.location_id
+          ${configJoin}
+          WHERE ${whereCondition}
+          LIMIT 1
+        `);
+      }
+
+      const legacyConfigJoin = validConfigId
+        ? sql`LEFT JOIN project_configurations sel_c ON sel_c.id = ${validConfigId}::uuid AND sel_c.project_id = p.id`
+        : sql``;
+      const legacyConfigColumns = validConfigId
+        ? sql`,
+          sel_c.id AS selected_config_id,
+          sel_c.name AS selected_config_name,
+          sel_c.bedroom_count AS selected_config_bedroom_count,
+          sel_c.price AS selected_config_price,
+          false AS selected_config_price_on_request`
+        : sql``;
+
+      return await db.execute(sql`
+        SELECT
+          p.id,
+          p.slug,
+          p.name,
+          p.property_type,
+          p.starting_price,
+          false AS price_on_request,
+          p.lifecycle_status,
+          p.is_published,
+          l.name AS location_name,
+          (SELECT COUNT(*)::int FROM project_configurations pc WHERE pc.project_id = p.id) AS config_count,
+          (SELECT MIN(pc.price) FROM project_configurations pc WHERE pc.project_id = p.id AND pc.price > 0) AS min_visible_config_price
+          ${legacyConfigColumns}
+        FROM projects p
+        LEFT JOIN locations l ON l.id = p.location_id
+        ${legacyConfigJoin}
+        WHERE ${whereCondition}
+        LIMIT 1
+      `);
+    };
+
+    let res: any;
+    try {
+      res = await runQuery(true);
+    } catch (err) {
+      if (!isMissingPriceOnRequestColumnError(err)) throw err;
+      res = await runQuery(false);
+    }
+
+    const rows: any[] = Array.isArray(res) ? res : Array.isArray(res?.rows) ? res.rows : [];
+    if (rows.length === 0) return null;
+    const row = rows[0];
+
+    const projectPriceOnRequest = Boolean(row.price_on_request);
+    const configCount = Number(row.config_count ?? 0);
+    const rawMinConfigPrice =
+      row.min_visible_config_price !== null && row.min_visible_config_price !== undefined
+        ? Number(row.min_visible_config_price)
+        : null;
+    const rawProjectStartingPrice =
+      row.starting_price !== null && row.starting_price !== undefined
+        ? Number(row.starting_price)
+        : null;
+
+    // Enforce exact deriveProjectPricingSummary visibility rules:
+    // 1. Project-level priceOnRequest hides all public pricing.
+    // 2. If configurations exist, use min visible config price (never fall back to project.starting_price if all are PoR).
+    // 3. If no configurations exist, fall back to project.starting_price when positive.
+    let resolvedStartingPrice: number | null = null;
+    if (!projectPriceOnRequest) {
+      if (configCount > 0) {
+        resolvedStartingPrice =
+          rawMinConfigPrice !== null && Number.isFinite(rawMinConfigPrice) && rawMinConfigPrice > 0
+            ? Math.round(rawMinConfigPrice)
+            : null;
+      } else if (
+        rawProjectStartingPrice !== null &&
+        Number.isFinite(rawProjectStartingPrice) &&
+        rawProjectStartingPrice > 0
+      ) {
+        resolvedStartingPrice = Math.round(rawProjectStartingPrice);
+      }
+    }
+
+    const selectedConfiguration = row.selected_config_id
+      ? {
+          id: String(row.selected_config_id),
+          name: String(row.selected_config_name || ''),
+          bedroomCount: deserializeBhkFromDb(row.selected_config_bedroom_count),
+          price: Number(row.selected_config_price ?? 0),
+          priceOnRequest: Boolean(row.selected_config_price_on_request),
+        }
+      : null;
+
+    return {
+      id: String(row.id),
+      slug: String(row.slug),
+      name: String(row.name),
+      locationName: row.location_name ? String(row.location_name) : null,
+      propertyType: String(row.property_type),
+      startingPrice: resolvedStartingPrice,
+      priceOnRequest: projectPriceOnRequest,
+      lifecycleStatus: String(row.lifecycle_status || (row.is_published === false ? 'DRAFT' : 'PUBLISHED')),
+      isPublished: Boolean(row.is_published),
+      selectedConfiguration,
+    };
   }
 
   async findAll(): Promise<Project[]> {

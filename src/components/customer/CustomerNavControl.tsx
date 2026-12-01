@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { User, Bookmark, History, Sliders, LogOut, ChevronDown, Building2 } from 'lucide-react';
 import { useCustomerAuth } from './CustomerAuthContext';
+import { SkeletonBox } from '../common/Skeleton';
 
 export interface CustomerNavControlProps {
   isOpen?: boolean;
@@ -73,23 +74,33 @@ export function CustomerNavControl({
 
   if (loading) {
     return (
-      <div className="h-9 w-20 bg-slate-100 animate-pulse rounded-xl" />
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Checking account status"
+        className="inline-flex items-center justify-end min-w-[86px] sm:min-w-[124px] h-9 sm:h-10 shrink-0"
+      >
+        <span className="sr-only">Checking account status</span>
+        <SkeletonBox className="h-8 sm:h-9 w-[86px] sm:w-[124px] rounded-xl" />
+      </div>
     );
   }
 
   if (!customer) {
     return (
-      <button
-        type="button"
-        onClick={() => {
-          onSignInClick?.();
-          openAuthModal('login');
-        }}
-        className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold text-slate-800 hover:text-slate-950 bg-white hover:bg-slate-50 border border-slate-300 hover:border-slate-400 rounded-xl transition-all shadow-2xs font-display shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E85D3F]"
-      >
-        <User className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-600" />
-        <span>Sign In</span>
-      </button>
+      <div className="inline-flex items-center justify-end min-w-[86px] sm:min-w-[124px] h-9 sm:h-10 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            onSignInClick?.();
+            openAuthModal('login');
+          }}
+          className="w-full sm:w-[124px] flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold text-slate-800 hover:text-slate-950 bg-white hover:bg-slate-50 border border-slate-300 hover:border-slate-400 rounded-xl transition-all shadow-2xs font-display shrink-0 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E85D3F]"
+        >
+          <User className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-600 shrink-0" />
+          <span>Sign In</span>
+        </button>
+      </div>
     );
   }
 
@@ -105,22 +116,22 @@ export function CustomerNavControl({
   const firstName = customer.name ? customer.name.split(' ')[0] : 'My Account';
 
   return (
-    <div className="relative" ref={menuRef}>
+    <div className="relative inline-flex items-center justify-end min-w-[86px] sm:min-w-[124px] h-9 sm:h-10 shrink-0" ref={menuRef}>
       <button
         type="button"
         onClick={() => setMenuOpen(!isOpen)}
-        className="flex items-center gap-2 p-1 sm:p-1.5 rounded-xl border border-transparent hover:border-slate-200 hover:bg-slate-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E85D3F] cursor-pointer"
+        className="flex items-center justify-end gap-2 p-1 sm:p-1.5 rounded-xl border border-transparent hover:border-slate-200 hover:bg-slate-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E85D3F] cursor-pointer max-w-full"
         aria-expanded={isOpen}
         aria-haspopup="true"
         aria-label="Customer account menu"
       >
-        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs font-semibold font-display shadow-2xs">
+        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs font-semibold font-display shadow-2xs shrink-0">
           {initials}
         </div>
-        <span className="text-xs sm:text-sm font-semibold text-slate-800 hidden sm:inline-block font-display max-w-[80px] xl:max-w-[100px] truncate">
+        <span className="text-xs sm:text-sm font-semibold text-slate-800 hidden sm:inline-block font-display max-w-[72px] xl:max-w-[84px] truncate">
           {firstName}
         </span>
-        <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+        <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform shrink-0 ${isOpen ? 'rotate-180' : ''}`} />
       </button>
 
       {isOpen && (

@@ -94,6 +94,7 @@ export function HomeLocationSection({ locations = [] }: HomeLocationSectionProps
 
             <Link
               href="/locations"
+              prefetch={false}
               className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#E85D3F] hover:bg-[#FFF5EE] font-display transition-colors py-2 px-4 rounded-lg border border-[rgba(232,93,63,0.35)] group"
             >
               <span>View All Locations</span>
@@ -104,22 +105,24 @@ export function HomeLocationSection({ locations = [] }: HomeLocationSectionProps
 
         {/* Four-Column Location Card Grid */}
         {displayLocations.length === 0 ? (
-          <div className="bg-[#FAFAF8] border border-neutral-200 rounded-xl p-12 text-center max-w-md mx-auto my-8">
-            <p className="text-base font-display font-bold text-neutral-900">
-              No locations currently published
-            </p>
-            <p className="text-xs text-neutral-500 font-body mt-1.5 mb-5">
-              Explore our master developments across Kolkata growth corridors.
-            </p>
-            <Link
-              href="/projects"
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#111111] hover:bg-neutral-800 rounded-lg font-display transition-colors"
-            >
-              <span>Explore Projects</span>
-            </Link>
+          <div className="bg-[#FAFAF8] border border-neutral-200 rounded-xl p-8 sm:p-12 text-center w-full min-h-[280px] sm:min-h-[340px] flex flex-col items-center justify-center">
+            <div className="max-w-md mx-auto">
+              <p className="text-base font-display font-bold text-neutral-900">
+                No locations currently published
+              </p>
+              <p className="text-xs text-neutral-500 font-body mt-1.5 mb-5">
+                Explore our master developments across Kolkata growth corridors.
+              </p>
+              <Link
+                href="/projects"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#111111] hover:bg-neutral-800 rounded-lg font-display transition-colors"
+              >
+                <span>Explore Projects</span>
+              </Link>
+            </div>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6">
+          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6 min-h-[240px] sm:min-h-[340px]">
             {displayLocations.map((loc, idx) => {
               const globalIdx = safePage * pageSize + idx;
               const bgImg = loc.imageUrl || fallbackImages[globalIdx % fallbackImages.length];
@@ -130,6 +133,7 @@ export function HomeLocationSection({ locations = [] }: HomeLocationSectionProps
                 <Link
                   key={loc.id}
                   href={`/locations/${loc.slug}`}
+                  prefetch={false}
                   className="group relative rounded-xl sm:rounded-2xl overflow-hidden aspect-[3/4] sm:aspect-[4/5] border border-[rgba(17,17,17,0.08)] shadow-2xs hover:shadow-xl transition-all duration-300 flex flex-col justify-end p-3.5 sm:p-6 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#111111]"
                 >
                   {/* Background Image with Gradient */}

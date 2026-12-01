@@ -132,11 +132,21 @@ export interface CustomerAuthResult {
   error?: string;
 }
 
+export interface VerifyCustomerAuthOptions {
+  /** Optional post-response scheduler (e.g. Next.js `after`) for non-blocking `last_seen_at` refresh */
+  deferLastSeenUpdate?: (task: () => Promise<void>) => void;
+}
+
+const LAST_SEEN_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+
 /**
  * Extracts and verifies customer credentials from an incoming Request or NextRequest.
  * Rejects staff headers or staff tokens.
  */
-export async function verifyCustomerAuth(request: Request | NextRequest): Promise<CustomerAuthResult> {
+export async function verifyCustomerAuth(
+  request: Request | NextRequest,
+  options?: VerifyCustomerAuthOptions
+): Promise<CustomerAuthResult> {
   // Keep staff and customer credentials strictly separated.
   if (request.headers.get('x-staff-role')) {
     return {
@@ -184,7 +194,7 @@ export async function verifyCustomerAuth(request: Request | NextRequest): Promis
     }
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const result: any = await db.execute(sql`
-      SELECT s.customer_id
+      SELECT s.customer_id, s.last_seen_at
       FROM customer_auth_sessions s
       INNER JOIN customers c ON c.id = s.customer_id
       WHERE s.token_hash = ${tokenHash}
@@ -202,13 +212,28 @@ export async function verifyCustomerAuth(request: Request | NextRequest): Promis
       };
     }
 
-    // Keep last-seen writes bounded; a read-only protected request need not update on every call.
-    await db.execute(sql`
-      UPDATE customer_auth_sessions
-      SET last_seen_at = now()
-      WHERE token_hash = ${tokenHash}
-        AND (last_seen_at IS NULL OR last_seen_at < now() - interval '5 minutes')
-    `);
+    const lastSeenRaw = rows[0].last_seen_at;
+    const lastSeenMs = lastSeenRaw ? new Date(lastSeenRaw).getTime() : 0;
+    const needsLastSeenTouch =
+      !Number.isFinite(lastSeenMs) || Date.now() - lastSeenMs >= LAST_SEEN_REFRESH_INTERVAL_MS;
+
+    if (needsLastSeenTouch) {
+      const touchLastSeen = async () => {
+        await db.execute(sql`
+          UPDATE customer_auth_sessions
+          SET last_seen_at = now()
+          WHERE token_hash = ${tokenHash}
+            AND (last_seen_at IS NULL OR last_seen_at < now() - interval '5 minutes')
+        `);
+      };
+
+      if (options?.deferLastSeenUpdate) {
+        options.deferLastSeenUpdate(touchLastSeen);
+      } else {
+        await touchLastSeen();
+      }
+    }
+
     return { authorized: true, customerId: String(rows[0].customer_id) };
   } catch {
     return {

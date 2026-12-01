@@ -34,6 +34,7 @@ import {
   ProjectSeoRepository,
   ProjectConsiderationRepository,
   ProjectFilterOptions,
+  ProjectEnquiryContext,
 } from "../../repositories/projectRepository";
 import { DeveloperRepository } from "../../repositories/developerRepository";
 import { LocationRepository } from "../../repositories/locationRepository";
@@ -658,6 +659,87 @@ export class ProjectIntelligenceService {
     }
 
     return this.buildPublicProjectDto(project, isInternalStaff);
+  }
+
+  /**
+   * Lightweight project context resolver for lead/enquiry submission.
+   * Uses a single `projects LEFT JOIN locations` query on PostgreSQL instead of
+   * full 11-query PublicProjectDto hydration (no media, amenities, FAQs, RERA,
+   * developer media, or full locations table scan).
+   */
+  async getProjectEnquiryContext(params: {
+    id?: string;
+    slug?: string;
+    configurationId?: string | null;
+    isInternalStaff?: boolean;
+  }): Promise<ProjectEnquiryContext | null> {
+    const isInternalStaff = Boolean(params.isInternalStaff);
+
+    if (typeof this.projectRepository.findEnquiryContext === 'function') {
+      const ctx = await this.projectRepository.findEnquiryContext({
+        id: params.id,
+        slug: params.slug,
+        configurationId: params.configurationId,
+      });
+      if (!ctx) return null;
+
+      const isPublished = ctx.lifecycleStatus
+        ? ctx.lifecycleStatus === 'PUBLISHED'
+        : ctx.isPublished !== false;
+
+      if (!isInternalStaff && !isPublished) {
+        return null;
+      }
+
+      return ctx;
+    }
+
+    // Fallback path for in-memory test repositories without SQL join support
+    const project = params.id
+      ? await this.projectRepository.findById(params.id)
+      : params.slug
+        ? await this.projectRepository.findBySlug(params.slug)
+        : null;
+    if (!project) return null;
+
+    const isPublished = project.lifecycleStatus
+      ? project.lifecycleStatus === 'PUBLISHED'
+      : project.isPublished !== false;
+
+    if (!isInternalStaff && !isPublished) {
+      return null;
+    }
+
+    const [location, configurations] = await Promise.all([
+      this.locationRepository.findById(project.locationId),
+      this.configurationRepository.findByProjectId(project.id),
+    ]);
+
+    const pricing = deriveProjectPricingSummary(project, configurations);
+    const matchedConfig = params.configurationId
+      ? configurations.find((c) => c.id === params.configurationId) || null
+      : null;
+
+    return {
+      id: project.id,
+      slug: project.slug,
+      name: project.name,
+      locationName: location?.name ?? null,
+      propertyType: project.propertyType,
+      startingPrice: pricing.startingPrice,
+      priceOnRequest: Boolean(project.priceOnRequest),
+      lifecycleStatus: project.lifecycleStatus ?? (project.isPublished === false ? 'DRAFT' : 'PUBLISHED'),
+      isPublished,
+      selectedConfiguration: matchedConfig
+        ? {
+            id: matchedConfig.id,
+            name: matchedConfig.name,
+            bedroomCount: matchedConfig.bedroomCount ?? null,
+            price: matchedConfig.price,
+            priceOnRequest: Boolean(matchedConfig.priceOnRequest),
+          }
+        : null,
+    };
   }
 
   /**

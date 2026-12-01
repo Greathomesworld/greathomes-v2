@@ -167,13 +167,49 @@ export class EnquiryRepositoryPostgres implements EnquiryRepository {
 
     return await runWithPersistenceGuard('Enquiry', async () => {
       try {
+        // Fast path: single-statement lead insert (no site visit).
+        // PostgreSQL executes each standalone INSERT ... ON CONFLICT DO NOTHING RETURNING *
+        // atomically without requiring explicit BEGIN / COMMIT round-trips.
+        if (!options?.siteVisit) {
+          const id = `enq_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+          const values = this.buildInsertValues(id, data, undefined);
+
+          let insertedRows: any[];
+          if (data.idempotencyKey) {
+            insertedRows = await db
+              .insert(enquiries)
+              .values(values as any)
+              .onConflictDoNothing({
+                target: enquiries.idempotencyKey,
+                where: sql`${enquiries.idempotencyKey} IS NOT NULL`,
+              })
+              .returning();
+          } else {
+            insertedRows = await db
+              .insert(enquiries)
+              .values(values as any)
+              .returning();
+          }
+
+          if (!insertedRows || insertedRows.length === 0) {
+            if (data.idempotencyKey) {
+              const existing = await this.resolveExistingByIdempotencyKey(db, data.idempotencyKey);
+              if (existing) return existing;
+            }
+            throw new Error('Enquiry idempotency conflict occurred without retrievable existing record.');
+          }
+
+          return {
+            enquiry: this.mapRowToEntity(insertedRows[0]),
+            created: true,
+            siteVisit: null,
+          };
+        }
+
+        // Multi-statement path: enquiry + site visit creation must remain inside an explicit transaction.
         return await db.transaction(async (tx: any) => {
           const id = `enq_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-          const values = this.buildInsertValues(
-            id,
-            data,
-            options?.siteVisit ? 'SITE_VISIT_SCHEDULED' : undefined
-          );
+          const values = this.buildInsertValues(id, data, 'SITE_VISIT_SCHEDULED');
 
           let insertedRows: any[];
           if (data.idempotencyKey) {
@@ -201,52 +237,47 @@ export class EnquiryRepositoryPostgres implements EnquiryRepository {
           }
 
           let row = insertedRows[0];
-          let siteVisitInfo: { id: string; status: string } | null = null;
+          const svId = `sv_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+          await tx.insert(siteVisits).values({
+            id: svId,
+            enquiryId: row.id,
+            customerId: row.customerId || null,
+            projectId: row.projectId || null,
+            configurationId: row.configurationId || null,
+            listingId: row.listingId || null,
+            visitType: options.siteVisit.visitType || 'IN_PERSON',
+            preferredDate: options.siteVisit.preferredDate,
+            preferredTimeWindow: options.siteVisit.preferredTimeWindow,
+            status: 'REQUESTED',
+            buyerNote: options.siteVisit.buyerNote || row.message || null,
+            staffNote: null,
+            assignedTo: null,
+            assignedToName: null,
+            rescheduleReason: null,
+            cancelReason: null,
+            confirmedAt: null,
+            completedAt: null,
+            cancelledAt: null,
+          } as any);
 
-          if (options?.siteVisit) {
-            const svId = `sv_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-            await tx.insert(siteVisits).values({
-              id: svId,
-              enquiryId: row.id,
-              customerId: row.customerId || null,
-              projectId: row.projectId || null,
-              configurationId: row.configurationId || null,
-              listingId: row.listingId || null,
-              visitType: options.siteVisit.visitType || 'IN_PERSON',
-              preferredDate: options.siteVisit.preferredDate,
-              preferredTimeWindow: options.siteVisit.preferredTimeWindow,
-              status: 'REQUESTED',
-              buyerNote: options.siteVisit.buyerNote || row.message || null,
-              staffNote: null,
-              assignedTo: null,
-              assignedToName: null,
-              rescheduleReason: null,
-              cancelReason: null,
-              confirmedAt: null,
-              completedAt: null,
-              cancelledAt: null,
-            } as any);
+          const [updatedRow] = await tx
+            .update(enquiries)
+            .set({
+              siteVisitId: svId,
+              status: 'SITE_VISIT_SCHEDULED',
+              updatedAt: new Date(),
+            } as any)
+            .where(eq(enquiries.id, row.id))
+            .returning();
 
-            const [updatedRow] = await tx
-              .update(enquiries)
-              .set({
-                siteVisitId: svId,
-                status: 'SITE_VISIT_SCHEDULED',
-                updatedAt: new Date(),
-              } as any)
-              .where(eq(enquiries.id, row.id))
-              .returning();
-
-            if (updatedRow) {
-              row = updatedRow;
-            }
-            siteVisitInfo = { id: svId, status: 'REQUESTED' };
+          if (updatedRow) {
+            row = updatedRow;
           }
 
           return {
             enquiry: this.mapRowToEntity(row),
             created: true,
-            siteVisit: siteVisitInfo,
+            siteVisit: { id: svId, status: 'REQUESTED' },
           };
         });
       } catch (err: any) {

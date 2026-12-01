@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Check, Loader2, Building2, UserCheck, AlertCircle } from 'lucide-react';
 import { useCustomerAuth } from '@/src/components/customer/CustomerAuthContext';
+import { PartnerVerificationDetailsSkeleton } from '@/src/components/account/AccountSkeletons';
 
 const PARTNER_DECLARATION =
   'I confirm that this account is the sole Great Homes Listing Partner login for my agency, all agency details provided are genuine and verifiable, and I will obtain explicit owner consent before submitting any property.';
@@ -317,7 +318,7 @@ export default function ProfilePage() {
         )}
 
         {customer.accountType === 'LISTING_PARTNER' && partnerLoading && (
-          <p className="text-xs text-slate-500">Loading agency verification details...</p>
+          <PartnerVerificationDetailsSkeleton />
         )}
 
         {customer.accountType === 'LISTING_PARTNER' && partnerDetail?.profile && (

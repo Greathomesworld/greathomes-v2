@@ -1,8 +1,9 @@
 'use client';
 
-import { useRouter, usePathname, useSearchParams } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { X, RotateCcw } from 'lucide-react';
 import { formatIndianPrice, formatFurnishing, formatPropertyType } from './formatters';
+import { useDiscoveryNavigation } from './DiscoveryNavigationContext';
 
 interface ActiveFilterChipsProps {
   mode: 'buy' | 'rent' | 'projects';
@@ -10,19 +11,24 @@ interface ActiveFilterChipsProps {
 }
 
 export function ActiveFilterChips({ mode, locations = [] }: ActiveFilterChipsProps) {
-  const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useSearchParams();
+  const {
+    activeSearch,
+    activeSearchParams,
+    showDelayedPending,
+    pendingSource,
+    navigate,
+  } = useDiscoveryNavigation();
 
-  const query = searchParams.get('q') || searchParams.get('query');
-  const location = searchParams.get('location');
-  const bedroomCount = searchParams.get('bedroomCount') || searchParams.get('bhk');
-  const propertyType = searchParams.get('propertyType') || searchParams.get('typology');
-  const minPrice = searchParams.get('minPrice');
-  const maxPrice = searchParams.get('maxPrice');
-  const inventoryType = searchParams.get('inventoryType');
-  const furnishing = searchParams.get('furnishing');
-  const stage = searchParams.get('stage') || searchParams.get('status');
+  const query = activeSearchParams.get('q') || activeSearchParams.get('query');
+  const location = activeSearchParams.get('location');
+  const bedroomCount = activeSearchParams.get('bedroomCount') || activeSearchParams.get('bhk');
+  const propertyType = activeSearchParams.get('propertyType') || activeSearchParams.get('typology');
+  const minPrice = activeSearchParams.get('minPrice');
+  const maxPrice = activeSearchParams.get('maxPrice');
+  const inventoryType = activeSearchParams.get('inventoryType');
+  const furnishing = activeSearchParams.get('furnishing');
+  const stage = activeSearchParams.get('stage') || activeSearchParams.get('status');
 
   // Find location name if slug matches
   let locationLabel = location;
@@ -125,28 +131,42 @@ export function ActiveFilterChips({ mode, locations = [] }: ActiveFilterChipsPro
   }
 
   const removeFilter = (keysToRemove: string[]) => {
-    const params = new URLSearchParams(searchParams.toString());
+    const params = new URLSearchParams(activeSearch);
     keysToRemove.forEach(k => params.delete(k));
     params.delete('page'); // Reset to first page
     const qs = params.toString();
-    router.push(qs ? `${pathname}?${qs}` : pathname);
+    navigate(qs ? `${pathname}?${qs}` : pathname, {
+      source: 'filter',
+      scroll: false,
+    });
   };
 
   const clearAllFilters = () => {
     const params = new URLSearchParams();
-    const sort = searchParams.get('sort');
+    const sort = activeSearchParams.get('sort');
     if (sort) params.set('sort', sort); // preserve sort
     const qs = params.toString();
-    router.push(qs ? `${pathname}?${qs}` : pathname);
+    navigate(qs ? `${pathname}?${qs}` : pathname, {
+      source: 'filter',
+      scroll: false,
+    });
   };
 
+  const isFiltering = showDelayedPending && pendingSource === 'filter';
+
   return (
-    <div className="flex flex-wrap items-center gap-2 pt-3 pb-1" aria-label="Active filters">
+    <div
+      className={`flex flex-wrap items-center gap-2 pt-3 pb-1 transition-opacity duration-200 ${
+        isFiltering ? 'opacity-75' : 'opacity-100'
+      }`}
+      aria-label="Active filters"
+    >
       <span className="text-xs text-neutral-500 font-medium mr-1">Active:</span>
-      
+
       {chips.map(chip => (
         <button
           key={chip.key}
+          type="button"
           onClick={() => removeFilter(chip.removeKeys)}
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-white text-[#111111] border border-[rgba(17,17,17,0.15)] hover:border-[#E85D3F] hover:text-[#E85D3F] transition-all shadow-2xs group cursor-pointer"
           title={`Remove filter: ${chip.label}`}
@@ -157,6 +177,7 @@ export function ActiveFilterChips({ mode, locations = [] }: ActiveFilterChipsPro
       ))}
 
       <button
+        type="button"
         onClick={clearAllFilters}
         className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-neutral-600 hover:text-[#E85D3F] hover:underline transition-colors ml-1 cursor-pointer"
       >

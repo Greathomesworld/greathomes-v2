@@ -5,6 +5,10 @@ import { DiscoveryFilterBar } from '@/src/components/discovery/DiscoveryFilterBa
 import { PropertyCard } from '@/src/components/discovery/PropertyCard';
 import { DiscoveryPagination } from '@/src/components/discovery/DiscoveryPagination';
 import { DiscoveryEmptyState } from '@/src/components/discovery/DiscoveryEmptyState';
+import {
+  DiscoveryNavigationProvider,
+  DiscoveryResultsFrame,
+} from '@/src/components/discovery/DiscoveryNavigationContext';
 
 import { Metadata } from 'next';
 import { buildPageMetadata } from '@/src/domain/seo/metadataBuilder';
@@ -110,62 +114,66 @@ export default async function ProjectsPage({
   return (
     <div className="min-h-screen bg-[#FAFAF8] text-[#111111]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
-        {/* Editorial Header */}
-        <DiscoveryHeader
-          title={activeStageLabel ? `${activeStageLabel} Developments` : "Master Developments"}
-          subtitle={
-            activeStageLabel
-              ? `Exploring curated master plans and residential communities currently at the ${activeStageLabel.toLowerCase()} stage.`
-              : "Explore landmark residential communities and curated developments by certified master builders."
-          }
-          totalCount={pagination.totalCount}
-          itemTypeLabel="projects"
-        />
-
-        {/* Unified Filter Controls */}
-        <DiscoveryFilterBar mode="projects" availableLocations={filterOptions.locations} />
-
-        {/* Results Grid or Empty State */}
-        {projects.length === 0 ? (
-          <DiscoveryEmptyState
-            title={
-              dataUnavailable
-                ? "Projects temporarily unavailable"
-                : invalidBhkFilter
-                ? "Invalid BHK filter"
-                : "No projects found"
+        <DiscoveryNavigationProvider>
+          {/* Editorial Header */}
+          <DiscoveryHeader
+            title={activeStageLabel ? `${activeStageLabel} Developments` : "Master Developments"}
+            subtitle={
+              activeStageLabel
+                ? `Exploring curated master plans and residential communities currently at the ${activeStageLabel.toLowerCase()} stage.`
+                : "Explore landmark residential communities and curated developments by certified master builders."
             }
-            description={
-              dataUnavailable
-                ? "We are having trouble loading live project inventory right now. Please refresh shortly."
-                : parsedBhk.status === 'invalid'
-                ? parsedBhk.error
-                : activeStageLabel
-                ? `We currently have 0 published developments matching the "${activeStageLabel}" stage in our verified portfolio. Check other stages or clear your filters.`
-                : "We could not find developments matching your current search parameters. Try choosing all locations, adjusting your budget range, or clearing filters."
-            }
+            totalCount={pagination.totalCount}
+            itemTypeLabel="projects"
           />
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
-            {projects.map((project) => (
-              <PropertyCard
-                key={`project-${project.id}`}
-                item={{
-                  type: 'PROJECT',
-                  ...project,
-                }}
-              />
-            ))}
-          </div>
-        )}
 
-        {/* Server-Side Pagination */}
-        <DiscoveryPagination
-          currentPage={pagination.page}
-          totalPages={pagination.totalPages}
-          totalCount={pagination.totalCount}
-          pageSize={pagination.pageSize}
-        />
+          {/* Unified Filter Controls */}
+          <DiscoveryFilterBar mode="projects" availableLocations={filterOptions.locations} />
+
+          {/* Results Grid or Empty State */}
+          <DiscoveryResultsFrame>
+            {projects.length === 0 ? (
+              <DiscoveryEmptyState
+                title={
+                  dataUnavailable
+                    ? "Projects temporarily unavailable"
+                    : invalidBhkFilter
+                    ? "Invalid BHK filter"
+                    : "No projects found"
+                }
+                description={
+                  dataUnavailable
+                    ? "We are having trouble loading live project inventory right now. Please refresh shortly."
+                    : parsedBhk.status === 'invalid'
+                    ? parsedBhk.error
+                    : activeStageLabel
+                    ? `We currently have 0 published developments matching the "${activeStageLabel}" stage in our verified portfolio. Check other stages or clear your filters.`
+                    : "We could not find developments matching your current search parameters. Try choosing all locations, adjusting your budget range, or clearing filters."
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
+                {projects.map((project) => (
+                  <PropertyCard
+                    key={`project-${project.id}`}
+                    item={{
+                      type: 'PROJECT',
+                      ...project,
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </DiscoveryResultsFrame>
+
+          {/* Server-Side Pagination */}
+          <DiscoveryPagination
+            currentPage={pagination.page}
+            totalPages={pagination.totalPages}
+            totalCount={pagination.totalCount}
+            pageSize={pagination.pageSize}
+          />
+        </DiscoveryNavigationProvider>
       </div>
     </div>
   );

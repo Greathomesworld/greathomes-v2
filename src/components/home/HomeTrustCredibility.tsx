@@ -40,7 +40,7 @@ export function HomeTrustCredibility() {
 
             <h2 
               id="trust-credibility-heading"
-              className="text-3xl sm:text-4xl lg:text-5xl font-editorial font-bold text-[#111111] tracking-tight leading-[1.15]"
+              className="text-3xl sm:text-4xl lg:text-5xl font-editorial font-normal text-[#111111] tracking-tight leading-[1.15]"
             >
               A More <span className="text-[#E85D3F]">Confident</span> Way to Find a Home
             </h2>

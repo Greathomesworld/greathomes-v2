@@ -321,6 +321,7 @@ export function Header() {
                         <Link
                           key={item.title}
                           href={item.href}
+                          prefetch={false}
                           rel={item.nofollow ? 'nofollow' : undefined}
                           onClick={closeAllMenus}
                           role="menuitem"
@@ -475,6 +476,7 @@ export function Header() {
 
               <Link
                 href="/projects?stage=NEW_LAUNCH"
+                prefetch={false}
                 rel="nofollow"
                 onClick={closeAllMenus}
                 className={`flex items-center justify-between py-2.5 px-3 rounded-lg text-sm font-semibold hover:bg-slate-50 hover:text-[#E85D3F] transition-colors ${
@@ -494,6 +496,7 @@ export function Header() {
 
               <Link
                 href="/locations"
+                prefetch={false}
                 onClick={closeAllMenus}
                 className={`flex items-center justify-between py-2.5 px-3 rounded-lg text-sm font-medium hover:bg-slate-50 hover:text-[#E85D3F] transition-colors ${
                   isLinkActive('/locations') ? 'text-[#E85D3F] bg-[#FFF8F5] font-semibold' : 'text-slate-700'
@@ -508,6 +511,7 @@ export function Header() {
 
               <Link
                 href="/developers"
+                prefetch={false}
                 onClick={closeAllMenus}
                 className={`flex items-center justify-between py-2.5 px-3 rounded-lg text-sm font-medium hover:bg-slate-50 hover:text-[#E85D3F] transition-colors ${
                   isLinkActive('/developers') ? 'text-[#E85D3F] bg-[#FFF8F5] font-semibold' : 'text-slate-700'
@@ -522,6 +526,7 @@ export function Header() {
 
               <Link
                 href="/reviews"
+                prefetch={false}
                 onClick={closeAllMenus}
                 className={`flex items-center justify-between py-2.5 px-3 rounded-lg text-sm font-medium hover:bg-slate-50 hover:text-[#E85D3F] transition-colors ${
                   isLinkActive('/reviews') ? 'text-[#E85D3F] bg-[#FFF8F5] font-semibold' : 'text-slate-700'
@@ -536,6 +541,7 @@ export function Header() {
 
               <Link
                 href="/guides"
+                prefetch={false}
                 onClick={closeAllMenus}
                 className={`flex items-center justify-between py-2.5 px-3 rounded-lg text-sm font-medium hover:bg-slate-50 hover:text-[#E85D3F] transition-colors ${
                   isLinkActive('/guides') ? 'text-[#E85D3F] bg-[#FFF8F5] font-semibold' : 'text-slate-700'
@@ -550,6 +556,7 @@ export function Header() {
 
               <Link
                 href="/market"
+                prefetch={false}
                 onClick={closeAllMenus}
                 className={`flex items-center justify-between py-2.5 px-3 rounded-lg text-sm font-medium hover:bg-slate-50 hover:text-[#E85D3F] transition-colors ${
                   isLinkActive('/market') ? 'text-[#E85D3F] bg-[#FFF8F5] font-semibold' : 'text-slate-700'

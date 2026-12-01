@@ -5,6 +5,7 @@ import { LocationComparisonView } from '@/src/components/location-comparison/Loc
 import { LocationComparisonEmpty } from '@/src/components/location-comparison/LocationComparisonEmpty';
 import Link from 'next/link';
 import { AlertCircle, ArrowLeft } from 'lucide-react';
+import { LocationComparisonSkeleton } from '@/src/components/comparison/CompareSkeletons';
 
 export const metadata: Metadata = {
   title: 'Compare Locations | Great Homes Kolkata',
@@ -76,11 +77,7 @@ export default function CompareLocationsPage(props: CompareLocationsPageProps) {
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAF8] dark:bg-stone-950 text-[#111111] dark:text-stone-100">
       <div className="flex-1">
-        <Suspense fallback={
-          <div className="max-w-7xl mx-auto px-4 py-16 text-center text-stone-400 font-mono text-xs">
-            Loading comparative intelligence...
-          </div>
-        }>
+        <Suspense fallback={<LocationComparisonSkeleton />}>
           <CompareLocationsContent {...props} />
         </Suspense>
       </div>

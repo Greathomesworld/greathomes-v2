@@ -1,0 +1,2277 @@
+{
+  "generatedAt": "2026-11-30T17:47:18.271Z",
+  "readOnlyEnforced": true,
+  "zeroMutationsGuaranteed": true,
+  "journalCount": 15,
+  "preview": {
+    "status": "VERIFIED_READ_ONLY",
+    "error": null,
+    "identity": {
+      "envVar": "PREVIEW_DATABASE_URL",
+      "label": "Preview (Test_DB)",
+      "configured": true,
+      "configuredHost": "ep-falling-thunder-b36ql61c-pooler.c-4.ap-southeast-1.aws.neon.tech",
+      "connectedHost": "ep-falling-thunder-b36ql61c.c-4.ap-southeast-1.aws.neon.tech",
+      "baseComputeId": "ep-falling-thunder-b36ql61c",
+      "port": 5432,
+      "configuredWasPooler": true,
+      "attemptedDirectConnection": true,
+      "usedDirectConnection": true,
+      "connectionMode": "DIRECT",
+      "directAttemptError": null,
+      "logicalDatabaseName": "greathomes-production",
+      "connectedUser": "neondb_owner",
+      "postgresVersion": "PostgreSQL 18.7 (3190d2f) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit",
+      "serverTimestamp": "2026-11-30 17:47:18.066452+00",
+      "sslMode": "require",
+      "transactionReadOnlyValue": "on",
+      "transactionReadOnlyVerified": true,
+      "rollbackVerified": true
+    },
+    "extensions": [
+      {
+        "name": "plpgsql",
+        "version": "1.0"
+      },
+      {
+        "name": "postgis",
+        "version": "3.6.4"
+      }
+    ],
+    "ledger": {
+      "trackingTableExists": true,
+      "recordedCount": 15,
+      "journalCount": 15,
+      "duplicateTimestamps": [],
+      "unknownTimestamps": [],
+      "hashMismatchCount": 0,
+      "missingTags": [],
+      "rows": [
+        {
+          "idx": 0,
+          "tag": "0000_adorable_unus",
+          "when": 1791286427009,
+          "expectedHash": "7275fde8ff8bf3fdf939b66c6001aefa71db02da88af79483b5e7d2d3338d4cd",
+          "recordedHash": "7275fde8ff8bf3fdf939b66c6001aefa71db02da88af79483b5e7d2d3338d4cd",
+          "ledgerRowId": 1,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 1,
+          "tag": "0001_project_coordinates",
+          "when": 1791500000000,
+          "expectedHash": "de62841ba4b96c8b35c3f36508b36ae6340176eed73fada9237ab8b919b8877a",
+          "recordedHash": "de62841ba4b96c8b35c3f36508b36ae6340176eed73fada9237ab8b919b8877a",
+          "ledgerRowId": 2,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 2,
+          "tag": "0002_customer_auth_otp",
+          "when": 1792000000000,
+          "expectedHash": "275aea753c09d2693631b5742b31e4b904ec0673dfc9b472939ec6815174902b",
+          "recordedHash": "275aea753c09d2693631b5742b31e4b904ec0673dfc9b472939ec6815174902b",
+          "ledgerRowId": 3,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 3,
+          "tag": "0003_visitor_customer_360",
+          "when": 1793000000000,
+          "expectedHash": "d4cbd99261e727592eb6abd23d0980499aba83a6d82ceb0638f2b04095022fbd",
+          "recordedHash": "d4cbd99261e727592eb6abd23d0980499aba83a6d82ceb0638f2b04095022fbd",
+          "ledgerRowId": 4,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 4,
+          "tag": "0004_customer_email_optional",
+          "when": 1793500000000,
+          "expectedHash": "69efc096e4b545c0fc648d07f547fbf4b99ced748cad9f2aaaa2762c0f81f6a2",
+          "recordedHash": "69efc096e4b545c0fc648d07f547fbf4b99ced748cad9f2aaaa2762c0f81f6a2",
+          "ledgerRowId": 5,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 5,
+          "tag": "0005_project_media_config_fk_set_null",
+          "when": 1794000000000,
+          "expectedHash": "c3ed541d3e103ff6066f6f2c974790ea0b9da00943f8767066b55be6b01050a6",
+          "recordedHash": "c3ed541d3e103ff6066f6f2c974790ea0b9da00943f8767066b55be6b01050a6",
+          "ledgerRowId": 6,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 6,
+          "tag": "0006_price_on_request",
+          "when": 1794500000000,
+          "expectedHash": "b0b7731679bc5e2f8ac718fae217df54739650059889a8d83214ab380414dc9d",
+          "recordedHash": "b0b7731679bc5e2f8ac718fae217df54739650059889a8d83214ab380414dc9d",
+          "ledgerRowId": 7,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 7,
+          "tag": "0007_new_booking_availability",
+          "when": 1795000000000,
+          "expectedHash": "e39f2f2455a559e73fb1613b397706388e0b2ddf16756bda2ba71e1cf2b176cb",
+          "recordedHash": "e39f2f2455a559e73fb1613b397706388e0b2ddf16756bda2ba71e1cf2b176cb",
+          "ledgerRowId": 8,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 8,
+          "tag": "0008_customer_phone_change_security",
+          "when": 1795500000000,
+          "expectedHash": "deec4e06328abac9ead4e6545096dd127593e42f9506252c3b1fc665cb8c050c",
+          "recordedHash": "deec4e06328abac9ead4e6545096dd127593e42f9506252c3b1fc665cb8c050c",
+          "ledgerRowId": 9,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 9,
+          "tag": "0009_submission_media_assets",
+          "when": 1796000000000,
+          "expectedHash": "168c2f49afbe4263e45d009ffd8a3ff0c09d0d559f39378bcc03a0024e7b7f70",
+          "recordedHash": "168c2f49afbe4263e45d009ffd8a3ff0c09d0d559f39378bcc03a0024e7b7f70",
+          "ledgerRowId": 10,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 10,
+          "tag": "0010_pp10b_enquiry_idempotency_and_rate_limits",
+          "when": 1796500000000,
+          "expectedHash": "790143d233a8913640888fb0ce75d9b38a2b1dccb14a1699837cd13de76364f2",
+          "recordedHash": "790143d233a8913640888fb0ce75d9b38a2b1dccb14a1699837cd13de76364f2",
+          "ledgerRowId": 11,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 11,
+          "tag": "0011_pp10c2_site_visit_active_slot_uniqueness_and_index_alignment",
+          "when": 1797000000000,
+          "expectedHash": "9f379fbf1ab0a3c351d58dd75f4d91ecb0bf8a17cc3b9d7ea866168aa18a1d58",
+          "recordedHash": "9f379fbf1ab0a3c351d58dd75f4d91ecb0bf8a17cc3b9d7ea866168aa18a1d58",
+          "ledgerRowId": 12,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 12,
+          "tag": "0012_post_property_phase1_full_parity",
+          "when": 1797500000000,
+          "expectedHash": "19cbeb398272cd87d1eaac6c581d9a72f06255b61edb03ab3212120b1810a280",
+          "recordedHash": "19cbeb398272cd87d1eaac6c581d9a72f06255b61edb03ab3212120b1810a280",
+          "ledgerRowId": 13,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 13,
+          "tag": "0013_post_property_perf_indexes",
+          "when": 1798000000000,
+          "expectedHash": "67c1df862d5dd7b1f954a976f885cc872490be432d4c663fd83b528996d6568c",
+          "recordedHash": "67c1df862d5dd7b1f954a976f885cc872490be432d4c663fd83b528996d6568c",
+          "ledgerRowId": 14,
+          "status": "APPLIED_MATCH"
+        },
+        {
+          "idx": 14,
+          "tag": "0014_structured_typology_architecture",
+          "when": 1798500000000,
+          "expectedHash": "2691450fc6ee24d1523fdfd6e99b4d40c3c835fa4031223359ff3fc540d0ef91",
+          "recordedHash": "2691450fc6ee24d1523fdfd6e99b4d40c3c835fa4031223359ff3fc540d0ef91",
+          "ledgerRowId": 15,
+          "status": "APPLIED_MATCH"
+        }
+      ]
+    },
+    "tables": [
+      {
+        "tableName": "alert_delivery_attempts",
+        "columnCount": 9,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "amenities",
+        "columnCount": 7,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "audit_logs",
+        "columnCount": 17,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "customer_auth_rate_limits",
+        "columnCount": 4,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "customer_auth_sessions",
+        "columnCount": 6,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "customer_otp_challenges",
+        "columnCount": 15,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "customer_otps",
+        "columnCount": 7,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "customer_partner_audit_history",
+        "columnCount": 7,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "customer_partner_profiles",
+        "columnCount": 18,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "customer_preferences",
+        "columnCount": 22,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "customers",
+        "columnCount": 13,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "data_quality_issues",
+        "columnCount": 8,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "developer_media",
+        "columnCount": 9,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "developer_seo",
+        "columnCount": 7,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "developers",
+        "columnCount": 10,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "editorial_articles",
+        "columnCount": 23,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "enquiries",
+        "columnCount": 36,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "location_market_snapshots",
+        "columnCount": 19,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "location_watchlists",
+        "columnCount": 8,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "locations",
+        "columnCount": 14,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "market_events",
+        "columnCount": 12,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "media_assets",
+        "columnCount": 28,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "notifications",
+        "columnCount": 17,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "partner_attestations",
+        "columnCount": 6,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "places",
+        "columnCount": 12,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "project_amenities",
+        "columnCount": 7,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "project_configuration_availabilities",
+        "columnCount": 11,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "project_configurations",
+        "columnCount": 14,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "project_considerations",
+        "columnCount": 10,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "project_faqs",
+        "columnCount": 8,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "project_media",
+        "columnCount": 13,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "project_rera",
+        "columnCount": 10,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "project_seo",
+        "columnCount": 7,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "project_watchlists",
+        "columnCount": 8,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "projects",
+        "columnCount": 23,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "property_submission_change_requests",
+        "columnCount": 12,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "property_submission_duplicate_flags",
+        "columnCount": 13,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "property_submission_reviews",
+        "columnCount": 10,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "property_submissions",
+        "columnCount": 27,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "rate_limit_buckets",
+        "columnCount": 5,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "rate_limits",
+        "columnCount": 4,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "recently_viewed",
+        "columnCount": 7,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "rental_listing_amenities",
+        "columnCount": 3,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "rental_listing_media",
+        "columnCount": 11,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "rental_listings",
+        "columnCount": 46,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "resale_listing_amenities",
+        "columnCount": 3,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "resale_listing_media",
+        "columnCount": 11,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "resale_listings",
+        "columnCount": 42,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "saved_items",
+        "columnCount": 5,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "site_visits",
+        "columnCount": 21,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "spatial_ref_sys",
+        "columnCount": 5,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "staff_sessions",
+        "columnCount": 6,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "staff_users",
+        "columnCount": 12,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "visitor_events",
+        "columnCount": 15,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "visitor_sessions",
+        "columnCount": 21,
+        "rlsEnabled": false,
+        "rlsForced": false
+      },
+      {
+        "tableName": "visitors",
+        "columnCount": 19,
+        "rlsEnabled": false,
+        "rlsForced": false
+      }
+    ],
+    "keyColumns": [
+      {
+        "tableName": "customer_otp_challenges",
+        "columnName": "purpose",
+        "dataType": "text",
+        "isNullable": false,
+        "columnDefault": "'CUSTOMER_LOGIN'::text"
+      },
+      {
+        "tableName": "customer_otp_challenges",
+        "columnName": "target_phone",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "enquiries",
+        "columnName": "idempotency_key",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "media_assets",
+        "columnName": "customer_id",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "project_configurations",
+        "columnName": "bedroom_count",
+        "dataType": "numeric(4,1)",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "project_configurations",
+        "columnName": "name",
+        "dataType": "text",
+        "isNullable": false,
+        "columnDefault": null
+      },
+      {
+        "tableName": "project_configurations",
+        "columnName": "price_on_request",
+        "dataType": "boolean",
+        "isNullable": false,
+        "columnDefault": "false"
+      },
+      {
+        "tableName": "project_configurations",
+        "columnName": "typology",
+        "dataType": "text",
+        "isNullable": false,
+        "columnDefault": "'APARTMENT'::text"
+      },
+      {
+        "tableName": "rental_listings",
+        "columnName": "bedroom_count",
+        "dataType": "integer",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "rental_listings",
+        "columnName": "configuration",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "rental_listings",
+        "columnName": "floor_category",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "rental_listings",
+        "columnName": "furnishing",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "rental_listings",
+        "columnName": "plot_area",
+        "dataType": "numeric(12,2)",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "rental_listings",
+        "columnName": "slug",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "resale_listings",
+        "columnName": "bedroom_count",
+        "dataType": "integer",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "resale_listings",
+        "columnName": "configuration",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "resale_listings",
+        "columnName": "floor_category",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "resale_listings",
+        "columnName": "furnishing",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "resale_listings",
+        "columnName": "plot_area",
+        "dataType": "numeric(12,2)",
+        "isNullable": true,
+        "columnDefault": null
+      },
+      {
+        "tableName": "resale_listings",
+        "columnName": "slug",
+        "dataType": "text",
+        "isNullable": true,
+        "columnDefault": null
+      }
+    ],
+    "foreignKeys": [
+      {
+        "tableName": "customer_otp_challenges",
+        "constraintName": "customer_otp_challenges_customer_id_fkey",
+        "columns": [
+          "customer_id"
+        ],
+        "refTable": "customers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "customer_partner_audit_history",
+        "constraintName": "customer_partner_audit_history_acting_staff_user_id_fkey",
+        "columns": [
+          "acting_staff_user_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (acting_staff_user_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "customer_partner_audit_history",
+        "constraintName": "customer_partner_audit_history_customer_id_fkey",
+        "columns": [
+          "customer_id"
+        ],
+        "refTable": "customers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "customer_partner_profiles",
+        "constraintName": "customer_partner_profiles_approved_by_staff_id_fkey",
+        "columns": [
+          "approved_by_staff_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (approved_by_staff_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "customer_partner_profiles",
+        "constraintName": "customer_partner_profiles_customer_id_fkey",
+        "columns": [
+          "customer_id"
+        ],
+        "refTable": "customers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "editorial_articles",
+        "constraintName": "editorial_articles_developer_id_fkey",
+        "columns": [
+          "developer_id"
+        ],
+        "refTable": "developers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (developer_id) REFERENCES developers(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "editorial_articles",
+        "constraintName": "editorial_articles_location_id_fkey",
+        "columns": [
+          "location_id"
+        ],
+        "refTable": "locations",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "editorial_articles",
+        "constraintName": "editorial_articles_project_id_fkey",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "enquiries",
+        "constraintName": "enquiries_customer_id_fkey",
+        "columns": [
+          "customer_id"
+        ],
+        "refTable": "customers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "enquiries",
+        "constraintName": "enquiries_project_id_projects_id_fk",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "NO ACTION",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id)"
+      },
+      {
+        "tableName": "enquiries",
+        "constraintName": "enquiries_session_id_visitor_sessions_id_fk",
+        "columns": [
+          "session_id"
+        ],
+        "refTable": "visitor_sessions",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (session_id) REFERENCES visitor_sessions(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "enquiries",
+        "constraintName": "enquiries_visitor_id_visitors_id_fk",
+        "columns": [
+          "visitor_id"
+        ],
+        "refTable": "visitors",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (visitor_id) REFERENCES visitors(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "location_market_snapshots",
+        "constraintName": "location_market_snapshots_location_id_fkey",
+        "columns": [
+          "location_id"
+        ],
+        "refTable": "locations",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "CASCADE",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE CASCADE"
+      },
+      {
+        "tableName": "market_events",
+        "constraintName": "market_events_location_id_fkey",
+        "columns": [
+          "location_id"
+        ],
+        "refTable": "locations",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "CASCADE",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE CASCADE"
+      },
+      {
+        "tableName": "market_events",
+        "constraintName": "market_events_project_id_fkey",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "media_assets",
+        "constraintName": "media_assets_customer_id_customers_id_fk",
+        "columns": [
+          "customer_id"
+        ],
+        "refTable": "customers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "notifications",
+        "constraintName": "notifications_customer_id_fkey",
+        "columns": [
+          "customer_id"
+        ],
+        "refTable": "customers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "CASCADE",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE"
+      },
+      {
+        "tableName": "notifications",
+        "constraintName": "notifications_location_id_fkey",
+        "columns": [
+          "location_id"
+        ],
+        "refTable": "locations",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "notifications",
+        "constraintName": "notifications_project_id_fkey",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "partner_attestations",
+        "constraintName": "fk_partner_attestation_ownership",
+        "columns": [
+          "submission_id",
+          "partner_customer_id"
+        ],
+        "refTable": "property_submissions",
+        "refColumns": [
+          "id",
+          "submitter_customer_id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (submission_id, partner_customer_id) REFERENCES property_submissions(id, submitter_customer_id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "project_configuration_availabilities",
+        "constraintName": "project_configuration_availabilities_project_config_fk",
+        "columns": [
+          "project_id",
+          "configuration_id"
+        ],
+        "refTable": "project_configurations",
+        "refColumns": [
+          "project_id",
+          "id"
+        ],
+        "onDelete": "CASCADE",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id, configuration_id) REFERENCES project_configurations(project_id, id) ON DELETE CASCADE"
+      },
+      {
+        "tableName": "project_configuration_availabilities",
+        "constraintName": "project_configuration_availabilities_project_id_projects_id_fk",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "CASCADE",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE"
+      },
+      {
+        "tableName": "project_configuration_availabilities",
+        "constraintName": "project_configuration_availabilities_updated_by_staff_id_staff_",
+        "columns": [
+          "updated_by_staff_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (updated_by_staff_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "project_configurations",
+        "constraintName": "project_configurations_project_id_projects_id_fk",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "NO ACTION",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id)"
+      },
+      {
+        "tableName": "project_considerations",
+        "constraintName": "project_considerations_project_id_fkey",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "CASCADE",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE"
+      },
+      {
+        "tableName": "project_media",
+        "constraintName": "project_media_configuration_id_project_configurations_id_fk",
+        "columns": [
+          "configuration_id"
+        ],
+        "refTable": "project_configurations",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (configuration_id) REFERENCES project_configurations(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "project_media",
+        "constraintName": "project_media_project_id_projects_id_fk",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "NO ACTION",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id)"
+      },
+      {
+        "tableName": "projects",
+        "constraintName": "projects_developer_id_developers_id_fk",
+        "columns": [
+          "developer_id"
+        ],
+        "refTable": "developers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "NO ACTION",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (developer_id) REFERENCES developers(id)"
+      },
+      {
+        "tableName": "projects",
+        "constraintName": "projects_location_id_locations_id_fk",
+        "columns": [
+          "location_id"
+        ],
+        "refTable": "locations",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "NO ACTION",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (location_id) REFERENCES locations(id)"
+      },
+      {
+        "tableName": "property_submission_change_requests",
+        "constraintName": "property_submission_change_requests_customer_id_fkey",
+        "columns": [
+          "customer_id"
+        ],
+        "refTable": "customers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "property_submission_change_requests",
+        "constraintName": "property_submission_change_requests_resolved_by_staff_id_fkey",
+        "columns": [
+          "resolved_by_staff_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (resolved_by_staff_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "property_submission_change_requests",
+        "constraintName": "property_submission_change_requests_submission_id_fkey",
+        "columns": [
+          "submission_id"
+        ],
+        "refTable": "property_submissions",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (submission_id) REFERENCES property_submissions(id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "property_submission_duplicate_flags",
+        "constraintName": "property_submission_duplicate_flags_resolved_by_staff_id_fkey",
+        "columns": [
+          "resolved_by_staff_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (resolved_by_staff_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "property_submission_duplicate_flags",
+        "constraintName": "property_submission_duplicate_flags_submission_id_fkey",
+        "columns": [
+          "submission_id"
+        ],
+        "refTable": "property_submissions",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (submission_id) REFERENCES property_submissions(id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "property_submission_reviews",
+        "constraintName": "property_submission_reviews_staff_user_id_fkey",
+        "columns": [
+          "staff_user_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (staff_user_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "property_submission_reviews",
+        "constraintName": "property_submission_reviews_submission_id_fkey",
+        "columns": [
+          "submission_id"
+        ],
+        "refTable": "property_submissions",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (submission_id) REFERENCES property_submissions(id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "property_submissions",
+        "constraintName": "property_submissions_assigned_reviewer_id_fkey",
+        "columns": [
+          "assigned_reviewer_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (assigned_reviewer_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "property_submissions",
+        "constraintName": "property_submissions_deactivated_by_staff_id_fkey",
+        "columns": [
+          "deactivated_by_staff_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (deactivated_by_staff_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "property_submissions",
+        "constraintName": "property_submissions_override_by_staff_id_fkey",
+        "columns": [
+          "override_by_staff_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (override_by_staff_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "property_submissions",
+        "constraintName": "property_submissions_published_by_staff_id_fkey",
+        "columns": [
+          "published_by_staff_id"
+        ],
+        "refTable": "staff_users",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (published_by_staff_id) REFERENCES staff_users(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "property_submissions",
+        "constraintName": "property_submissions_rental_listing_id_fkey",
+        "columns": [
+          "rental_listing_id"
+        ],
+        "refTable": "rental_listings",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (rental_listing_id) REFERENCES rental_listings(id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "property_submissions",
+        "constraintName": "property_submissions_resale_listing_id_fkey",
+        "columns": [
+          "resale_listing_id"
+        ],
+        "refTable": "resale_listings",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (resale_listing_id) REFERENCES resale_listings(id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "property_submissions",
+        "constraintName": "property_submissions_submitter_customer_id_fkey",
+        "columns": [
+          "submitter_customer_id"
+        ],
+        "refTable": "customers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "RESTRICT",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (submitter_customer_id) REFERENCES customers(id) ON DELETE RESTRICT"
+      },
+      {
+        "tableName": "rental_listings",
+        "constraintName": "rental_listings_location_id_fkey",
+        "columns": [
+          "location_id"
+        ],
+        "refTable": "locations",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "NO ACTION",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (location_id) REFERENCES locations(id)"
+      },
+      {
+        "tableName": "rental_listings",
+        "constraintName": "rental_listings_project_id_projects_id_fk",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "NO ACTION",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id)"
+      },
+      {
+        "tableName": "resale_listings",
+        "constraintName": "resale_listings_location_id_fkey",
+        "columns": [
+          "location_id"
+        ],
+        "refTable": "locations",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "NO ACTION",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (location_id) REFERENCES locations(id)"
+      },
+      {
+        "tableName": "resale_listings",
+        "constraintName": "resale_listings_project_id_projects_id_fk",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "NO ACTION",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id)"
+      },
+      {
+        "tableName": "site_visits",
+        "constraintName": "site_visits_customer_id_fkey",
+        "columns": [
+          "customer_id"
+        ],
+        "refTable": "customers",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL"
+      },
+      {
+        "tableName": "site_visits",
+        "constraintName": "site_visits_enquiry_id_fkey",
+        "columns": [
+          "enquiry_id"
+        ],
+        "refTable": "enquiries",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "CASCADE",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (enquiry_id) REFERENCES enquiries(id) ON DELETE CASCADE"
+      },
+      {
+        "tableName": "site_visits",
+        "constraintName": "site_visits_project_id_fkey",
+        "columns": [
+          "project_id"
+        ],
+        "refTable": "projects",
+        "refColumns": [
+          "id"
+        ],
+        "onDelete": "SET NULL",
+        "onUpdate": "NO ACTION",
+        "validated": true,
+        "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL"
+      }
+    ],
+    "checkConstraints": [
+      {
+        "tableName": "project_configurations",
+        "constraintName": "chk_project_configurations_bedroom_count_half_step",
+        "validated": true,
+        "definition": "CHECK (bedroom_count IS NULL OR bedroom_count >= 1.0 AND bedroom_count <= 99.5 AND mod(bedroom_count * 2::numeric, 1::numeric) = 0::numeric)"
+      },
+      {
+        "tableName": "project_configurations",
+        "constraintName": "chk_project_configurations_typology",
+        "validated": true,
+        "definition": "CHECK (typology = ANY (ARRAY['APARTMENT'::text, 'STUDIO'::text, 'DUPLEX'::text, 'PENTHOUSE'::text, 'VILLA'::text, 'BUNGALOW'::text, 'OTHER'::text]))"
+      }
+    ],
+    "expectedIndexes": [
+      {
+        "migrationTag": "0008",
+        "indexName": "idx_customers_canonical_phone_unique",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "customers",
+        "method": "btree",
+        "definition": "CREATE UNIQUE INDEX idx_customers_canonical_phone_unique ON public.customers USING btree ((('+91'::text || \"right\"(regexp_replace(COALESCE(phone, ''::text), 'D'::text, ''::text, 'g'::text), 10)))) WHERE ((phone IS NOT NULL) AND (TRIM(BOTH FROM phone) <> ''::text))"
+      },
+      {
+        "migrationTag": "0009",
+        "indexName": "idx_media_assets_customer",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "media_assets",
+        "method": "btree",
+        "definition": "CREATE INDEX idx_media_assets_customer ON public.media_assets USING btree (customer_id)"
+      },
+      {
+        "migrationTag": "0009",
+        "indexName": "idx_media_assets_entity_sort",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "media_assets",
+        "method": "btree",
+        "definition": "CREATE INDEX idx_media_assets_entity_sort ON public.media_assets USING btree (entity_type, entity_id, sort_order, created_at)"
+      },
+      {
+        "migrationTag": "0010",
+        "indexName": "uq_enquiries_idempotency_key",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "enquiries",
+        "method": "btree",
+        "definition": "CREATE UNIQUE INDEX uq_enquiries_idempotency_key ON public.enquiries USING btree (idempotency_key) WHERE (idempotency_key IS NOT NULL)"
+      },
+      {
+        "migrationTag": "0010",
+        "indexName": "idx_rate_limit_buckets_expires_at",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "rate_limit_buckets",
+        "method": "btree",
+        "definition": "CREATE INDEX idx_rate_limit_buckets_expires_at ON public.rate_limit_buckets USING btree (expires_at)"
+      },
+      {
+        "migrationTag": "0011",
+        "indexName": "uq_site_visits_active_enquiry_slot",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "site_visits",
+        "method": "btree",
+        "definition": "CREATE UNIQUE INDEX uq_site_visits_active_enquiry_slot ON public.site_visits USING btree (enquiry_id, preferred_date, preferred_time_window, visit_type) WHERE (status <> 'CANCELLED'::text)"
+      },
+      {
+        "migrationTag": "0011",
+        "indexName": "uq_enquiries_idempotency_key_not_null",
+        "present": false,
+        "isValid": null,
+        "isReady": null,
+        "tableName": null,
+        "method": null,
+        "definition": null
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "idx_customers_email_unique_non_null",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "customers",
+        "method": "btree",
+        "definition": "CREATE UNIQUE INDEX idx_customers_email_unique_non_null ON public.customers USING btree (lower(email)) WHERE (email IS NOT NULL)"
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "uq_notifications_customer_dedup_key",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "notifications",
+        "method": "btree",
+        "definition": "CREATE UNIQUE INDEX uq_notifications_customer_dedup_key ON public.notifications USING btree (customer_id, dedup_key) WHERE (dedup_key IS NOT NULL)"
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "uq_resale_listings_slug_not_null",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "resale_listings",
+        "method": "btree",
+        "definition": "CREATE UNIQUE INDEX uq_resale_listings_slug_not_null ON public.resale_listings USING btree (lower(btrim(slug))) WHERE ((slug IS NOT NULL) AND (btrim(slug) <> ''::text))"
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "uq_rental_listings_slug_not_null",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "rental_listings",
+        "method": "btree",
+        "definition": "CREATE UNIQUE INDEX uq_rental_listings_slug_not_null ON public.rental_listings USING btree (lower(btrim(slug))) WHERE ((slug IS NOT NULL) AND (btrim(slug) <> ''::text))"
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "idx_resale_listings_spatial",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "resale_listings",
+        "method": "gist",
+        "definition": "CREATE INDEX idx_resale_listings_spatial ON public.resale_listings USING gist (st_setsrid(st_makepoint((longitude)::double precision, (latitude)::double precision), 4326)) WHERE ((latitude IS NOT NULL) AND (longitude IS NOT NULL))"
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "idx_rental_listings_spatial",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "rental_listings",
+        "method": "gist",
+        "definition": "CREATE INDEX idx_rental_listings_spatial ON public.rental_listings USING gist (st_setsrid(st_makepoint((longitude)::double precision, (latitude)::double precision), 4326)) WHERE ((latitude IS NOT NULL) AND (longitude IS NOT NULL))"
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "idx_customer_partner_audit_created",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "customer_partner_audit_history",
+        "method": "btree",
+        "definition": "CREATE INDEX idx_customer_partner_audit_created ON public.customer_partner_audit_history USING btree (created_at DESC)"
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "uq_submission_dup_flag_pair",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "property_submission_duplicate_flags",
+        "method": "btree",
+        "definition": "CREATE UNIQUE INDEX uq_submission_dup_flag_pair ON public.property_submission_duplicate_flags USING btree (submission_id, matched_entity_type, matched_entity_id)"
+      },
+      {
+        "migrationTag": "0013",
+        "indexName": "idx_property_submissions_customer_status_updated",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "property_submissions",
+        "method": "btree",
+        "definition": "CREATE INDEX idx_property_submissions_customer_status_updated ON public.property_submissions USING btree (submitter_customer_id, submission_status, updated_at DESC)"
+      },
+      {
+        "migrationTag": "0014",
+        "indexName": "idx_project_configurations_typology_bhk",
+        "present": true,
+        "isValid": true,
+        "isReady": true,
+        "tableName": "project_configurations",
+        "method": "btree",
+        "definition": "CREATE INDEX idx_project_configurations_typology_bhk ON public.project_configurations USING btree (typology, bedroom_count)"
+      }
+    ],
+    "migration0013IndexColumns": [
+      {
+        "position": 1,
+        "columnName": "submitter_customer_id",
+        "sortDirection": "ASC"
+      },
+      {
+        "position": 2,
+        "columnName": "submission_status",
+        "sortDirection": "ASC"
+      },
+      {
+        "position": 3,
+        "columnName": "updated_at",
+        "sortDirection": "DESC"
+      }
+    ],
+    "invalidIndexesInPublic": [],
+    "triggers": [
+      {
+        "tableName": "customer_partner_audit_history",
+        "triggerName": "trg_customer_partner_audit_immutable",
+        "enabled": "O",
+        "functionName": "prevent_modification",
+        "definition": "CREATE TRIGGER trg_customer_partner_audit_immutable BEFORE DELETE OR UPDATE ON public.customer_partner_audit_history FOR EACH ROW EXECUTE FUNCTION prevent_modification()"
+      },
+      {
+        "tableName": "customer_partner_audit_history",
+        "triggerName": "trg_prevent_truncate_audit",
+        "enabled": "O",
+        "functionName": "prevent_truncate",
+        "definition": "CREATE TRIGGER trg_prevent_truncate_audit BEFORE TRUNCATE ON public.customer_partner_audit_history FOR EACH STATEMENT EXECUTE FUNCTION prevent_truncate()"
+      },
+      {
+        "tableName": "partner_attestations",
+        "triggerName": "trg_partner_attestations_immutable",
+        "enabled": "O",
+        "functionName": "prevent_modification",
+        "definition": "CREATE TRIGGER trg_partner_attestations_immutable BEFORE DELETE OR UPDATE ON public.partner_attestations FOR EACH ROW EXECUTE FUNCTION prevent_modification()"
+      },
+      {
+        "tableName": "partner_attestations",
+        "triggerName": "trg_prevent_truncate_attestations",
+        "enabled": "O",
+        "functionName": "prevent_truncate",
+        "definition": "CREATE TRIGGER trg_prevent_truncate_attestations BEFORE TRUNCATE ON public.partner_attestations FOR EACH STATEMENT EXECUTE FUNCTION prevent_truncate()"
+      },
+      {
+        "tableName": "property_submission_reviews",
+        "triggerName": "trg_prevent_truncate_reviews",
+        "enabled": "O",
+        "functionName": "prevent_truncate",
+        "definition": "CREATE TRIGGER trg_prevent_truncate_reviews BEFORE TRUNCATE ON public.property_submission_reviews FOR EACH STATEMENT EXECUTE FUNCTION prevent_truncate()"
+      },
+      {
+        "tableName": "property_submission_reviews",
+        "triggerName": "trg_property_submission_reviews_immutable",
+        "enabled": "O",
+        "functionName": "prevent_modification",
+        "definition": "CREATE TRIGGER trg_property_submission_reviews_immutable BEFORE DELETE OR UPDATE ON public.property_submission_reviews FOR EACH ROW EXECUTE FUNCTION prevent_modification()"
+      }
+    ],
+    "functions": [
+      {
+        "functionName": "prevent_modification",
+        "signature": "public.prevent_modification()",
+        "returnType": "trigger",
+        "volatility": "VOLATILE",
+        "securityDefiner": false
+      },
+      {
+        "functionName": "prevent_truncate",
+        "signature": "public.prevent_truncate()",
+        "returnType": "trigger",
+        "volatility": "VOLATILE",
+        "securityDefiner": false
+      }
+    ],
+    "dataIntegrity": {
+      "tableRowCounts": {
+        "projects": 60,
+        "project_configurations": 141,
+        "customers": 15,
+        "enquiries": 35,
+        "site_visits": 6,
+        "media_assets": 443,
+        "resale_listings": 3,
+        "rental_listings": 2,
+        "property_submissions": 12,
+        "property_submission_reviews": 20,
+        "partner_attestations": 2,
+        "customer_partner_profiles": 1,
+        "customer_partner_audit_history": 18,
+        "rate_limit_buckets": 3
+      },
+      "duplicateCanonicalPhoneGroups": 0,
+      "orphanedMediaCustomerRows": 0,
+      "duplicateEnquiryIdempotencyKeys": 0,
+      "activeSiteVisitDuplicateSlotGroups": 0,
+      "cancelledSiteVisitRows": 0,
+      "duplicateResaleSlugGroups": 0,
+      "duplicateRentalSlugGroups": 0,
+      "phase3BhkAudit": {
+        "totalConfigurations": 141,
+        "nullBhk": 1,
+        "negativeBhk": 0,
+        "zeroBhk": 0,
+        "integerBhk": 139,
+        "fractionalHalfStepBhk": 1,
+        "invalidBhk": 0,
+        "minBedroomCount": "2.0",
+        "maxBedroomCount": "5.0",
+        "orphanedConfigurations": 0,
+        "linkedFloorPlanMediaRows": 57,
+        "linkedNewBookingAvailabilityRows": 141,
+        "typologyColumnPresent": true,
+        "typologyColumnType": "text",
+        "typologyNullable": "NO",
+        "typologyDefault": "'APARTMENT'::text",
+        "bedroomCountColumnType": "numeric(4,1)",
+        "asconAdvikaException": {
+          "found": true,
+          "projectName": "Ascon Advika",
+          "configName": "3 BHK - 1430",
+          "bedroomCount": null,
+          "typology": "APARTMENT",
+          "preservedAsNull": true
+        },
+        "backfillProjection": [
+          {
+            "lifecycleStatus": "ARCHIVED",
+            "sourcePropertyType": "APARTMENT",
+            "projectedTypology": "APARTMENT",
+            "configCount": 9
+          },
+          {
+            "lifecycleStatus": "ARCHIVED",
+            "sourcePropertyType": "VILLA",
+            "projectedTypology": "VILLA",
+            "configCount": 1
+          },
+          {
+            "lifecycleStatus": "DRAFT",
+            "sourcePropertyType": "APARTMENT",
+            "projectedTypology": "APARTMENT",
+            "configCount": 2
+          },
+          {
+            "lifecycleStatus": "PUBLISHED",
+            "sourcePropertyType": "APARTMENT",
+            "projectedTypology": "APARTMENT",
+            "configCount": 128
+          },
+          {
+            "lifecycleStatus": "PUBLISHED",
+            "sourcePropertyType": "VILLA",
+            "projectedTypology": "VILLA",
+            "configCount": 1
+          }
+        ]
+      }
+    }
+  },
+  "production": {
+    "status": "CONNECTION_FAILED",
+    "error": "Direct connection failed (password authentication failed for user 'neondb_owner'); configured URL fallback also failed (password authentication failed for user 'neondb_owner').",
+    "identity": {
+      "envVar": "DATABASE_URL",
+      "label": "Production (greathomes-production)",
+      "configured": true,
+      "configuredHost": "ep-royal-smoke-b3uti4fv-pooler.c-4.ap-southeast-1.aws.neon.tech",
+      "connectedHost": null,
+      "baseComputeId": "ep-royal-smoke-b3uti4fv",
+      "port": 5432,
+      "configuredWasPooler": true,
+      "attemptedDirectConnection": true,
+      "usedDirectConnection": false,
+      "connectionMode": "UNCONNECTED",
+      "directAttemptError": "password authentication failed for user 'neondb_owner'",
+      "logicalDatabaseName": null,
+      "connectedUser": null,
+      "postgresVersion": null,
+      "serverTimestamp": null,
+      "sslMode": "require",
+      "transactionReadOnlyValue": null,
+      "transactionReadOnlyVerified": false,
+      "rollbackVerified": false
+    },
+    "extensions": [],
+    "ledger": null,
+    "tables": [],
+    "keyColumns": [],
+    "foreignKeys": [],
+    "checkConstraints": [],
+    "expectedIndexes": [],
+    "migration0013IndexColumns": [],
+    "invalidIndexesInPublic": [],
+    "triggers": [],
+    "functions": [],
+    "dataIntegrity": null
+  },
+  "comparison": {
+    "bothConnectedReadOnly": false,
+    "computeHostsIsolated": true,
+    "sameComputeHostWarning": null,
+    "ledgerDiffs": [
+      {
+        "idx": 0,
+        "tag": "0000_adorable_unus",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 1,
+        "tag": "0001_project_coordinates",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 2,
+        "tag": "0002_customer_auth_otp",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 3,
+        "tag": "0003_visitor_customer_360",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 4,
+        "tag": "0004_customer_email_optional",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 5,
+        "tag": "0005_project_media_config_fk_set_null",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 6,
+        "tag": "0006_price_on_request",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 7,
+        "tag": "0007_new_booking_availability",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 8,
+        "tag": "0008_customer_phone_change_security",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 9,
+        "tag": "0009_submission_media_assets",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 10,
+        "tag": "0010_pp10b_enquiry_idempotency_and_rate_limits",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 11,
+        "tag": "0011_pp10c2_site_visit_active_slot_uniqueness_and_index_alignment",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 12,
+        "tag": "0012_post_property_phase1_full_parity",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 13,
+        "tag": "0013_post_property_perf_indexes",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      },
+      {
+        "idx": 14,
+        "tag": "0014_structured_typology_architecture",
+        "previewStatus": "APPLIED_MATCH",
+        "productionStatus": "UNVERIFIED",
+        "matches": false
+      }
+    ],
+    "tablesOnlyInPreview": [],
+    "tablesOnlyInProduction": [],
+    "expectedIndexDiffs": [
+      {
+        "migrationTag": "0008",
+        "indexName": "idx_customers_canonical_phone_unique",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0009",
+        "indexName": "idx_media_assets_customer",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0009",
+        "indexName": "idx_media_assets_entity_sort",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0010",
+        "indexName": "uq_enquiries_idempotency_key",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0010",
+        "indexName": "idx_rate_limit_buckets_expires_at",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0011",
+        "indexName": "uq_site_visits_active_enquiry_slot",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0011",
+        "indexName": "uq_enquiries_idempotency_key_not_null",
+        "previewPresent": false,
+        "previewValid": null,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "idx_customers_email_unique_non_null",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "uq_notifications_customer_dedup_key",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "uq_resale_listings_slug_not_null",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "uq_rental_listings_slug_not_null",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "idx_resale_listings_spatial",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "idx_rental_listings_spatial",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "idx_customer_partner_audit_created",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0012",
+        "indexName": "uq_submission_dup_flag_pair",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0013",
+        "indexName": "idx_property_submissions_customer_status_updated",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      },
+      {
+        "migrationTag": "0014",
+        "indexName": "idx_project_configurations_typology_bhk",
+        "previewPresent": true,
+        "previewValid": true,
+        "productionPresent": false,
+        "productionValid": null,
+        "matches": false
+      }
+    ],
+    "triggerDiffs": [
+      {
+        "key": "partner_attestations.trg_partner_attestations_immutable",
+        "previewState": "PRESENT (enabled=O)",
+        "productionState": "MISSING",
+        "matches": false
+      },
+      {
+        "key": "partner_attestations.trg_prevent_truncate_attestations",
+        "previewState": "PRESENT (enabled=O)",
+        "productionState": "MISSING",
+        "matches": false
+      },
+      {
+        "key": "property_submission_reviews.trg_property_submission_reviews_immutable",
+        "previewState": "PRESENT (enabled=O)",
+        "productionState": "MISSING",
+        "matches": false
+      },
+      {
+        "key": "property_submission_reviews.trg_prevent_truncate_reviews",
+        "previewState": "PRESENT (enabled=O)",
+        "productionState": "MISSING",
+        "matches": false
+      },
+      {
+        "key": "customer_partner_audit_history.trg_customer_partner_audit_immutable",
+        "previewState": "PRESENT (enabled=O)",
+        "productionState": "MISSING",
+        "matches": false
+      },
+      {
+        "key": "customer_partner_audit_history.trg_prevent_truncate_audit",
+        "previewState": "PRESENT (enabled=O)",
+        "productionState": "MISSING",
+        "matches": false
+      }
+    ],
+    "functionDiffs": [
+      {
+        "functionName": "prevent_modification",
+        "previewPresent": true,
+        "productionPresent": false,
+        "matches": false
+      },
+      {
+        "functionName": "prevent_truncate",
+        "previewPresent": true,
+        "productionPresent": false,
+        "matches": false
+      }
+    ],
+    "foreignKeyDeleteRuleDiffs": [
+      {
+        "tableName": "media_assets",
+        "columns": "customer_id",
+        "previewRule": "SET NULL",
+        "productionRule": "MISSING",
+        "matches": false
+      },
+      {
+        "tableName": "customer_partner_profiles",
+        "columns": "customer_id",
+        "previewRule": "RESTRICT",
+        "productionRule": "MISSING",
+        "matches": false
+      },
+      {
+        "tableName": "customer_partner_audit_history",
+        "columns": "customer_id",
+        "previewRule": "RESTRICT",
+        "productionRule": "MISSING",
+        "matches": false
+      },
+      {
+        "tableName": "property_submissions",
+        "columns": "submitter_customer_id",
+        "previewRule": "RESTRICT",
+        "productionRule": "MISSING",
+        "matches": false
+      },
+      {
+        "tableName": "property_submission_reviews",
+        "columns": "submission_id",
+        "previewRule": "RESTRICT",
+        "productionRule": "MISSING",
+        "matches": false
+      },
+      {
+        "tableName": "partner_attestations",
+        "columns": "submission_id",
+        "previewRule": "RESTRICT",
+        "productionRule": "MISSING",
+        "matches": false
+      }
+    ],
+    "dataIntegrityComparison": [
+      {
+        "metric": "Projects",
+        "previewValue": 60,
+        "productionValue": null
+      },
+      {
+        "metric": "Project Configurations (Total)",
+        "previewValue": 141,
+        "productionValue": null
+      },
+      {
+        "metric": "Project Configs — Invalid BHK (0014 Blocker)",
+        "previewValue": 0,
+        "productionValue": null
+      },
+      {
+        "metric": "Project Configs — NULL BHK (Preserved)",
+        "previewValue": 1,
+        "productionValue": null
+      },
+      {
+        "metric": "Ascon Advika NULL Exception Retained",
+        "previewValue": "YES",
+        "productionValue": null
+      },
+      {
+        "metric": "Customers (Total)",
+        "previewValue": 15,
+        "productionValue": null
+      },
+      {
+        "metric": "Duplicate Canonical Phone Groups (0008)",
+        "previewValue": 0,
+        "productionValue": null
+      },
+      {
+        "metric": "Orphaned media_assets.customer_id Rows (0009)",
+        "previewValue": 0,
+        "productionValue": null
+      },
+      {
+        "metric": "Enquiries (Total)",
+        "previewValue": 35,
+        "productionValue": null
+      },
+      {
+        "metric": "Duplicate Enquiry Idempotency Keys (0010)",
+        "previewValue": 0,
+        "productionValue": null
+      },
+      {
+        "metric": "Active Duplicate Site Visit Slots (0011)",
+        "previewValue": 0,
+        "productionValue": null
+      },
+      {
+        "metric": "Resale Listings / Duplicate Slugs (0012)",
+        "previewValue": "3 / 0 dup",
+        "productionValue": null
+      },
+      {
+        "metric": "Rental Listings / Duplicate Slugs (0012)",
+        "previewValue": "2 / 0 dup",
+        "productionValue": null
+      },
+      {
+        "metric": "Property Submissions (0012/0013)",
+        "previewValue": 12,
+        "productionValue": null
+      }
+    ],
+    "recoveryPlan": [
+      {
+        "step": 1,
+        "target": "BOTH",
+        "severity": "BLOCKER",
+        "title": "Resolve Database Connectivity Before Recovery",
+        "detail": "Preview=VERIFIED_READ_ONLY (ok), Production=CONNECTION_FAILED (Direct connection failed (password authentication failed for user 'neondb_owner'); configured URL fallback also failed (password authentication failed for user 'neondb_owner').)."
+      },
+      {
+        "step": 2,
+        "target": "BOTH",
+        "severity": "ACTION_REQUIRED",
+        "title": "Restore Missing 0012 Immutability / TRUNCATE Protection Triggers",
+        "detail": "Missing triggers: Preview=0, Production=6. Apply additive prevent_truncate() + TRUNCATE triggers cleanly on Preview first, verify, then schedule Production."
+      },
+      {
+        "step": 3,
+        "target": "PRODUCTION",
+        "severity": "ACTION_REQUIRED",
+        "title": "Apply Migration 0013 Composite Performance Index",
+        "detail": "idx_property_submissions_customer_status_updated is PRESENT in Preview and MISSING in Production."
+      },
+      {
+        "step": 4,
+        "target": "BOTH",
+        "severity": "HOLD",
+        "title": "Hold Migration 0014 (Structured Typology Architecture) Pending Explicit Approval",
+        "detail": "Preview invalid BHK=0, Production invalid BHK=N/A. Execute 0014 only after 0008–0013 parity is verified on Preview and explicit human approval is granted."
+      }
+    ]
+  }
+}

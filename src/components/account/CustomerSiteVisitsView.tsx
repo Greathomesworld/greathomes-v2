@@ -8,7 +8,6 @@ import {
   MapPin,
   ShieldCheck,
   AlertCircle,
-  Loader2,
   X,
   RefreshCw,
   Ban,
@@ -16,6 +15,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { CustomerSiteVisitDTO } from '@/src/domain/siteVisit/dto/siteVisitDto';
+import { SiteVisitsListSkeleton } from '@/src/components/account/AccountSkeletons';
 
 export default function CustomerSiteVisitsView() {
   const [visits, setVisits] = useState<CustomerSiteVisitDTO[]>([]);
@@ -138,12 +138,7 @@ export default function CustomerSiteVisitsView() {
       </div>
 
       {/* Loading state */}
-      {isLoading && (
-        <div className="py-16 text-center space-y-3">
-          <Loader2 className="w-6 h-6 animate-spin text-[#E85D3F] mx-auto" />
-          <p className="text-xs font-display text-[#111111]/60">Loading your site visits...</p>
-        </div>
-      )}
+      {isLoading && <SiteVisitsListSkeleton withRegion />}
 
       {/* Error state */}
       {error && !isLoading && (

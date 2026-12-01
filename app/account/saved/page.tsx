@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Bookmark, Trash2, ArrowUpRight, AlertCircle, Loader2, Building, Home, Key } from 'lucide-react';
 import { SavedItemDto, SavedItemResourceType } from '@/src/domain/customer/entities';
 import { EmptyStateIllustration } from '@/src/components/illustrations';
+import { SavedHomesSkeleton } from '@/src/components/account/AccountSkeletons';
 
 export default function SavedHomesPage() {
   const [items, setItems] = useState<SavedItemDto[]>([]);
@@ -74,6 +75,10 @@ export default function SavedHomesPage() {
     }
   };
 
+  if (loading) {
+    return <SavedHomesSkeleton />;
+  }
+
   return (
     <div>
       {/* Filter Tabs */}
@@ -124,11 +129,7 @@ export default function SavedHomesPage() {
         </p>
       </div>
 
-      {loading ? (
-        <div className="py-20 flex justify-center">
-          <Loader2 className="w-8 h-8 animate-spin text-slate-400" />
-        </div>
-      ) : filteredItems.length === 0 ? (
+      {filteredItems.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl my-8 overflow-hidden shadow-xs">
           <EmptyStateIllustration
             type="SAVED"

@@ -28,7 +28,7 @@ export function HomeIntelligenceGuides({ articles = [] }: HomeIntelligenceGuides
               <BookOpen className="h-3.5 w-3.5" />
               <span>Guides & Insights</span>
             </div>
-            <h2 className="font-editorial text-3xl sm:text-4xl font-bold tracking-tight text-[#111111]">
+            <h2 className="font-editorial text-3xl sm:text-4xl font-normal tracking-tight text-[#111111]">
               Know Before You Buy.
             </h2>
             <p className="mt-2 font-body text-base text-neutral-600 max-w-2xl">
@@ -38,6 +38,7 @@ export function HomeIntelligenceGuides({ articles = [] }: HomeIntelligenceGuides
           <div className="mt-6 md:mt-0">
             <Link
               href="/guides"
+              prefetch={false}
               className="inline-flex items-center gap-2 font-display text-sm font-bold text-[#111111] hover:text-[#E85D3F] transition-colors group"
             >
               <span>Explore All Guides</span>
@@ -91,8 +92,8 @@ export function HomeIntelligenceGuides({ articles = [] }: HomeIntelligenceGuides
                         <span>{article.authorName || 'Editorial Team'}</span>
                       </div>
 
-                      <h3 className="font-editorial text-xl font-bold text-[#111111] group-hover:text-[#E85D3F] transition-colors line-clamp-2">
-                        <Link href={articleUrl}>
+                      <h3 className="font-editorial text-xl font-normal text-[#111111] group-hover:text-[#E85D3F] transition-colors line-clamp-2">
+                        <Link href={articleUrl} prefetch={false}>
                           <span className="absolute inset-0" />
                           {article.title}
                         </Link>
@@ -132,6 +133,7 @@ export function HomeIntelligenceGuides({ articles = [] }: HomeIntelligenceGuides
               <Link
                 key={topic.title}
                 href={topic.href}
+                prefetch={false}
                 className="group flex items-start gap-3.5 p-3 rounded-xl hover:bg-neutral-50 transition-colors"
               >
                 <div className="h-8 w-8 rounded-lg bg-neutral-100 group-hover:bg-[#E85D3F] text-[#111111] group-hover:text-white flex items-center justify-center shrink-0 transition-colors">

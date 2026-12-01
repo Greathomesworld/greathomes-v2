@@ -481,6 +481,7 @@ export class CustomerIntelligenceService {
     req?: Request | NextRequest | null;
     sourcePage?: string | null;
     ipAddress?: string | null;
+    deferTask?: (task: () => Promise<void>) => void;
   }): Promise<{
     visitorId: string | null;
     sessionId: string | null;
@@ -522,32 +523,61 @@ export class CustomerIntelligenceService {
         rotated = true;
       }
 
-      if (visitorId) {
-        const existingVisitor = await visitorIntelligenceRepository.findVisitorById(visitorId);
-        if (
-          existingVisitor &&
-          existingVisitor.customerId &&
-          existingVisitor.customerId !== effectiveCustomerId
-        ) {
-          visitorId = crypto.randomUUID();
-          if (sessionId) {
-            sessionId = crypto.randomUUID();
-          }
-          rotated = true;
-        }
+      // Parallelize independent read checks (1 round-trip instead of 2 sequential reads)
+      let existingVisitor = null;
+      let existingSession = null;
+      if (!rotated) {
+        const [v, s] = await Promise.all([
+          visitorId ? visitorIntelligenceRepository.findVisitorById(visitorId) : Promise.resolve(null),
+          sessionId ? visitorIntelligenceRepository.findSessionById(sessionId) : Promise.resolve(null),
+        ]);
+        existingVisitor = v;
+        existingSession = s;
       }
 
-      if (sessionId && !rotated) {
-        const existingSession = await visitorIntelligenceRepository.findSessionById(sessionId);
-        if (
-          existingSession &&
-          ((visitorId && existingSession.visitorId !== visitorId) ||
-            (existingSession.customerId &&
-              existingSession.customerId !== effectiveCustomerId))
-        ) {
+      if (
+        visitorId &&
+        existingVisitor &&
+        existingVisitor.customerId &&
+        existingVisitor.customerId !== effectiveCustomerId
+      ) {
+        visitorId = crypto.randomUUID();
+        if (sessionId) {
           sessionId = crypto.randomUUID();
-          rotated = true;
         }
+        rotated = true;
+        existingVisitor = null;
+        existingSession = null;
+      }
+
+      if (
+        sessionId &&
+        !rotated &&
+        existingSession &&
+        ((visitorId && existingSession.visitorId !== visitorId) ||
+          (existingSession.customerId && existingSession.customerId !== effectiveCustomerId))
+      ) {
+        sessionId = crypto.randomUUID();
+        rotated = true;
+        existingSession = null;
+      }
+
+      // Fast path: when existing visitor/session rows ALREADY exist in PostgreSQL, belong together,
+      // have zero customer conflict, and (if authenticated) are already linked to this exact customer,
+      // FK constraints are guaranteed satisfied with 0 blocking write round-trips.
+      // Post-response telemetry (`ENQUIRY_SUBMITTED`) refreshes timestamps asynchronously.
+      const visitorAlreadyValid =
+        !visitorId ||
+        (Boolean(existingVisitor) &&
+          (!effectiveCustomerId || existingVisitor!.customerId === effectiveCustomerId));
+      const sessionAlreadyValid =
+        !sessionId ||
+        (Boolean(existingSession) &&
+          existingSession!.visitorId === visitorId &&
+          (!effectiveCustomerId || existingSession!.customerId === effectiveCustomerId));
+
+      if (!rotated && visitorAlreadyValid && sessionAlreadyValid) {
+        return { visitorId, sessionId, rotated: false };
       }
 
       const userAgent = params.req?.headers?.get('user-agent') || null;
@@ -556,8 +586,9 @@ export class CustomerIntelligenceService {
       const ipHash = hashVisitorIp(params.ipAddress);
       const landingPath = sanitizeUrlPath(params.sourcePage, 500) || '/';
 
-      if (visitorId) {
-        await visitorIntelligenceRepository.upsertVisitor({
+      const needsVisitorUpsert = !visitorAlreadyValid || rotated;
+      if (visitorId && needsVisitorUpsert) {
+        const upsertedVisitor = await visitorIntelligenceRepository.upsertVisitor({
           id: visitorId,
           customerId: effectiveCustomerId,
           landingPath,
@@ -567,31 +598,67 @@ export class CustomerIntelligenceService {
           incrementSessionCount: false,
         });
 
-        if (effectiveCustomerId) {
-          const linkResult = await visitorIntelligenceRepository.linkVisitorToCustomer(
-            visitorId,
-            effectiveCustomerId
-          );
-          if (linkResult.conflictDifferentCustomer) {
-            visitorId = crypto.randomUUID();
-            if (sessionId) {
-              sessionId = crypto.randomUUID();
+        // Detect concurrent cross-customer race atomically from COALESCE-protected RETURNING row
+        if (
+          effectiveCustomerId &&
+          upsertedVisitor.customerId &&
+          upsertedVisitor.customerId !== effectiveCustomerId
+        ) {
+          visitorId = crypto.randomUUID();
+          if (sessionId) {
+            sessionId = crypto.randomUUID();
+          }
+          rotated = true;
+          existingSession = null;
+          await visitorIntelligenceRepository.upsertVisitor({
+            id: visitorId,
+            customerId: effectiveCustomerId,
+            landingPath,
+            deviceClass,
+            browserFamily,
+            ipHash,
+            incrementSessionCount: false,
+          });
+        } else if (effectiveCustomerId) {
+          // Backfill prior anonymous sessions/events for this visitor without blocking HTTP 201
+          // when a post-response scheduler (`after()`) is available.
+          const linkVisitorId = visitorId;
+          const runBackfillLink = async () => {
+            await visitorIntelligenceRepository.linkVisitorToCustomer(
+              linkVisitorId,
+              effectiveCustomerId
+            );
+          };
+          if (params.deferTask) {
+            params.deferTask(runBackfillLink);
+          } else {
+            const linkResult = await visitorIntelligenceRepository.linkVisitorToCustomer(
+              linkVisitorId,
+              effectiveCustomerId
+            );
+            if (linkResult.conflictDifferentCustomer) {
+              visitorId = crypto.randomUUID();
+              if (sessionId) {
+                sessionId = crypto.randomUUID();
+              }
+              rotated = true;
+              existingSession = null;
+              await visitorIntelligenceRepository.upsertVisitor({
+                id: visitorId,
+                customerId: effectiveCustomerId,
+                landingPath,
+                deviceClass,
+                browserFamily,
+                ipHash,
+                incrementSessionCount: false,
+              });
             }
-            rotated = true;
-            await visitorIntelligenceRepository.upsertVisitor({
-              id: visitorId,
-              customerId: effectiveCustomerId,
-              landingPath,
-              deviceClass,
-              browserFamily,
-              ipHash,
-              incrementSessionCount: false,
-            });
           }
         }
       }
 
-      if (sessionId && visitorId) {
+      const needsSessionUpsert = Boolean(sessionId && visitorId) && (!sessionAlreadyValid || rotated);
+      if (sessionId && visitorId && needsSessionUpsert) {
         await visitorIntelligenceRepository.upsertSession({
           id: sessionId,
           visitorId,

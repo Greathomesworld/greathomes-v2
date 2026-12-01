@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { History, Trash2, ArrowUpRight, Loader2, Building, Home, Key } from 'lucide-react';
 import { RecentlyViewedDto, SavedItemResourceType } from '@/src/domain/customer/entities';
 import { EmptyStateIllustration } from '@/src/components/illustrations';
+import { RecentlyViewedListSkeleton } from '@/src/components/account/AccountSkeletons';
 
 export default function RecentlyViewedPage() {
   const [items, setItems] = useState<RecentlyViewedDto[]>([]);
@@ -81,9 +82,7 @@ export default function RecentlyViewedPage() {
       </div>
 
       {loading ? (
-        <div className="py-20 flex justify-center">
-          <Loader2 className="w-8 h-8 animate-spin text-slate-400" />
-        </div>
+        <RecentlyViewedListSkeleton withRegion />
       ) : items.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl my-8 overflow-hidden shadow-xs">
           <EmptyStateIllustration
