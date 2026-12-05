@@ -19,6 +19,8 @@ import { deriveProjectPricingSummary } from '@/src/domain/projects/dto/projectDt
 import { comparePricesWithPorLast } from '@/src/lib/priceUtils';
 
 import { HomeHero } from '@/src/components/home/HomeHero';
+import type { SmartTickerPublicSeed } from '@/src/domain/search/smartSearchTicker';
+import { getPublicTrendingSuggestions } from '@/src/domain/search/trendingSearchService';
 import { HomeExplorePillars } from '@/src/components/home/HomeExplorePillars';
 import { HomeProjectSpotlight } from '@/src/components/home/HomeProjectSpotlight';
 import { HomeProjectStages } from '@/src/components/home/HomeProjectStages';
@@ -175,7 +177,7 @@ async function HomePageContent() {
     reraByProject: new Map(),
   };
 
-  // Wave 2: Batch-fetch project sub-entities, verified resale/rental listings, and editorial guides in parallel
+  // Wave 2: Batch-fetch project sub-entities, verified resale/rental listings, editorial guides, and cached trending suggestions in parallel
   const [
     batchedMedia,
     batchedConfigs,
@@ -183,6 +185,7 @@ async function HomePageContent() {
     rawResaleDtos,
     rawRentalDtos,
     publishedGuides,
+    publicTrendingResult,
   ] = await Promise.all([
     homepageProjectIds.length > 0
       ? projectMediaRepository.findByProjectIds(homepageProjectIds).catch(() => [])
@@ -222,6 +225,7 @@ async function HomePageContent() {
       })
       .then((res) => res.items || [])
       .catch(() => []),
+    getPublicTrendingSuggestions({ mode: 'ALL', limit: 6 }).catch(() => null),
   ]);
 
   const mediaByProjectId = new Map<string, any[]>();
@@ -368,7 +372,7 @@ async function HomePageContent() {
     projectCount: projectCountByLocation.get(String(loc.id)) || 0,
   }));
 
-  const heroPopularLocations = homeLocationCards.slice(0, 5).map((loc) => ({
+  const heroPopularLocations = homeLocationCards.slice(0, 6).map((loc) => ({
     name: loc.name,
     slug: loc.slug,
   }));
@@ -418,10 +422,40 @@ async function HomePageContent() {
     .sort((a, b) => (b.imageUrl ? 1 : 0) - (a.imageUrl ? 1 : 0))
     .slice(0, 4);
 
+  // 8. Build ISR-safe Smart Search Ticker public seed strictly from published homepage inventory
+  const tickerSeed: SmartTickerPublicSeed = {
+    popularLocations: heroPopularLocations,
+    featuredProjects: homeProjectCards.slice(0, 4).map((proj) => ({
+      name: proj.name,
+      slug: proj.slug,
+      locationName: proj.locationName,
+      bhkSummary: proj.configurationString ?? null,
+    })),
+    resaleSamples: resaleListings.slice(0, 2).map((item) => ({
+      bhk: item.bhk,
+      locationName: item.locationName,
+    })),
+    rentalSamples: rentalListings.slice(0, 2).map((item) => ({
+      bhk: item.bhk,
+      locationName: item.locationName,
+    })),
+    trendingSuggestions:
+      publicTrendingResult &&
+      publicTrendingResult.source === 'TRENDING' &&
+      Array.isArray(publicTrendingResult.items)
+        ? publicTrendingResult.items.map((item) => ({
+            id: item.id,
+            label: item.label,
+            query: item.query,
+            mode: item.mode,
+          }))
+        : [],
+  };
+
   return (
     <div className="min-h-screen bg-[#FAFAF8] text-[#111111]">
       {/* 1. Hero with Universal Search & Discovery Modes */}
-      <HomeHero popularLocations={heroPopularLocations} />
+      <HomeHero popularLocations={heroPopularLocations} tickerSeed={tickerSeed} />
 
       {/* 2. Explore / Discovery Modes (New Launch, Resale, Rent with property photography) */}
       <HomeExplorePillars />

@@ -1,17 +1,28 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { AdminPageHeader } from '@/src/components/admin/AdminPageHeader';
 import { AdminBadge } from '@/src/components/admin/AdminBadge';
 import { AdminLoadingState } from '@/src/components/admin/AdminLoadingState';
 import { AdminErrorState } from '@/src/components/admin/AdminErrorState';
+import {
+  IntelligenceWorkspaceNav,
+  type IntelligenceSectionId,
+} from '@/src/components/admin/intelligence/IntelligenceWorkspaceNav';
+import { useIntelligenceCache } from '@/src/components/admin/intelligence/IntelligenceCacheContext';
+import { IntelligenceTableSkeleton } from '@/src/components/admin/intelligence/IntelligenceSkeletons';
 import { getAdminHeaders } from '@/src/lib/adminAuth';
 import type {
   CustomerDirectoryItemDto,
   VisitorDetailDto,
   VisitorIntelligenceOverviewDto,
 } from '@/src/domain/visitorIntelligence/entities';
+import type {
+  AdminLocationObservationDto,
+  LocationConsentStatus,
+} from '@/src/domain/locationIntelligence/entities';
 import {
   Users,
   Eye,
@@ -45,115 +56,272 @@ function formatIndianPrice(amount?: number | null): string {
   return `₹${amount.toLocaleString('en-IN')}`;
 }
 
-export default function AdminVisitorCustomer360Page() {
-  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'CUSTOMERS' | 'VISITORS'>('OVERVIEW');
+const DIRECTORY_PAGE_SIZE = 25;
 
-  const [overview, setOverview] = useState<VisitorIntelligenceOverviewDto | null>(null);
-  const [customers, setCustomers] = useState<CustomerDirectoryItemDto[]>([]);
-  const [customerTotal, setCustomerTotal] = useState(0);
-  const [visitors, setVisitors] = useState<any[]>([]);
-  const [visitorTotal, setVisitorTotal] = useState(0);
-  const [canViewPii, setCanViewPii] = useState(true);
+function parseTabParam(raw: string | null): 'OVERVIEW' | 'CUSTOMERS' | 'VISITORS' {
+  const upper = raw?.toUpperCase();
+  if (upper === 'VISITORS' || upper === 'CUSTOMERS' || upper === 'OVERVIEW') {
+    return upper;
+  }
+  return 'CUSTOMERS';
+}
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+function AdminVisitorCustomer360Content() {
+  const searchParams = useSearchParams();
+  const initialTab = parseTabParam(searchParams?.get('tab') ?? null);
+  const initialLoc = searchParams?.get('preferredLocation')?.trim() || '';
 
-  // Customer directory filters
+  const {
+    sharedCounts,
+    isAnyFetching,
+    getCachedCustomerOverview,
+    getCachedCustomersList,
+    getCachedVisitorsList,
+    fetchCustomerOverview,
+    fetchCustomersList,
+    fetchVisitorsList,
+  } = useIntelligenceCache();
+
+  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'CUSTOMERS' | 'VISITORS'>(initialTab);
+
+  // Customer directory filters (with 300ms debounce on text inputs to avoid per-keystroke query storms)
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterHasEnquiry, setFilterHasEnquiry] = useState<string>('ALL');
   const [filterHasSiteVisit, setFilterHasSiteVisit] = useState<string>('ALL');
   const [filterHasSaved, setFilterHasSaved] = useState<string>('ALL');
-  const [filterLocation, setFilterLocation] = useState('');
+  const [filterLocation, setFilterLocation] = useState(initialLoc);
+  const [debouncedLocation, setDebouncedLocation] = useState(initialLoc);
   const [filterBhk, setFilterBhk] = useState('');
+  const [debouncedBhk, setDebouncedBhk] = useState('');
   const [sortBy, setSortBy] = useState<string>('lastActiveAt');
+  const [customerPage, setCustomerPage] = useState(0);
 
-  // Visitor filters & detail drawer
+  // Visitor filters & pagination
   const [onlyAnonymous, setOnlyAnonymous] = useState(false);
-  const [selectedVisitorId, setSelectedVisitorId] = useState<string | null>(null);
-  const [visitorDetail, setVisitorDetail] = useState<VisitorDetailDto | null>(null);
-  const [loadingVisitorDetail, setLoadingVisitorDetail] = useState(false);
+  const [visitorPage, setVisitorPage] = useState(0);
 
-  const loadData = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(null);
-
-      const params = new URLSearchParams();
-      if (searchQuery.trim()) params.set('search', searchQuery.trim());
-      if (filterHasEnquiry !== 'ALL') params.set('hasEnquiry', filterHasEnquiry);
-      if (filterHasSiteVisit !== 'ALL') params.set('hasSiteVisit', filterHasSiteVisit);
-      if (filterHasSaved !== 'ALL') params.set('hasSavedItems', filterHasSaved);
-      if (filterLocation.trim()) params.set('preferredLocation', filterLocation.trim());
-      if (filterBhk.trim()) params.set('preferredBhk', filterBhk.trim());
-      params.set('sortBy', sortBy);
-
-      const visitorParams = new URLSearchParams();
-      if (onlyAnonymous) visitorParams.set('onlyAnonymous', 'true');
-      visitorParams.set('limit', '50');
-
-      const [overviewRes, custRes, visRes] = await Promise.all([
-        fetch('/api/admin/customer-intelligence/overview', {
-          headers: getAdminHeaders(),
-        }),
-        fetch(`/api/admin/customer-intelligence/customers?${params.toString()}`, {
-          headers: getAdminHeaders(),
-        }),
-        fetch(`/api/admin/customer-intelligence/visitors?${visitorParams.toString()}`, {
-          headers: getAdminHeaders(),
-        }),
-      ]);
-
-      if (!overviewRes.ok) {
-        const errJson = await overviewRes.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to load Visitor & Customer 360 intelligence.');
-      }
-
-      const overviewJson = await overviewRes.json();
-      setOverview(overviewJson.data);
-      setCanViewPii(Boolean(overviewJson.canViewPii));
-
-      if (custRes.ok) {
-        const custJson = await custRes.json();
-        setCustomers(custJson.items || []);
-        setCustomerTotal(custJson.total || 0);
-      }
-
-      if (visRes.ok) {
-        const visJson = await visRes.json();
-        setVisitors(visJson.items || []);
-        setVisitorTotal(visJson.total || 0);
-      }
-    } catch (err: any) {
-      setError(err.message || 'Error loading Visitor & Customer 360');
-    } finally {
-      setLoading(false);
-    }
+  const customerQueryString = React.useMemo(() => {
+    const params = new URLSearchParams();
+    if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
+    if (filterHasEnquiry !== 'ALL') params.set('hasEnquiry', filterHasEnquiry);
+    if (filterHasSiteVisit !== 'ALL') params.set('hasSiteVisit', filterHasSiteVisit);
+    if (filterHasSaved !== 'ALL') params.set('hasSavedItems', filterHasSaved);
+    if (debouncedLocation.trim()) params.set('preferredLocation', debouncedLocation.trim());
+    if (debouncedBhk.trim()) params.set('preferredBhk', debouncedBhk.trim());
+    params.set('sortBy', sortBy);
+    params.set('limit', String(DIRECTORY_PAGE_SIZE));
+    params.set('offset', String(customerPage * DIRECTORY_PAGE_SIZE));
+    return params.toString();
   }, [
-    searchQuery,
+    debouncedSearch,
     filterHasEnquiry,
     filterHasSiteVisit,
     filterHasSaved,
-    filterLocation,
-    filterBhk,
+    debouncedLocation,
+    debouncedBhk,
     sortBy,
-    onlyAnonymous,
+    customerPage,
   ]);
 
+  const visitorQueryString = React.useMemo(() => {
+    const params = new URLSearchParams();
+    if (onlyAnonymous) params.set('onlyAnonymous', 'true');
+    params.set('limit', String(DIRECTORY_PAGE_SIZE));
+    params.set('offset', String(visitorPage * DIRECTORY_PAGE_SIZE));
+    return params.toString();
+  }, [onlyAnonymous, visitorPage]);
+
+  const cachedOverview = getCachedCustomerOverview();
+  const cachedCustomers = getCachedCustomersList(customerQueryString);
+  const cachedVisitors = getCachedVisitorsList(visitorQueryString);
+
+  const [overview, setOverview] = useState<VisitorIntelligenceOverviewDto | null>(
+    cachedOverview?.data ?? null
+  );
+  const [customers, setCustomers] = useState<CustomerDirectoryItemDto[]>(
+    cachedCustomers?.items ?? []
+  );
+  const [customerTotal, setCustomerTotal] = useState(
+    cachedCustomers?.total ?? sharedCounts.customers ?? 0
+  );
+  const [visitors, setVisitors] = useState<any[]>(cachedVisitors?.items ?? []);
+  const [visitorTotal, setVisitorTotal] = useState(
+    cachedVisitors?.total ?? sharedCounts.visitors ?? 0
+  );
+  const [canViewPii, setCanViewPii] = useState(
+    cachedCustomers?.canViewPii ?? cachedVisitors?.canViewPii ?? cachedOverview?.canViewPii ?? true
+  );
+
+  const [loading, setLoading] = useState(() => {
+    if (initialTab === 'VISITORS') return !cachedVisitors;
+    if (initialTab === 'OVERVIEW') return !cachedOverview;
+    return !cachedCustomers;
+  });
+  const [error, setError] = useState<string | null>(null);
+
+  // Sync tab & location filter smoothly when clicking Visitors 360 / Customers 360 links
   useEffect(() => {
-    loadData();
+    const nextTab = parseTabParam(searchParams?.get('tab') ?? null);
+    const nextLoc = searchParams?.get('preferredLocation')?.trim() || '';
+    setActiveTab(nextTab);
+    if (nextLoc && nextLoc !== filterLocation) {
+      setFilterLocation(nextLoc);
+      setDebouncedLocation(nextLoc);
+      setCustomerPage(0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
+  // Visitor detail drawer
+  const [selectedVisitorId, setSelectedVisitorId] = useState<string | null>(null);
+  const [visitorDetail, setVisitorDetail] = useState<VisitorDetailDto | null>(null);
+  const [visitorLocationHistory, setVisitorLocationHistory] = useState<{
+    visitorId: string;
+    canViewPreciseCoordinates: boolean;
+    consent: {
+      status: LocationConsentStatus;
+      triggerContext: string | null;
+      policyVersion: string;
+      grantedAt: string | null;
+      revokedAt: string | null;
+      expiresAt: string | null;
+    } | null;
+    observations: AdminLocationObservationDto[];
+  } | null>(null);
+  const [loadingVisitorDetail, setLoadingVisitorDetail] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+      setDebouncedLocation(filterLocation);
+      setDebouncedBhk(filterBhk);
+      setCustomerPage(0);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery, filterLocation, filterBhk]);
+
+  useEffect(() => {
+    setCustomerPage(0);
+  }, [filterHasEnquiry, filterHasSiteVisit, filterHasSaved, sortBy]);
+
+  useEffect(() => {
+    setVisitorPage(0);
+  }, [onlyAnonymous]);
+
+  // Fetch ONLY the active section's dataset (zero wasted requests for inactive tabs!)
+  const loadData = useCallback(
+    async (force = false) => {
+      try {
+        setError(null);
+        if (activeTab === 'VISITORS') {
+          const cached = getCachedVisitorsList(visitorQueryString);
+          if (cached && !force) {
+            setVisitors(cached.items);
+            setVisitorTotal(cached.total);
+            setCanViewPii(cached.canViewPii);
+            setLoading(false);
+          } else {
+            setLoading(true);
+          }
+          const res = await fetchVisitorsList(visitorQueryString, {
+            force,
+            onBackgroundUpdate: (fresh) => {
+              setVisitors(fresh.items);
+              setVisitorTotal(fresh.total);
+              setCanViewPii(fresh.canViewPii);
+            },
+          });
+          setVisitors(res.items || []);
+          setVisitorTotal(res.total || 0);
+          setCanViewPii(Boolean(res.canViewPii));
+        } else if (activeTab === 'OVERVIEW') {
+          const cached = getCachedCustomerOverview();
+          if (cached && !force) {
+            setOverview(cached.data);
+            setCanViewPii(cached.canViewPii);
+            setLoading(false);
+          } else {
+            setLoading(true);
+          }
+          const res = await fetchCustomerOverview({
+            force,
+            onBackgroundUpdate: (fresh) => {
+              setOverview(fresh.data);
+              setCanViewPii(fresh.canViewPii);
+            },
+          });
+          setOverview(res.data || null);
+          setCanViewPii(Boolean(res.canViewPii));
+        } else {
+          const cached = getCachedCustomersList(customerQueryString);
+          if (cached && !force) {
+            setCustomers(cached.items);
+            setCustomerTotal(cached.total);
+            setCanViewPii(cached.canViewPii);
+            setLoading(false);
+          } else {
+            setLoading(true);
+          }
+          const res = await fetchCustomersList(customerQueryString, {
+            force,
+            onBackgroundUpdate: (fresh) => {
+              setCustomers(fresh.items);
+              setCustomerTotal(fresh.total);
+              setCanViewPii(fresh.canViewPii);
+            },
+          });
+          setCustomers(res.items || []);
+          setCustomerTotal(res.total || 0);
+          setCanViewPii(Boolean(res.canViewPii));
+        }
+      } catch (err: any) {
+        setError(err?.message || 'Error loading Visitor & Customer 360');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [
+      activeTab,
+      customerQueryString,
+      visitorQueryString,
+      fetchCustomerOverview,
+      fetchCustomersList,
+      fetchVisitorsList,
+      getCachedCustomerOverview,
+      getCachedCustomersList,
+      getCachedVisitorsList,
+    ]
+  );
+
+  useEffect(() => {
+    void loadData(false);
   }, [loadData]);
 
   const handleInspectVisitor = async (visitorId: string) => {
     setSelectedVisitorId(visitorId);
     setLoadingVisitorDetail(true);
     setVisitorDetail(null);
+    setVisitorLocationHistory(null);
     try {
-      const res = await fetch(`/api/admin/customer-intelligence/visitors/${visitorId}`, {
-        headers: getAdminHeaders(),
-      });
-      if (res.ok) {
-        const json = await res.json();
+      const headers = getAdminHeaders();
+      const [detailRes, locRes] = await Promise.all([
+        fetch(`/api/admin/customer-intelligence/visitors/${encodeURIComponent(visitorId)}`, {
+          headers,
+        }),
+        fetch(`/api/admin/location-intelligence/visitors/${encodeURIComponent(visitorId)}`, {
+          headers,
+        }).catch(() => null),
+      ]);
+      if (detailRes.ok) {
+        const json = await detailRes.json();
         setVisitorDetail(json.data);
+      }
+      if (locRes && locRes.ok) {
+        const locJson = await locRes.json();
+        if (locJson?.success && locJson.data) {
+          setVisitorLocationHistory(locJson.data);
+        }
       }
     } catch {
       // ignore
@@ -162,74 +330,82 @@ export default function AdminVisitorCustomer360Page() {
     }
   };
 
-  if (loading && !overview) {
-    return <AdminLoadingState message="Loading Visitor & Customer 360 Intelligence..." />;
-  }
+  const activeSection: IntelligenceSectionId =
+    activeTab === 'VISITORS'
+      ? 'visitors'
+      : activeTab === 'OVERVIEW'
+      ? 'overview'
+      : 'customers';
 
-  if (error && !overview) {
-    return <AdminErrorState title="Intelligence Unavailable" error={error} onRetry={loadData} />;
-  }
+  const headerTitle =
+    activeTab === 'VISITORS'
+      ? 'Visitors 360'
+      : activeTab === 'OVERVIEW'
+      ? 'Intelligence Overview'
+      : 'Customers 360';
+
+  const headerDescription =
+    activeTab === 'VISITORS'
+      ? 'First-party anonymous and linked visitor sessions, browsing journeys, and location capture history.'
+      : activeTab === 'OVERVIEW'
+      ? 'First-party anonymous visitor journeys, mobile OTP conversion, property discovery signals, and actionable CRM follow-up context.'
+      : 'OTP-verified Customer 360 directory with structured buying interests, Next Best Actions, and deep profile drill-downs.';
+
+  const customerTotalPages = Math.max(1, Math.ceil(customerTotal / DIRECTORY_PAGE_SIZE));
+  const visitorTotalPages = Math.max(1, Math.ceil(visitorTotal / DIRECTORY_PAGE_SIZE));
+
+  const isSectionEmpty =
+    (activeTab === 'CUSTOMERS' && customers.length === 0) ||
+    (activeTab === 'VISITORS' && visitors.length === 0) ||
+    (activeTab === 'OVERVIEW' && !overview);
 
   return (
     <div className="space-y-6 pb-16">
-      <AdminPageHeader
-        title="Great Homes Intelligence — Visitor & Customer 360"
-        description="First-party anonymous visitor journeys, mobile OTP conversion, property discovery signals, and actionable CRM follow-up context."
-        breadcrumbs={[
-          { label: 'Admin', href: '/admin' },
-          { label: 'Visitor & Customer 360' },
-        ]}
-        primaryAction={{
-          label: 'Refresh Intelligence',
-          onClick: loadData,
-        }}
-      />
+      <div>
+        <AdminPageHeader
+          title={headerTitle}
+          description={headerDescription}
+          breadcrumbs={[
+            { label: 'Admin', href: '/admin' },
+            { label: 'Intelligence', href: '/admin/intelligence' },
+            { label: headerTitle },
+          ]}
+          primaryAction={{
+            label: 'Refresh Intelligence',
+            onClick: () => void loadData(true),
+          }}
+        />
+        <IntelligenceWorkspaceNav
+          activeSection={activeSection}
+          isFetching={loading || isAnyFetching}
+          counts={{
+            visitors: visitorTotal || sharedCounts.visitors,
+            customers: customerTotal || sharedCounts.customers,
+          }}
+        />
+      </div>
+
       {!canViewPii && (
-        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-display font-medium">
+        <div className="mx-4 sm:mx-6 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-display font-medium">
           <Lock className="w-3.5 h-3.5" />
           PII Redacted for Role
         </div>
       )}
 
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-neutral-200 pb-3">
-        <button
-          type="button"
-          onClick={() => setActiveTab('OVERVIEW')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-display font-semibold transition-colors cursor-pointer ${
-            activeTab === 'OVERVIEW'
-              ? 'bg-neutral-900 text-white'
-              : 'bg-white text-neutral-600 border border-neutral-200 hover:bg-neutral-50'
-          }`}
-        >
-          <TrendingUp className="w-4 h-4" />
-          Overview & Conversion Funnel
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('CUSTOMERS')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-display font-semibold transition-colors cursor-pointer ${
-            activeTab === 'CUSTOMERS'
-              ? 'bg-neutral-900 text-white'
-              : 'bg-white text-neutral-600 border border-neutral-200 hover:bg-neutral-50'
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          OTP Customer 360 Directory ({customerTotal})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('VISITORS')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-display font-semibold transition-colors cursor-pointer ${
-            activeTab === 'VISITORS'
-              ? 'bg-neutral-900 text-white'
-              : 'bg-white text-neutral-600 border border-neutral-200 hover:bg-neutral-50'
-          }`}
-        >
-          <Activity className="w-4 h-4" />
-          First-Party Visitors & Sessions ({visitorTotal})
-        </button>
-      </div>
+      {error && isSectionEmpty ? (
+        <div className="px-4 sm:px-6">
+          <AdminErrorState
+            title="Intelligence Unavailable"
+            error={error}
+            onRetry={() => void loadData(true)}
+          />
+        </div>
+      ) : loading && isSectionEmpty ? (
+        <div className="px-4 sm:px-6">
+          <IntelligenceTableSkeleton rows={6} />
+        </div>
+      ) : (
+        <>
 
       {/* TAB 1: OVERVIEW & CONVERSION FUNNEL */}
       {activeTab === 'OVERVIEW' && overview && (
@@ -545,13 +721,13 @@ export default function AdminVisitorCustomer360Page() {
                   <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-display font-semibold uppercase tracking-wider text-neutral-500">
                     <th className="py-3 px-4">Customer</th>
                     <th className="py-3 px-4">Discovery Activity</th>
-                    <th className="py-3 px-4">Preferences & Budget</th>
-                    <th className="py-3 px-4">Factual Evidence Signals</th>
+                    <th className="py-3 px-4">Buying Intent & Preferences</th>
+                    <th className="py-3 px-4">Next Best Action & Signals</th>
                     <th className="py-3 px-4">Enquiries / Visits</th>
                     <th className="py-3 px-4 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-neutral-200 text-xs">
+                <tbody className="divide-y divide-neutral-200 text-xs font-body">
                   {customers.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-neutral-500">
@@ -560,12 +736,12 @@ export default function AdminVisitorCustomer360Page() {
                     </tr>
                   ) : (
                     customers.map((cust) => (
-                      <tr key={cust.id} className="hover:bg-neutral-50/80 transition-colors">
+                      <tr key={cust.id} className="hover:bg-neutral-50/80 transition-colors align-top">
                         <td className="py-3.5 px-4">
                           <div className="font-display font-bold text-neutral-900">
                             {cust.name}
                           </div>
-                          <div className="text-neutral-600 font-mono text-[11px] mt-0.5">
+                          <div className="text-neutral-600 font-mono tabular-nums text-[11px] mt-0.5">
                             {cust.phone || 'No mobile'}
                           </div>
                           <div className="text-neutral-400 text-[11px]">{cust.email}</div>
@@ -576,7 +752,7 @@ export default function AdminVisitorCustomer360Page() {
                           )}
                         </td>
 
-                        <td className="py-3.5 px-4">
+                        <td className="py-3.5 px-4 tabular-nums">
                           <div className="space-y-1 text-neutral-700">
                             <div>
                               <span className="font-semibold">{cust.propertyViewCount}</span> property views ·{' '}
@@ -596,34 +772,65 @@ export default function AdminVisitorCustomer360Page() {
                         </td>
 
                         <td className="py-3.5 px-4">
-                          <div className="space-y-1">
-                            {cust.preferredLocations.length > 0 ? (
-                              <div className="font-medium text-neutral-800">
-                                {cust.preferredLocations.slice(0, 3).join(', ')}
+                          <div className="space-y-1.5">
+                            {typeof cust.activeInterestsCount === 'number' && cust.activeInterestsCount > 0 ? (
+                              <div className="space-y-0.5">
+                                <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-display font-semibold tabular-nums">
+                                  {cust.activeInterestsCount} Active Interest{cust.activeInterestsCount === 1 ? '' : 's'}
+                                </div>
+                                {cust.topInterest && (
+                                  <div className="text-[11px] font-display font-semibold text-neutral-900 leading-snug">
+                                    {cust.topInterest.title}
+                                  </div>
+                                )}
                               </div>
                             ) : (
-                              <div className="text-neutral-400">Any Kolkata locality</div>
+                              <div className="text-[11px] text-neutral-400">No tracked interest records</div>
                             )}
-                            <div className="text-neutral-600">
+                            <div className="text-[11px] text-neutral-700">
+                              {cust.preferredLocations.length > 0
+                                ? cust.preferredLocations.slice(0, 3).join(', ')
+                                : 'Any Kolkata locality'}
+                              {' · '}
                               {cust.preferredBhk.length > 0
                                 ? cust.preferredBhk.join(', ')
-                                : 'All configurations'}
+                                : 'All BHK'}
                             </div>
                             {(cust.budgetMin || cust.budgetMax) && (
-                              <div className="text-[11px] font-mono text-emerald-700 font-semibold">
+                              <div className="text-[11px] font-mono tabular-nums text-emerald-700 font-semibold">
                                 {formatIndianPrice(cust.budgetMin)} – {formatIndianPrice(cust.budgetMax)}
                               </div>
                             )}
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4 max-w-xs">
-                          <div className="flex flex-wrap gap-1.5">
-                            {cust.evidenceIndicators.slice(0, 4).map((ind, idx) => (
+                        <td className="py-3.5 px-4 max-w-xs space-y-2">
+                          {cust.nextBestAction && (
+                            <div className="p-2 rounded-lg border border-neutral-200 bg-neutral-50 space-y-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-display font-semibold border ${
+                                    cust.nextBestAction.priority === 'HIGH'
+                                      ? 'bg-[#FFF5EE] text-[#C84327] border-[rgba(232,93,63,0.3)]'
+                                      : cust.nextBestAction.priority === 'MEDIUM'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-white text-neutral-700 border-neutral-200'
+                                  }`}
+                                >
+                                  {cust.nextBestAction.priority}
+                                </span>
+                                <span className="font-display font-semibold text-[11px] text-neutral-900">
+                                  {cust.nextBestAction.title}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                          <div className="flex flex-wrap gap-1">
+                            {cust.evidenceIndicators.slice(0, 3).map((ind, idx) => (
                               <span
                                 key={idx}
                                 title={ind.detail}
-                                className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-display font-medium ${
+                                className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-display font-medium ${
                                   ind.tone === 'emerald'
                                     ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                                     : ind.tone === 'amber'
@@ -637,7 +844,7 @@ export default function AdminVisitorCustomer360Page() {
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4">
+                        <td className="py-3.5 px-4 tabular-nums">
                           <div className="space-y-1">
                             <div className="flex items-center gap-1.5">
                               <MessageSquare className="w-3.5 h-3.5 text-neutral-500" />
@@ -659,7 +866,7 @@ export default function AdminVisitorCustomer360Page() {
                         <td className="py-3.5 px-4 text-right">
                           <Link
                             href={`/admin/intelligence/customers/${cust.id}`}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-display font-semibold hover:bg-neutral-800 transition-colors"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-display font-semibold hover:bg-neutral-800 transition-colors whitespace-nowrap"
                           >
                             Customer 360
                             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -671,6 +878,33 @@ export default function AdminVisitorCustomer360Page() {
                 </tbody>
               </table>
             </div>
+            {customerTotal > DIRECTORY_PAGE_SIZE && (
+              <div className="px-4 py-3 border-t border-neutral-200 flex items-center justify-between gap-3 text-xs font-body text-neutral-600">
+                <span className="tabular-nums">
+                  Showing {customerPage * DIRECTORY_PAGE_SIZE + 1}–
+                  {Math.min((customerPage + 1) * DIRECTORY_PAGE_SIZE, customerTotal)} of{' '}
+                  {customerTotal} customers (Page {customerPage + 1} of {customerTotalPages})
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={customerPage === 0 || loading}
+                    onClick={() => setCustomerPage((p) => Math.max(0, p - 1))}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-neutral-300 bg-white font-display font-semibold text-neutral-800 hover:bg-neutral-50 disabled:opacity-40 cursor-pointer"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={customerPage + 1 >= customerTotalPages || loading}
+                    onClick={() => setCustomerPage((p) => Math.min(customerTotalPages - 1, p + 1))}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-neutral-300 bg-white font-display font-semibold text-neutral-800 hover:bg-neutral-50 disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -767,6 +1001,33 @@ export default function AdminVisitorCustomer360Page() {
                 </tbody>
               </table>
             </div>
+            {visitorTotal > DIRECTORY_PAGE_SIZE && (
+              <div className="px-4 py-3 border-t border-neutral-200 flex items-center justify-between gap-3 text-xs font-body text-neutral-600">
+                <span className="tabular-nums">
+                  Showing {visitorPage * DIRECTORY_PAGE_SIZE + 1}–
+                  {Math.min((visitorPage + 1) * DIRECTORY_PAGE_SIZE, visitorTotal)} of{' '}
+                  {visitorTotal} visitors (Page {visitorPage + 1} of {visitorTotalPages})
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={visitorPage === 0 || loading}
+                    onClick={() => setVisitorPage((p) => Math.max(0, p - 1))}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-neutral-300 bg-white font-display font-semibold text-neutral-800 hover:bg-neutral-50 disabled:opacity-40 cursor-pointer"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={visitorPage + 1 >= visitorTotalPages || loading}
+                    onClick={() => setVisitorPage((p) => Math.min(visitorTotalPages - 1, p + 1))}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-neutral-300 bg-white font-display font-semibold text-neutral-800 hover:bg-neutral-50 disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Visitor Detail Modal */}
@@ -785,6 +1046,7 @@ export default function AdminVisitorCustomer360Page() {
                     onClick={() => {
                       setSelectedVisitorId(null);
                       setVisitorDetail(null);
+                      setVisitorLocationHistory(null);
                     }}
                     className="p-2 rounded-lg text-neutral-500 hover:bg-neutral-100 cursor-pointer"
                   >
@@ -814,6 +1076,76 @@ export default function AdminVisitorCustomer360Page() {
                         >
                           Open Customer 360
                         </Link>
+                      </div>
+                    )}
+
+                    {/* Permission-Safe Visitor Location Intelligence Summary */}
+                    {visitorLocationHistory && (
+                      <div className="p-4 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-display font-bold uppercase tracking-wider text-neutral-700 flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-[#E85D3F]" />
+                            Location Intelligence Summary
+                          </h4>
+                          <span className="text-[11px] font-display font-semibold px-2 py-0.5 rounded bg-white border border-neutral-200 text-neutral-700">
+                            GPS Consent: {visitorLocationHistory.consent?.status || 'NOT_ASKED'}
+                          </span>
+                        </div>
+
+                        {visitorLocationHistory.observations.length === 0 ? (
+                          <p className="text-xs text-neutral-500">
+                            No geographic origin or GPS observations recorded for this visitor.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-3 text-xs">
+                            <div>
+                              <div className="text-[11px] text-neutral-500">Latest Observed Origin</div>
+                              <div className="font-medium text-neutral-900">
+                                {[
+                                  visitorLocationHistory.observations[0].city,
+                                  visitorLocationHistory.observations[0].regionName,
+                                  visitorLocationHistory.observations[0].countryName,
+                                ]
+                                  .filter(Boolean)
+                                  .join(', ') || 'Unavailable'}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-neutral-500">Nearest Kolkata Corridor</div>
+                              <div className="font-medium text-neutral-900">
+                                {visitorLocationHistory.observations[0].nearestLocationName
+                                  ? `${visitorLocationHistory.observations[0].nearestLocationName}${
+                                      visitorLocationHistory.observations[0].nearestDistanceKm !== null
+                                        ? ` (${visitorLocationHistory.observations[0].nearestDistanceKm.toFixed(1)} km)`
+                                        : ''
+                                    }`
+                                  : 'Not mapped'}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-neutral-500">Observations Recorded</div>
+                              <div className="font-medium text-neutral-900 tabular-nums">
+                                {visitorLocationHistory.observations.length} observation(s)
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-neutral-500">Precise GPS Access</div>
+                              {visitorLocationHistory.canViewPreciseCoordinates ? (
+                                <div className="font-mono text-[11px] text-neutral-800">
+                                  {visitorLocationHistory.observations[0].preciseLatitude !== null &&
+                                  visitorLocationHistory.observations[0].preciseLongitude !== null
+                                    ? `${visitorLocationHistory.observations[0].preciseLatitude.toFixed(4)}, ${visitorLocationHistory.observations[0].preciseLongitude.toFixed(4)}`
+                                    : 'No active precise GPS'}
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-amber-700 font-medium inline-flex items-center gap-1">
+                                  <Lock className="w-3 h-3" />
+                                  Redacted for Role
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -885,6 +1217,16 @@ export default function AdminVisitorCustomer360Page() {
           )}
         </div>
       )}
+        </>
+      )}
     </div>
+  );
+}
+
+export default function AdminVisitorCustomer360Page() {
+  return (
+    <Suspense fallback={<AdminLoadingState message="Loading Intelligence Workspace..." />}>
+      <AdminVisitorCustomer360Content />
+    </Suspense>
   );
 }

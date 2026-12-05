@@ -22,6 +22,9 @@ export function ActiveFilterChips({ mode, locations = [] }: ActiveFilterChipsPro
 
   const query = activeSearchParams.get('q') || activeSearchParams.get('query');
   const location = activeSearchParams.get('location');
+  const nearMeRaw = (activeSearchParams.get('nearMe') || '').toLowerCase();
+  const isNearMe = nearMeRaw === 'true' || nearMeRaw === '1' || nearMeRaw === 'gps' || nearMeRaw === 'approx';
+  const radiusKm = activeSearchParams.get('radiusKm');
   const bedroomCount = activeSearchParams.get('bedroomCount') || activeSearchParams.get('bhk');
   const propertyType = activeSearchParams.get('propertyType') || activeSearchParams.get('typology');
   const minPrice = activeSearchParams.get('minPrice');
@@ -78,7 +81,16 @@ export function ActiveFilterChips({ mode, locations = [] }: ActiveFilterChipsPro
     });
   }
 
-  if (location && locationLabel) {
+  if (isNearMe) {
+    const nearLabel = nearMeRaw === 'approx'
+      ? `Near approximate location${radiusKm ? ` (${radiusKm} km)` : ''}`
+      : `Near your current location${radiusKm ? ` (${radiusKm} km)` : ''}`;
+    chips.push({
+      key: 'nearMe',
+      label: nearLabel,
+      removeKeys: ['nearMe', 'radiusKm'],
+    });
+  } else if (location && locationLabel) {
     chips.push({
       key: 'location',
       label: locationLabel,
@@ -133,6 +145,9 @@ export function ActiveFilterChips({ mode, locations = [] }: ActiveFilterChipsPro
   const removeFilter = (keysToRemove: string[]) => {
     const params = new URLSearchParams(activeSearch);
     keysToRemove.forEach(k => params.delete(k));
+    if (keysToRemove.includes('nearMe') && (params.get('sort') || '').toUpperCase() === 'NEAREST') {
+      params.delete('sort');
+    }
     params.delete('page'); // Reset to first page
     const qs = params.toString();
     navigate(qs ? `${pathname}?${qs}` : pathname, {
@@ -144,7 +159,7 @@ export function ActiveFilterChips({ mode, locations = [] }: ActiveFilterChipsPro
   const clearAllFilters = () => {
     const params = new URLSearchParams();
     const sort = activeSearchParams.get('sort');
-    if (sort) params.set('sort', sort); // preserve sort
+    if (sort && sort.toUpperCase() !== 'NEAREST') params.set('sort', sort); // preserve non-proximity sort
     const qs = params.toString();
     navigate(qs ? `${pathname}?${qs}` : pathname, {
       source: 'filter',

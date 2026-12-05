@@ -236,6 +236,18 @@ export class InMemorySavedItemRepository implements SavedItemRepository {
     return results.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 
+  async listByCustomerIds(customerIds: string[]): Promise<SavedItem[]> {
+    if (customerIds.length === 0) return [];
+    const idSet = new Set(customerIds);
+    const results: SavedItem[] = [];
+    for (const item of this.items.values()) {
+      if (idSet.has(item.customerId)) {
+        results.push({ ...item });
+      }
+    }
+    return results.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
   async create(data: Omit<SavedItem, 'id' | 'createdAt'> & { id?: string }): Promise<SavedItem> {
     const existing = await this.findByCustomerAndResource(
       data.customerId,
@@ -330,6 +342,18 @@ export class InMemoryRecentlyViewedRepository implements RecentlyViewedRepositor
       .slice(0, limit);
   }
 
+  async listByCustomerIds(customerIds: string[]): Promise<RecentlyViewed[]> {
+    if (customerIds.length === 0) return [];
+    const idSet = new Set(customerIds);
+    const results: RecentlyViewed[] = [];
+    for (const v of this.views.values()) {
+      if (idSet.has(v.customerId)) {
+        results.push({ ...v });
+      }
+    }
+    return results.sort((a, b) => b.lastViewedAt.getTime() - a.lastViewedAt.getTime());
+  }
+
   async recordView(
     customerId: string,
     resourceType: SavedItemResourceType,
@@ -396,6 +420,16 @@ export class InMemoryCustomerPreferenceRepository implements CustomerPreferenceR
   async findByCustomerId(customerId: string): Promise<CustomerPreferences | null> {
     const p = this.prefs.get(customerId);
     return p ? { ...p } : null;
+  }
+
+  async findByCustomerIds(customerIds: string[]): Promise<CustomerPreferences[]> {
+    if (customerIds.length === 0) return [];
+    const results: CustomerPreferences[] = [];
+    for (const cid of customerIds) {
+      const p = this.prefs.get(cid);
+      if (p) results.push({ ...p });
+    }
+    return results;
   }
 
   async upsert(customerId: string, data: Partial<CustomerPreferences>): Promise<CustomerPreferences> {
@@ -467,6 +501,18 @@ export class InMemoryProjectWatchRepository implements ProjectWatchRepository {
     const res: ProjectWatch[] = [];
     for (const w of this.watches.values()) {
       if (w.customerId === customerId) {
+        res.push({ ...w });
+      }
+    }
+    return res;
+  }
+
+  async listByCustomerIds(customerIds: string[]): Promise<ProjectWatch[]> {
+    if (customerIds.length === 0) return [];
+    const idSet = new Set(customerIds);
+    const res: ProjectWatch[] = [];
+    for (const w of this.watches.values()) {
+      if (idSet.has(w.customerId)) {
         res.push({ ...w });
       }
     }
@@ -552,6 +598,18 @@ export class InMemoryLocationWatchRepository implements LocationWatchRepository 
     const res: LocationWatch[] = [];
     for (const w of this.watches.values()) {
       if (w.customerId === customerId) {
+        res.push({ ...w });
+      }
+    }
+    return res;
+  }
+
+  async listByCustomerIds(customerIds: string[]): Promise<LocationWatch[]> {
+    if (customerIds.length === 0) return [];
+    const idSet = new Set(customerIds);
+    const res: LocationWatch[] = [];
+    for (const w of this.watches.values()) {
+      if (idSet.has(w.customerId)) {
         res.push({ ...w });
       }
     }

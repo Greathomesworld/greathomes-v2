@@ -5,11 +5,14 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCustomerAuth } from '../customer/CustomerAuthContext';
 import { useVisitorTelemetry } from '../telemetry/VisitorTelemetryProvider';
+import { useLocationIntelligence } from '../location/LocationIntelligenceContext';
 
 export function Footer() {
   const pathname = usePathname();
   const { customer, openAuthModal } = useCustomerAuth();
   const { optedOut, setOptOut } = useVisitorTelemetry();
+  const { context: locationContext, activeCoords, openGpsConsentModal, revokeGps } =
+    useLocationIntelligence();
 
   if (pathname?.startsWith('/admin')) {
     return null;
@@ -171,6 +174,37 @@ export function Footer() {
                 >
                   {optedOut ? 'Discovery Analytics: Off' : 'Discovery Analytics: On'}
                 </button>
+              </li>
+              <li>
+                {optedOut ? (
+                  <Link
+                    href="/nearby"
+                    prefetch={false}
+                    className="hover:text-white transition-colors text-white/70"
+                  >
+                    Nearby Properties (Area Mode)
+                  </Link>
+                ) : activeCoords || locationContext?.gpsConsent?.status === 'GRANTED' ? (
+                  <button
+                    type="button"
+                    data-testid="footer-location-manage-btn"
+                    onClick={() => revokeGps('ACCOUNT_PREFERENCES')}
+                    className="hover:text-white transition-colors text-left font-body cursor-pointer text-white/70"
+                    title="Stop sharing browser GPS and clear stored precise coordinates"
+                  >
+                    Location: GPS Active (Turn Off)
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="footer-location-enable-btn"
+                    onClick={() => openGpsConsentModal('FIND_NEAR_ME')}
+                    className="hover:text-white transition-colors text-left font-body cursor-pointer text-white/70"
+                    title="Enable browser GPS to rank nearby Kolkata properties"
+                  >
+                    Location: Enable Nearby GPS
+                  </button>
+                )}
               </li>
             </ul>
           </div>

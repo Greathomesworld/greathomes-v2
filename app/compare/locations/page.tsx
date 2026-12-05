@@ -6,6 +6,7 @@ import { LocationComparisonEmpty } from '@/src/components/location-comparison/Lo
 import Link from 'next/link';
 import { AlertCircle, ArrowLeft } from 'lucide-react';
 import { LocationComparisonSkeleton } from '@/src/components/comparison/CompareSkeletons';
+import { CompareTelemetryTracker } from '@/src/components/comparison/CompareTelemetryTracker';
 
 export const metadata: Metadata = {
   title: 'Compare Locations | Great Homes Kolkata',
@@ -70,7 +71,17 @@ async function CompareLocationsContent({ searchParams }: CompareLocationsPagePro
     );
   }
 
-  return <LocationComparisonView initialData={result.data} />;
+  return (
+    <>
+      <CompareTelemetryTracker
+        mode="LOCATIONS"
+        idsKey={locationsParam}
+        itemCount={result.data.locations?.length || locationsParam.split(',').length}
+        pagePath="/compare/locations"
+      />
+      <LocationComparisonView initialData={result.data} />
+    </>
+  );
 }
 
 export default function CompareLocationsPage(props: CompareLocationsPageProps) {

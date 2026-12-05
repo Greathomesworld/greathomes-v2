@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyCustomerAuth } from '@/src/domain/customer/customerAuth';
 import { customerService } from '@/src/domain/customer/services/customerService';
+import { customerIntelligenceService } from '@/src/domain/visitorIntelligence/services/customerIntelligenceService';
+import { isOptedOutRequest } from '@/src/domain/visitorIntelligence/validation';
+import { schedulePostResponseTask } from '@/src/lib/postResponse';
 import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/requestContext';
 
 export async function GET(req: NextRequest) {
@@ -53,6 +56,42 @@ export async function PUT(req: NextRequest) {
       newLaunchAlerts: body.newLaunchAlerts,
       priceDropAlerts: body.priceDropAlerts,
     });
+
+    if (!isOptedOutRequest(req)) {
+      const customerId = auth.customerId;
+      const { ipAddress } = extractRequestContext(req);
+      const telemetryHeaders = new Headers();
+      const ua = req.headers.get('user-agent');
+      if (ua) telemetryHeaders.set('user-agent', ua);
+      const cookieHdr = req.headers.get('cookie');
+      if (cookieHdr) telemetryHeaders.set('cookie', cookieHdr);
+      const snapshotReq = new Request(req.url, { headers: telemetryHeaders });
+
+      schedulePostResponseTask(async () => {
+        await customerIntelligenceService.ingestEvent(
+          snapshotReq,
+          {
+            eventType: 'PREFERENCES_UPDATED',
+            pagePath: '/account/preferences',
+            entityType: 'PAGE',
+            clientEventId: `PREF_UPD:${customerId}:${Math.floor(Date.now() / 5000)}`,
+            metadata: {
+              preferredMode: updated.preferredMode,
+              preferredLocationsCount: Array.isArray(updated.preferredLocations)
+                ? updated.preferredLocations.length
+                : 0,
+              preferredBhkCount: Array.isArray(updated.preferredBhk)
+                ? updated.preferredBhk.length
+                : 0,
+              budgetMin: updated.budgetMin ?? null,
+              budgetMax: updated.budgetMax ?? null,
+            },
+          },
+          customerId,
+          ipAddress
+        );
+      }, 'preferences-telemetry');
+    }
 
     const response = NextResponse.json({ success: true, preferences: updated });
     return withCorrelationHeaders(response, requestId);

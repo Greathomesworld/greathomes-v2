@@ -242,6 +242,33 @@ export class RentalListingRepositoryPostgres implements RentalListingRepository 
     });
   }
 
+  async findByIds(ids: string[]): Promise<RentalListing[]> {
+    const validIds = Array.from(
+      new Set(ids.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+    );
+    if (validIds.length === 0) return [];
+
+    const db = this.requireDb();
+    return runWithPersistenceGuard('Rental listing', async () => {
+      try {
+        const rows = await this.selectColumns(db)
+          .from(rentalListings)
+          .where(inArray(rentalListings.id, validIds));
+        return rows.map((r: any) => this.mapRowToEntity(r));
+      } catch (err) {
+        if (this.phase1ColumnsAvailable && isMissingPhase1ListingColumnError(err)) {
+          this.phase1ColumnsAvailable = false;
+          const rows = await db
+            .select(legacyRentalSelection)
+            .from(rentalListings)
+            .where(inArray(rentalListings.id, validIds));
+          return rows.map((r: any) => this.mapRowToEntity(r));
+        }
+        throw err;
+      }
+    });
+  }
+
   async findBySlug(slug: string): Promise<RentalListing | null> {
     const db = this.requireDb();
     return runWithPersistenceGuard('Rental listing', async () => {
@@ -313,9 +340,21 @@ export class RentalListingRepositoryPostgres implements RentalListingRepository 
     });
   }
 
+  private normalizeUuidList(ids?: string[]): string[] {
+    if (!ids) return [];
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    return Array.from(new Set(ids.filter((id) => typeof id === 'string' && uuidRegex.test(id))));
+  }
+
   private buildWhereConditions(filter?: RentalListingFilter) {
     const conditions = [];
     if (filter?.projectId) conditions.push(eq(rentalListings.projectId, filter.projectId));
+    if (filter?.locationIds !== undefined) {
+      const validLocIds = this.normalizeUuidList(filter.locationIds);
+      if (validLocIds.length > 0) {
+        conditions.push(inArray(rentalListings.locationId, validLocIds));
+      }
+    }
     if (filter?.lifecycleStatus) conditions.push(eq(rentalListings.lifecycleStatus, filter.lifecycleStatus));
     if (filter?.verificationStatus) conditions.push(eq(rentalListings.verificationStatus, filter.verificationStatus));
     if (filter?.listingPartyType) conditions.push(eq(rentalListings.listingPartyType, filter.listingPartyType));
@@ -375,6 +414,9 @@ export class RentalListingRepositoryPostgres implements RentalListingRepository 
   }
 
   async findAll(filter?: RentalListingFilter): Promise<RentalListing[]> {
+    if (filter?.locationIds !== undefined && this.normalizeUuidList(filter.locationIds).length === 0) {
+      return [];
+    }
     const db = this.requireDb();
     return runWithPersistenceGuard('Rental listing', async () => {
       const executeFind = async () => {

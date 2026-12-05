@@ -12,6 +12,7 @@ import { AdminPagination } from '@/src/components/admin/AdminPagination';
 import { AdminLoadingState } from '@/src/components/admin/AdminLoadingState';
 import { AdminErrorState } from '@/src/components/admin/AdminErrorState';
 import { AdminEmptyState } from '@/src/components/admin/AdminEmptyState';
+import { useAdminAuth } from '@/src/components/admin/AdminAuthProvider';
 import { getAdminHeaders } from '@/src/lib/adminAuth';
 import { EnquiryEntity, EnquiryPriority, EnquiryStatus } from '@/src/domain/enquiry/entities/enquiryEntity';
 import { AdminEnquiryMetricsDto } from '@/src/domain/enquiry/dto/enquiryDto';
@@ -37,10 +38,14 @@ import {
   Flame,
   CheckCircle,
   HelpCircle,
+  Users,
 } from 'lucide-react';
 
 export default function AdminEnquiriesPage() {
   const router = useRouter();
+  const { hasCapability } = useAdminAuth();
+  const canAssign = hasCapability('enquiry.assign') || hasCapability('MANAGE_ENQUIRIES');
+  const canReadCustomer360 = hasCapability('customer_intelligence.read');
 
   const [enquiries, setEnquiries] = useState<EnquiryEntity[]>([]);
   const [metrics, setMetrics] = useState<AdminEnquiryMetricsDto | null>(null);
@@ -268,15 +273,30 @@ export default function AdminEnquiriesPage() {
     },
     {
       header: 'Actions',
-      cell: (item) => (
-        <Link
-          href={`/admin/enquiries/${item.id}`}
-          className="inline-flex items-center gap-1.5 text-xs font-bold text-terracotta hover:text-terracotta-dark bg-terracotta/5 hover:bg-terracotta/10 px-3 py-1.5 rounded-lg border border-terracotta/20 transition-colors font-display"
-        >
-          <span>View</span>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </Link>
-      ),
+      cell: (item) => {
+        const linkedCustomerId = item.customerId || item.metadata?.customerId;
+        return (
+          <div className="flex items-center gap-1.5">
+            {canReadCustomer360 && linkedCustomerId && (
+              <Link
+                href={`/admin/intelligence/customers/${linkedCustomerId}`}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-neutral-700 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 px-2.5 py-1.5 rounded-lg border border-neutral-200 transition-colors font-display"
+                title="Open Customer 360"
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>360</span>
+              </Link>
+            )}
+            <Link
+              href={`/admin/enquiries/${item.id}`}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-terracotta hover:text-terracotta-dark bg-terracotta/5 hover:bg-terracotta/10 px-3 py-1.5 rounded-lg border border-terracotta/20 transition-colors font-display"
+            >
+              <span>View</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        );
+      },
     },
   ];
 
@@ -415,18 +435,20 @@ export default function AdminEnquiriesPage() {
               </div>
 
               {/* Assignment Filter */}
-              <div className="flex items-center gap-1.5 text-xs text-neutral-600 font-display">
-                <span>Assigned:</span>
-                <select
-                  value={assignedFilter}
-                  onChange={(e) => handleFilterChange(setAssignedFilter, e.target.value)}
-                  className="bg-neutral-50 border border-neutral-200 rounded-lg px-2.5 py-1.5 text-xs font-display focus:outline-none focus:ring-1 focus:ring-terracotta"
-                >
-                  <option value="ALL">All Staff</option>
-                  <option value="UNASSIGNED">Unassigned</option>
-                  <option value="ASSIGNED">Assigned</option>
-                </select>
-              </div>
+              {canAssign && (
+                <div className="flex items-center gap-1.5 text-xs text-neutral-600 font-display">
+                  <span>Assigned:</span>
+                  <select
+                    value={assignedFilter}
+                    onChange={(e) => handleFilterChange(setAssignedFilter, e.target.value)}
+                    className="bg-neutral-50 border border-neutral-200 rounded-lg px-2.5 py-1.5 text-xs font-display focus:outline-none focus:ring-1 focus:ring-terracotta"
+                  >
+                    <option value="ALL">All Staff</option>
+                    <option value="UNASSIGNED">Unassigned</option>
+                    <option value="ASSIGNED">Assigned</option>
+                  </select>
+                </div>
+              )}
 
               {/* Date Filter */}
               <div className="flex items-center gap-1.5 text-xs text-neutral-600 font-display">
@@ -561,13 +583,24 @@ export default function AdminEnquiriesPage() {
                     <div className="text-neutral-500 font-mono text-[11px]">
                       {item.createdAt ? new Date(item.createdAt).toLocaleDateString('en-IN') : 'Recent'}
                     </div>
-                    <Link
-                      href={`/admin/enquiries/${item.id}`}
-                      className="inline-flex items-center gap-1 text-xs font-bold text-terracotta font-display"
-                    >
-                      <span>Manage</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
+                    <div className="flex items-center gap-2.5">
+                      {canReadCustomer360 && (item.customerId || item.metadata?.customerId) && (
+                        <Link
+                          href={`/admin/intelligence/customers/${item.customerId || item.metadata?.customerId}`}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-neutral-700 font-display"
+                        >
+                          <Users className="h-3 w-3" />
+                          <span>360</span>
+                        </Link>
+                      )}
+                      <Link
+                        href={`/admin/enquiries/${item.id}`}
+                        className="inline-flex items-center gap-1 text-xs font-bold text-terracotta font-display"
+                      >
+                        <span>Manage</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
                   </div>
                 </div>
               ))}

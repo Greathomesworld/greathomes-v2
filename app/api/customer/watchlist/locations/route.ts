@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyCustomerAuth } from '@/src/domain/customer/customerAuth';
 import { watchlistService } from '@/src/domain/customer/services/watchlistService';
+import { buyingIntentService } from '@/src/domain/visitorIntelligence/services/buyingIntentService';
+import { schedulePostResponseTask } from '@/src/lib/postResponse';
 import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/requestContext';
 
 export async function GET(req: NextRequest) {
@@ -52,7 +54,23 @@ export async function POST(req: NextRequest) {
       return withCorrelationHeaders(response, requestId);
     }
 
-    const watch = await watchlistService.watchLocation(auth.customerId, locationId, enabled !== false);
+    const isEnabled = enabled !== false;
+    const watch = await watchlistService.watchLocation(auth.customerId, locationId, isEnabled);
+    if (isEnabled) {
+      const customerId = auth.customerId;
+      schedulePostResponseTask(async () => {
+        await buyingIntentService.upsertDerivedInterestSignal({
+          customerId,
+          interestType: 'LOCATION',
+          locationId,
+          title: locationId,
+          priority: 45,
+          evidenceSource: 'LOCATION_WATCHED',
+          evidenceDetail: 'Customer enabled location micro-market watch',
+        });
+      }, 'location-watch-interest-signal');
+    }
+
     const response = NextResponse.json({ success: true, watch }, { status: 201 });
     return withCorrelationHeaders(response, requestId);
   } catch (error: any) {

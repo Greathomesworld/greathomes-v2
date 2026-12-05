@@ -35,6 +35,7 @@ export interface SavedItemRepository {
     resourceId: string
   ): Promise<SavedItem | null>;
   listByCustomer(customerId: string, resourceType?: SavedItemResourceType): Promise<SavedItem[]>;
+  listByCustomerIds(customerIds: string[]): Promise<SavedItem[]>;
   create(data: Omit<SavedItem, 'id' | 'createdAt'> & { id?: string }): Promise<SavedItem>;
   delete(id: string, customerId: string): Promise<boolean>;
   deleteByResource(
@@ -56,6 +57,7 @@ export interface RecentlyViewedRepository {
     resourceId: string
   ): Promise<RecentlyViewed | null>;
   listByCustomer(customerId: string, limit?: number): Promise<RecentlyViewed[]>;
+  listByCustomerIds(customerIds: string[]): Promise<RecentlyViewed[]>;
   recordView(
     customerId: string,
     resourceType: SavedItemResourceType,
@@ -67,6 +69,7 @@ export interface RecentlyViewedRepository {
 
 export interface CustomerPreferenceRepository {
   findByCustomerId(customerId: string): Promise<CustomerPreferences | null>;
+  findByCustomerIds(customerIds: string[]): Promise<CustomerPreferences[]>;
   upsert(customerId: string, data: Partial<CustomerPreferences>): Promise<CustomerPreferences>;
 }
 
@@ -74,6 +77,7 @@ export interface ProjectWatchRepository {
   findById(id: string): Promise<ProjectWatch | null>;
   findByCustomerAndProject(customerId: string, projectId: string): Promise<ProjectWatch | null>;
   listByCustomer(customerId: string): Promise<ProjectWatch[]>;
+  listByCustomerIds(customerIds: string[]): Promise<ProjectWatch[]>;
   listByProject(projectId: string): Promise<ProjectWatch[]>;
   create(data: Omit<ProjectWatch, 'id' | 'createdAt' | 'updatedAt' | 'enabled'> & { id?: string; enabled?: boolean }): Promise<ProjectWatch>;
   update(id: string, customerId: string, data: Partial<ProjectWatch>): Promise<ProjectWatch | null>;
@@ -85,6 +89,7 @@ export interface LocationWatchRepository {
   findById(id: string): Promise<LocationWatch | null>;
   findByCustomerAndLocation(customerId: string, locationId: string): Promise<LocationWatch | null>;
   listByCustomer(customerId: string): Promise<LocationWatch[]>;
+  listByCustomerIds(customerIds: string[]): Promise<LocationWatch[]>;
   listByLocation(locationId: string): Promise<LocationWatch[]>;
   create(data: Omit<LocationWatch, 'id' | 'createdAt' | 'updatedAt' | 'enabled'> & { id?: string; enabled?: boolean }): Promise<LocationWatch>;
   update(id: string, customerId: string, data: Partial<LocationWatch>): Promise<LocationWatch | null>;

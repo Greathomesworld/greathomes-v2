@@ -532,7 +532,8 @@ async function main() {
     assert.equal(report.summary.databaseConnectionStatus, 'CONNECTED_READ_ONLY');
     assert.equal(report.targetIdentity.databaseName, 'greathomes-production');
     assert.equal(report.migrationLedger.recordedCount, 8);
-    assert.equal(report.migrationLedger.journalCount, 15);
+    assert.equal(report.migrationLedger.journalCount, migrations.length);
+    assert.equal(migrations.length, 17);
     assert.equal(report.migration0013IndexDetail.exists, false);
     assert.equal(report.dataIntegrity.invalidBhk, 0);
     assert.equal(report.dataIntegrity.nullBhk, 1);

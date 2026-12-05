@@ -233,9 +233,17 @@ export class SearchParser {
     }
 
     // 6. Entity Specific Extraction & Typo Corrections
-    // Check Developer
+    // Check Developer (explicit known brands or "projects by <developer>" phrasing)
     if (/\bmerlin\b/.test(normalized)) {
       intent.developerQuery = 'Merlin';
+    } else {
+      const byDevMatch = normalized.match(/\b(?:projects?|flats?|homes?|apartments?)\s+by\s+([a-z0-9\s]{2,40})$/);
+      if (byDevMatch && byDevMatch[1]) {
+        const cleanedDev = byDevMatch[1].replace(/\b(in|near|at|kolkata)\b.*$/, '').trim();
+        if (cleanedDev.length >= 2) {
+          intent.developerQuery = cleanedDev;
+        }
+      }
     }
 
     // Check Location & Aliases
@@ -244,18 +252,42 @@ export class SearchParser {
     } else if (/\b(new\s*town|newtown|newtowm)\b/.test(normalized)) {
       // "Newtowm" typo resolves to canonical "New Town"
       intent.locationQuery = 'New Town';
+    } else if (/\b(em\s*bypass|e\.\s*m\.\s*bypass|eastern\s*metropolitan\s*bypass)\b/.test(normalized)) {
+      intent.locationQuery = 'EM Bypass';
+    } else if (/\bsouthern\s*bypass\b/.test(normalized)) {
+      intent.locationQuery = 'Southern Bypass';
     } else if (/\bsalt\s*lake\b/.test(normalized)) {
       intent.locationQuery = 'Salt Lake';
-    } else if (/\bkolkata\b/.test(normalized)) {
-      intent.locationQuery = 'Kolkata';
     } else if (/\b(sector\s*v|sector\s*5)\b/.test(normalized)) {
       intent.locationQuery = 'Sector V';
-    } else if (/\baction\s*area\s*1\b/.test(normalized)) {
-      intent.locationQuery = 'Action Area 1';
-    } else if (/\baction\s*area\s*2\b/.test(normalized)) {
-      intent.locationQuery = 'Action Area 2';
-    } else if (/\baction\s*area\s*3\b/.test(normalized)) {
-      intent.locationQuery = 'Action Area 3';
+    } else if (/\baction\s*area\s*(?:1|i)\b/.test(normalized)) {
+      intent.locationQuery = 'Action Area I';
+    } else if (/\baction\s*area\s*(?:2|ii)\b/.test(normalized)) {
+      intent.locationQuery = 'Action Area II';
+    } else if (/\baction\s*area\s*(?:3|iii)\b/.test(normalized)) {
+      intent.locationQuery = 'Action Area III';
+    } else if (/\btollygunge\b/.test(normalized)) {
+      intent.locationQuery = 'Tollygunge';
+    } else if (/\bballygunge\b/.test(normalized)) {
+      intent.locationQuery = 'Ballygunge';
+    } else if (/\bbehala\b/.test(normalized)) {
+      intent.locationQuery = 'Behala';
+    } else if (/\bjadavpur\b/.test(normalized)) {
+      intent.locationQuery = 'Jadavpur';
+    } else if (/\bgaria\b/.test(normalized)) {
+      intent.locationQuery = 'Garia';
+    } else if (/\bdum\s*dum\b/.test(normalized)) {
+      intent.locationQuery = 'Dum Dum';
+    } else if (/\bmadhyamgram\b/.test(normalized)) {
+      intent.locationQuery = 'Madhyamgram';
+    } else if (/\bbarasat\b/.test(normalized)) {
+      intent.locationQuery = 'Barasat';
+    } else if (/\balipore\b/.test(normalized)) {
+      intent.locationQuery = 'Alipore';
+    } else if (/\bhowrah\b/.test(normalized)) {
+      intent.locationQuery = 'Howrah';
+    } else if (/\bkolkata\b/.test(normalized)) {
+      intent.locationQuery = 'Kolkata';
     }
 
     // Check Project & Typo corrections
@@ -268,6 +300,12 @@ export class SearchParser {
       intent.confidence = 'HIGH';
     } else if (/\bmerlin\s*elements\b/.test(normalized)) {
       intent.projectQuery = 'Merlin Elements';
+      intent.confidence = 'HIGH';
+    } else if (/\bmerlin\s*niyasa\b/.test(normalized)) {
+      intent.projectQuery = 'Merlin Niyasa';
+      intent.confidence = 'HIGH';
+    } else if (/\bmerlin\s*serenia\b/.test(normalized)) {
+      intent.projectQuery = 'Merlin Serenia';
       intent.confidence = 'HIGH';
     } else if (/\bps\s*one10\b/.test(normalized)) {
       intent.projectQuery = 'PS One10';

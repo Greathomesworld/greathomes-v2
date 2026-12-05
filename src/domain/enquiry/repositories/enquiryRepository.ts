@@ -1,5 +1,5 @@
 import { EnquiryEntity, EnquiryPriority, EnquiryStatus } from '../entities/enquiryEntity';
-import { AdminEnquiryFilterDto, AdminEnquiryMetricsDto } from '../dto/enquiryDto';
+import { AdminEnquiryFilterDto, AdminEnquiryMetricsDto, AdminEnquiryMetricsFilterDto } from '../dto/enquiryDto';
 import { siteVisitRepository } from '../../../infrastructure/repositories/postgres/siteVisitRepositoryPostgres';
 import { EnquiryRepositoryPostgres } from '../../../infrastructure/repositories/postgres/enquiryRepositoryPostgres';
 import { getDb } from '../../../db/client';
@@ -46,6 +46,12 @@ export type AtomicRequirementsUpdateResult =
   | { outcome: 'NOT_FOUND' }
   | { outcome: 'STATE_LOCKED'; currentStatus: EnquiryStatus };
 
+export interface EnquiryCustomerBatchQuery {
+  customerIds: string[];
+  visitorIds?: string[];
+  buyerPhones10?: string[];
+}
+
 export interface EnquiryRepository {
   create(data: EnquiryCreateInput): Promise<EnquiryEntity>;
   createIdempotent(
@@ -57,6 +63,7 @@ export interface EnquiryRepository {
   findByIdempotencyKey(idempotencyKey: string): Promise<EnquiryEntity | null>;
   findById(id: string): Promise<EnquiryEntity | null>;
   list(filter?: AdminEnquiryFilterDto): Promise<{ items: EnquiryEntity[]; total: number }>;
+  listForCustomers(query: EnquiryCustomerBatchQuery): Promise<EnquiryEntity[]>;
   update(id: string, data: Partial<Omit<EnquiryEntity, 'id' | 'createdAt' | 'updatedAt'>>): Promise<EnquiryEntity | null>;
   rotateContinuationTokenAtomic?(
     id: string,
@@ -68,7 +75,7 @@ export interface EnquiryRepository {
     evaluator: (locked: EnquiryEntity) => AtomicRequirementsUpdatePayload
   ): Promise<AtomicRequirementsUpdateResult>;
   delete(id: string): Promise<boolean>;
-  getMetrics(): Promise<AdminEnquiryMetricsDto>;
+  getMetrics(filter?: AdminEnquiryMetricsFilterDto): Promise<AdminEnquiryMetricsDto>;
 }
 
 const globalForEnquiries = globalThis as unknown as {
@@ -233,9 +240,12 @@ export class EnquiryRepositoryMemory implements EnquiryRepository {
     if (index === -1) return null;
 
     const existing = this.enquiries[index];
+    const definedUpdates = Object.fromEntries(
+      Object.entries(data).filter(([, value]) => value !== undefined)
+    ) as Partial<Omit<EnquiryEntity, 'id' | 'createdAt' | 'updatedAt'>>;
     const updated: EnquiryEntity = {
       ...existing,
-      ...data,
+      ...definedUpdates,
       updatedAt: new Date(),
     };
     this.enquiries[index] = updated;
@@ -358,7 +368,9 @@ export class EnquiryRepositoryMemory implements EnquiryRepository {
     }
 
     if (filter?.assignedTo && filter.assignedTo !== 'ALL') {
-      if (filter.assignedTo === 'UNASSIGNED') {
+      if (filter.strictAssignedTo) {
+        result = result.filter(e => e.assignedTo === filter.assignedTo);
+      } else if (filter.assignedTo === 'UNASSIGNED') {
         result = result.filter(e => !e.assignedTo);
       } else if (filter.assignedTo === 'ASSIGNED') {
         result = result.filter(e => Boolean(e.assignedTo));
@@ -422,9 +434,35 @@ export class EnquiryRepositoryMemory implements EnquiryRepository {
     return { items, total };
   }
 
-  async getMetrics(): Promise<AdminEnquiryMetricsDto> {
+  async listForCustomers(query: EnquiryCustomerBatchQuery): Promise<EnquiryEntity[]> {
     assertEnquiryMemoryAllowed();
-    const total = this.enquiries.length;
+    const customerIdSet = new Set(query.customerIds.filter(Boolean));
+    const visitorIdSet = new Set((query.visitorIds || []).filter(Boolean));
+    const phone10Set = new Set((query.buyerPhones10 || []).map((p) => normalizeDigits(p)).filter(Boolean));
+    if (customerIdSet.size === 0 && visitorIdSet.size === 0 && phone10Set.size === 0) {
+      return [];
+    }
+    return this.enquiries
+      .filter((e) => {
+        if (e.customerId && customerIdSet.has(e.customerId)) return true;
+        if (e.metadata?.customerId && customerIdSet.has(e.metadata.customerId)) return true;
+        if (e.visitorId && visitorIdSet.has(e.visitorId)) return true;
+        if (e.metadata?.visitorId && visitorIdSet.has(e.metadata.visitorId)) return true;
+        if (phone10Set.size > 0 && e.buyerPhone) {
+          const d = normalizeDigits(e.buyerPhone);
+          if (d && phone10Set.has(d)) return true;
+        }
+        return false;
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  async getMetrics(filter?: AdminEnquiryMetricsFilterDto): Promise<AdminEnquiryMetricsDto> {
+    assertEnquiryMemoryAllowed();
+    const scoped = filter?.assignedTo
+      ? this.enquiries.filter((e) => e.assignedTo === filter.assignedTo)
+      : this.enquiries;
+    const total = scoped.length;
     let newCount = 0;
     let contactedCount = 0;
     let qualifiedCount = 0;
@@ -435,7 +473,7 @@ export class EnquiryRepositoryMemory implements EnquiryRepository {
     let closedCount = 0;
     let urgentCount = 0;
 
-    for (const e of this.enquiries) {
+    for (const e of scoped) {
       if (e.status === 'NEW' || e.status === 'RECEIVED') newCount++;
       if (e.status === 'CONTACTED') contactedCount++;
       if (e.status === 'QUALIFIED' || e.status === 'IN_REVIEW') qualifiedCount++;
@@ -604,6 +642,10 @@ export class GuardedEnquiryRepository implements EnquiryRepository {
     return runWithPersistenceGuard('Enquiry', () => this.resolveDelegate().list(filter));
   }
 
+  listForCustomers(query: EnquiryCustomerBatchQuery): Promise<EnquiryEntity[]> {
+    return runWithPersistenceGuard('Enquiry', () => this.resolveDelegate().listForCustomers(query));
+  }
+
   update(id: string, data: Partial<Omit<EnquiryEntity, 'id' | 'createdAt' | 'updatedAt'>>): Promise<EnquiryEntity | null> {
     return runWithPersistenceGuard('Enquiry', () => this.resolveDelegate().update(id, data));
   }
@@ -656,8 +698,8 @@ export class GuardedEnquiryRepository implements EnquiryRepository {
     return runWithPersistenceGuard('Enquiry', () => this.resolveDelegate().delete(id));
   }
 
-  getMetrics(): Promise<AdminEnquiryMetricsDto> {
-    return runWithPersistenceGuard('Enquiry', () => this.resolveDelegate().getMetrics());
+  getMetrics(filter?: AdminEnquiryMetricsFilterDto): Promise<AdminEnquiryMetricsDto> {
+    return runWithPersistenceGuard('Enquiry', () => this.resolveDelegate().getMetrics(filter));
   }
 }
 

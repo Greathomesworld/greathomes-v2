@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Sliders, Bell, Check, Loader2, Shield } from 'lucide-react';
+import Link from 'next/link';
+import { Sliders, Bell, Check, Loader2, Shield, Compass } from 'lucide-react';
 import { CustomerPreferencesDto } from '@/src/domain/customer/entities';
 import { useVisitorTelemetry } from '@/src/components/telemetry/VisitorTelemetryProvider';
+import { useLocationIntelligence } from '@/src/components/location/LocationIntelligenceContext';
 import { PreferencesPageSkeleton } from '@/src/components/account/AccountSkeletons';
 
 const POPULAR_LOCATIONS = [
@@ -31,6 +33,9 @@ const PROPERTY_TYPES = [
 
 export default function PreferencesPage() {
   const { optedOut, setOptOut } = useVisitorTelemetry();
+  const { context: locationContext, openGpsConsentModal, revokeGps } = useLocationIntelligence();
+  const [revokingGps, setRevokingGps] = useState(false);
+  const [gpsRevokedNotice, setGpsRevokedNotice] = useState(false);
   const [preferences, setPreferences] = useState<CustomerPreferencesDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -378,27 +383,99 @@ export default function PreferencesPage() {
             </h3>
           </div>
 
-          <div className="flex items-start justify-between gap-4 p-4 rounded-md bg-slate-50 border border-slate-200 font-body">
-            <div>
-              <span className="text-sm font-medium text-slate-900 block">
-                First-Party Property Discovery Telemetry
-              </span>
-              <span className="text-xs text-slate-500 block mt-0.5">
-                Helps remember your recently explored neighborhoods, configurations, and area-basis preferences. Turning this off clears unlinked anonymous browsing cookies and stops new telemetry collection.
-              </span>
+          <div className="space-y-3">
+            <div className="flex items-start justify-between gap-4 p-4 rounded-md bg-slate-50 border border-slate-200 font-body">
+              <div>
+                <span className="text-sm font-medium text-slate-900 block">
+                  First-Party Property Discovery Telemetry
+                </span>
+                <span className="text-xs text-slate-500 block mt-0.5">
+                  Helps remember your recently explored neighborhoods, configurations, and area-basis preferences. Turning this off clears unlinked anonymous browsing cookies and stops new telemetry collection.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOptOut(!optedOut)}
+                data-testid="telemetry-opt-out-toggle"
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md border shrink-0 transition-colors font-display cursor-pointer ${
+                  optedOut
+                    ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                    : 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                }`}
+              >
+                {optedOut ? 'Opted Out (Off)' : 'Enabled (Opt Out)'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setOptOut(!optedOut)}
-              data-testid="telemetry-opt-out-toggle"
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md border shrink-0 transition-colors font-display cursor-pointer ${
-                optedOut
-                  ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
-                  : 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
-              }`}
-            >
-              {optedOut ? 'Opted Out (Off)' : 'Enabled (Opt Out)'}
-            </button>
+
+            {/* GPS Location Consent & Immediate Revocation */}
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 p-4 rounded-md bg-slate-50 border border-slate-200 font-body">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Compass className="w-4 h-4 text-[#E85D3F] shrink-0" />
+                  <span className="text-sm font-medium text-slate-900">
+                    Browser GPS & Nearby Discovery Privacy
+                  </span>
+                </div>
+                <span className="text-xs text-slate-500 block mt-1">
+                  Status:{' '}
+                  <strong className="text-slate-800 font-display">
+                    {locationContext?.gpsConsent?.status === 'GRANTED'
+                      ? 'GPS Shared (Explicitly Granted)'
+                      : locationContext?.gpsConsent?.status === 'REVOKED'
+                      ? 'Revoked (Precise Coordinates Cleared)'
+                      : locationContext?.gpsConsent?.status === 'DENIED'
+                      ? 'Not Shared (Declined)'
+                      : 'Not Requested'}
+                  </strong>
+                  {' · '}Precise GPS data is automatically purged after 30 days (approximate region up to 180 days).
+                </span>
+                {gpsRevokedNotice && (
+                  <span className="text-xs text-emerald-700 font-medium block mt-1.5">
+                    GPS consent revoked and stored precise coordinates have been cleared.
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {locationContext?.gpsConsent?.status === 'GRANTED' ? (
+                  <button
+                    type="button"
+                    disabled={revokingGps}
+                    data-testid="revoke-gps-preferences-btn"
+                    onClick={async () => {
+                      setRevokingGps(true);
+                      const ok = await revokeGps('ACCOUNT_PREFERENCES');
+                      setRevokingGps(false);
+                      if (ok) setGpsRevokedNotice(true);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-md border bg-white text-red-700 border-red-200 hover:bg-red-50 transition-colors font-display cursor-pointer disabled:opacity-50"
+                  >
+                    {revokingGps ? 'Clearing…' : 'Revoke GPS & Clear Coordinates'}
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!optedOut && (
+                      <button
+                        type="button"
+                        data-testid="enable-gps-preferences-btn"
+                        onClick={() => {
+                          setGpsRevokedNotice(false);
+                          openGpsConsentModal('ACCOUNT_PREFERENCES');
+                        }}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 transition-colors font-display cursor-pointer"
+                      >
+                        Enable my location
+                      </button>
+                    )}
+                    <Link
+                      href="/nearby"
+                      className="px-3 py-1.5 text-xs font-semibold rounded-md border bg-white text-slate-800 border-slate-300 hover:bg-slate-100 transition-colors font-display"
+                    >
+                      Open Nearby Discovery
+                    </Link>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </div>
 

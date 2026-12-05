@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { sql } from 'drizzle-orm';
+import { getDbReady } from '@/src/db/client';
+import { verifyStaffCapability, hasCapability } from '@/src/domain/auth/capabilities';
+import { resolveScopedCrmAssignedToFilter } from '@/src/domain/enquiry/crmAccessControl';
 import { projectIntelligenceService } from '@/src/domain/projects/services/projectIntelligenceService';
 import { developerService } from '@/src/domain/developers/services/developerService';
 import { locationRepository } from '@/src/infrastructure/repositories/memory/locationRepositoryMemory';
@@ -20,7 +23,122 @@ export async function GET(req: NextRequest) {
   try {
     await ensureSeedData();
 
-    // Fetch real metrics in parallel across domain services
+    const canViewEnquiries =
+      Boolean(auth.role) &&
+      (hasCapability(auth.role!, 'VIEW_ENQUIRIES') || hasCapability(auth.role!, 'enquiry.read'));
+    const enquiryScope = resolveScopedCrmAssignedToFilter(auth);
+
+    const enquiryQueryPromise =
+      canViewEnquiries && enquiryScope.allowed
+        ? enquiryService
+            .getEnquiries({
+              limit: 10,
+              assignedTo: enquiryScope.assignedTo,
+              strictAssignedTo: enquiryScope.strictAssignedTo,
+            })
+            .catch(() => ({ items: [], total: 0 }))
+        : Promise.resolve({ items: [], total: 0 });
+
+    const db = await getDbReady();
+    if (db) {
+      const extractRows = (res: any): any[] => (Array.isArray(res) ? res : res?.rows || []);
+
+      const [
+        projectStatsRes,
+        developerCountRes,
+        locationCountRes,
+        resaleStatsRes,
+        rentalStatsRes,
+        draftProjectsRes,
+        pendingResaleRes,
+        enquiriesList,
+      ] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int AS projects_total,
+            COUNT(*) FILTER (WHERE is_published = true OR lifecycle_status = 'PUBLISHED')::int AS projects_published,
+            COUNT(*) FILTER (WHERE is_published = false OR lifecycle_status = 'DRAFT')::int AS projects_draft
+          FROM projects
+        `),
+        db.execute(sql`SELECT COUNT(*)::int AS total FROM developers`),
+        db.execute(sql`SELECT COUNT(*)::int AS total FROM locations`),
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int AS resale_total,
+            COUNT(*) FILTER (WHERE lifecycle_status IN ('DRAFT', 'SUBMITTED', 'UNDER_REVIEW'))::int AS resale_pending
+          FROM resale_listings
+        `),
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int AS rental_total,
+            COUNT(*) FILTER (WHERE lifecycle_status IN ('DRAFT', 'SUBMITTED', 'UNDER_REVIEW'))::int AS rental_pending
+          FROM rental_listings
+        `),
+        db.execute(sql`
+          SELECT
+            id,
+            name,
+            slug,
+            lifecycle_status AS "lifecycleStatus",
+            is_published AS "isPublished",
+            created_at AS "createdAt"
+          FROM projects
+          WHERE is_published = false OR lifecycle_status = 'DRAFT'
+          ORDER BY created_at DESC
+          LIMIT 5
+        `),
+        db.execute(sql`
+          SELECT
+            id,
+            slug,
+            configuration,
+            property_type AS "propertyType",
+            lifecycle_status AS "lifecycleStatus",
+            verification_status AS "verificationStatus",
+            created_at AS "createdAt"
+          FROM resale_listings
+          WHERE lifecycle_status <> 'PUBLISHED'
+          ORDER BY created_at DESC
+          LIMIT 5
+        `),
+        enquiryQueryPromise,
+      ]);
+
+      const projStats = extractRows(projectStatsRes)[0] || {};
+      const devStats = extractRows(developerCountRes)[0] || {};
+      const locStats = extractRows(locationCountRes)[0] || {};
+      const resaleStats = extractRows(resaleStatsRes)[0] || {};
+      const rentalStats = extractRows(rentalStatsRes)[0] || {};
+      const draftProjects = extractRows(draftProjectsRes);
+      const pendingResale = extractRows(pendingResaleRes);
+
+      const enquiryItems = Array.isArray(enquiriesList) ? enquiriesList : (enquiriesList?.items || []);
+      const enquiriesTotalCount = Array.isArray(enquiriesList)
+        ? enquiriesList.length
+        : (enquiriesList?.total ?? enquiryItems.length);
+
+      return NextResponse.json({
+        metrics: {
+          projectsTotal: Number(projStats.projects_total ?? 0),
+          projectsPublished: Number(projStats.projects_published ?? 0),
+          projectsDraft: Number(projStats.projects_draft ?? 0),
+          developersTotal: Number(devStats.total ?? 0),
+          locationsTotal: Number(locStats.total ?? 0),
+          resaleTotal: Number(resaleStats.resale_total ?? 0),
+          resalePending: Number(resaleStats.resale_pending ?? 0),
+          rentalTotal: Number(rentalStats.rental_total ?? 0),
+          rentalPending: Number(rentalStats.rental_pending ?? 0),
+          enquiriesTotal: enquiriesTotalCount,
+        },
+        attention: {
+          draftProjects,
+          pendingResale,
+        },
+        recentEnquiries: enquiryItems.slice(0, 5),
+      });
+    }
+
+    // Memory / test fallback
     const [
       projectsRes,
       developersRes,
@@ -34,7 +152,7 @@ export async function GET(req: NextRequest) {
       locationRepository.findAll().catch(() => []),
       resaleListingService.listAdminListings().catch(() => []),
       rentalService.listAdminListings().catch(() => []),
-      enquiryService.getEnquiries({ limit: 10 }).catch(() => ({ items: [], total: 0 })),
+      enquiryQueryPromise,
     ]);
 
     const projects = projectsRes.data || [];

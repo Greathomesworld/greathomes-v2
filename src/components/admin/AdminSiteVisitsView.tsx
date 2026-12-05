@@ -1,31 +1,38 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import {
-  Calendar,
-  Clock,
-  User,
-  Phone,
-  Mail,
-  CheckCircle2,
   XCircle,
-  RefreshCw,
   Search,
   Filter,
   Loader2,
   ShieldAlert,
   ChevronRight,
-  UserCheck,
-  FileText,
+  ExternalLink,
+  Users,
 } from 'lucide-react';
 import { AdminSiteVisitDTO } from '@/src/domain/siteVisit/dto/siteVisitDto';
 import { SiteVisitStatus } from '@/src/domain/siteVisit/entities/siteVisitEntity';
+import { useAdminAuth } from '@/src/components/admin/AdminAuthProvider';
 import { getAdminHeaders } from '@/src/lib/adminAuth';
 
+interface AssignableStaffOption {
+  id: string;
+  name: string;
+  role: string;
+}
+
 export default function AdminSiteVisitsView() {
+  const { hasCapability } = useAdminAuth();
+  const canAssign = hasCapability('enquiry.assign') || hasCapability('MANAGE_ENQUIRIES');
+  const canReadCustomer360 = hasCapability('customer_intelligence.read');
+
   const [visits, setVisits] = useState<AdminSiteVisitDTO[]>([]);
+  const [staffMembers, setStaffMembers] = useState<AssignableStaffOption[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Filter state
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -34,12 +41,13 @@ export default function AdminSiteVisitsView() {
   // Selected Detail Modal state
   const [selectedVisit, setSelectedVisit] = useState<AdminSiteVisitDTO | null>(null);
   const [staffNote, setStaffNote] = useState('');
-  const [assignedStaffName, setAssignedStaffName] = useState('');
+  const [selectedStaffId, setSelectedStaffId] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
 
   const fetchVisits = async () => {
     try {
       setIsLoading(true);
+      setError(null);
       const url = statusFilter !== 'ALL' ? `/api/admin/site-visits?status=${statusFilter}` : '/api/admin/site-visits';
       const res = await fetch(url, {
         headers: getAdminHeaders(),
@@ -64,14 +72,51 @@ export default function AdminSiteVisitsView() {
     fetchVisits();
   }, [statusFilter]);
 
+  useEffect(() => {
+    if (!canAssign) return;
+    let cancelled = false;
+    async function loadStaff() {
+      try {
+        const res = await fetch('/api/admin/staff?enabled=true&limit=100', {
+          headers: getAdminHeaders(),
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!cancelled && Array.isArray(json.data)) {
+          setStaffMembers(
+            json.data.map((s: any) => ({
+              id: s.id,
+              name: s.name,
+              role: s.role,
+            }))
+          );
+        }
+      } catch {
+        // Non-blocking fallback handled inline in assignment section
+      }
+    }
+    void loadStaff();
+    return () => {
+      cancelled = true;
+    };
+  }, [canAssign]);
+
+  const openManageModal = (visit: AdminSiteVisitDTO) => {
+    setActionError(null);
+    setStaffNote(visit.staffNote || '');
+    setSelectedStaffId(visit.assignedTo || '');
+    setSelectedVisit(visit);
+  };
+
   const handleUpdateStatus = async (visitId: string, nextStatus: SiteVisitStatus) => {
     setIsUpdating(true);
+    setActionError(null);
     try {
       const res = await fetch(`/api/admin/site-visits/${visitId}/status`, {
         method: 'PATCH',
         headers: {
+          ...getAdminHeaders(),
           'Content-Type': 'application/json',
-          
         },
         body: JSON.stringify({
           status: nextStatus,
@@ -80,45 +125,48 @@ export default function AdminSiteVisitsView() {
       });
 
       if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Failed to update status');
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || 'Failed to update status');
       }
 
       setSelectedVisit(null);
       setStaffNote('');
       await fetchVisits();
     } catch (err: any) {
-      alert(err.message || 'Status update error');
+      setActionError(err.message || 'Status update error');
     } finally {
       setIsUpdating(false);
     }
   };
 
   const handleAssignStaff = async (visitId: string) => {
-    if (!assignedStaffName.trim()) return;
+    if (!selectedStaffId.trim()) return;
     setIsUpdating(true);
+    setActionError(null);
     try {
+      const matched = staffMembers.find((s) => s.id === selectedStaffId);
       const res = await fetch(`/api/admin/site-visits/${visitId}/assign`, {
         method: 'PATCH',
         headers: {
+          ...getAdminHeaders(),
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          staffId: `staff-${assignedStaffName.toLowerCase().replace(/\s+/g, '-')}`,
-          staffName: assignedStaffName.trim(),
+          staffId: selectedStaffId,
+          staffName: matched?.name,
         }),
       });
 
       if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Failed to assign staff');
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || 'Failed to assign staff');
       }
 
       setSelectedVisit(null);
-      setAssignedStaffName('');
+      setSelectedStaffId('');
       await fetchVisits();
     } catch (err: any) {
-      alert(err.message || 'Assignment error');
+      setActionError(err.message || 'Assignment error');
     } finally {
       setIsUpdating(false);
     }
@@ -258,9 +306,12 @@ export default function AdminSiteVisitsView() {
                   filteredVisits.map((visit) => (
                     <tr key={visit.id} className="hover:bg-[#FAFAF8]/60 transition-colors">
                       <td className="p-3.5">
-                        <span className="font-display font-bold text-[#E85D3F] block">
+                        <Link
+                          href={`/admin/enquiries/${visit.enquiryId}`}
+                          className="font-display font-bold text-[#E85D3F] hover:underline block"
+                        >
                           {visit.referenceNumber}
-                        </span>
+                        </Link>
                         <span className="text-[10px] text-[#111111]/40 block">
                           {new Date(visit.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                         </span>
@@ -301,14 +352,26 @@ export default function AdminSiteVisitsView() {
                       </td>
 
                       <td className="p-3.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedVisit(visit)}
-                          className="px-3 py-1.5 rounded-lg bg-[#111111] hover:bg-black text-white font-display font-semibold text-[11px] inline-flex items-center gap-1"
-                        >
-                          <span>Manage</span>
-                          <ChevronRight className="w-3 h-3" />
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          {canReadCustomer360 && visit.customerId && (
+                            <Link
+                              href={`/admin/intelligence/customers/${visit.customerId}`}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#FAFAF8] border border-[var(--color-border)] text-[#111111] hover:bg-neutral-100 font-display font-semibold text-[11px] inline-flex items-center gap-1"
+                              title="Open Customer 360"
+                            >
+                              <Users className="w-3 h-3" />
+                              <span>360</span>
+                            </Link>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openManageModal(visit)}
+                            className="px-3 py-1.5 rounded-lg bg-[#111111] hover:bg-black text-white font-display font-semibold text-[11px] inline-flex items-center gap-1"
+                          >
+                            <span>Manage</span>
+                            <ChevronRight className="w-3 h-3" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -341,6 +404,22 @@ export default function AdminSiteVisitsView() {
               </button>
             </div>
 
+            {actionError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-body flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0 text-red-600" />
+                  <span>{actionError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  className="text-[11px] font-display font-semibold underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             <div className="space-y-3 text-xs font-body text-[#111111]/80">
               <div className="p-3 rounded-xl bg-[#FAFAF8] border border-[var(--color-border)] grid grid-cols-2 gap-2">
                 <div>
@@ -361,6 +440,27 @@ export default function AdminSiteVisitsView() {
                 </div>
               </div>
 
+              {/* Navigation Links */}
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href={`/admin/enquiries/${selectedVisit.enquiryId}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FAFAF8] border border-[var(--color-border)] text-xs font-display font-semibold text-[#111111] hover:bg-neutral-100"
+                >
+                  <span>Open Parent Enquiry</span>
+                  <ExternalLink className="w-3 h-3" />
+                </Link>
+                {canReadCustomer360 && selectedVisit.customerId && (
+                  <Link
+                    href={`/admin/intelligence/customers/${selectedVisit.customerId}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111111] text-white text-xs font-display font-semibold hover:bg-black"
+                  >
+                    <Users className="w-3 h-3" />
+                    <span>Open Customer 360</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </Link>
+                )}
+              </div>
+
               {/* Staff Note */}
               <div className="space-y-1">
                 <label className="font-display font-semibold text-[#111111] block">Add Internal Staff Note</label>
@@ -374,26 +474,38 @@ export default function AdminSiteVisitsView() {
               </div>
 
               {/* Staff Assign */}
-              <div className="space-y-1">
-                <label className="font-display font-semibold text-[#111111] block">Assign Staff Representative</label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder="Staff name (e.g. Anish Roy)"
-                    value={assignedStaffName}
-                    onChange={(e) => setAssignedStaffName(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl bg-white border border-[var(--color-border)] text-xs font-body text-[#111111]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleAssignStaff(selectedVisit.id)}
-                    disabled={isUpdating}
-                    className="px-4 py-2 rounded-xl bg-[#111111] text-white font-display font-semibold text-xs"
-                  >
-                    Assign
-                  </button>
+              {canAssign && (
+                <div className="space-y-1">
+                  <label className="font-display font-semibold text-[#111111] block">Assign Staff Representative</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={selectedStaffId}
+                      onChange={(e) => setSelectedStaffId(e.target.value)}
+                      className="flex-1 px-3 py-2 rounded-xl bg-white border border-[var(--color-border)] text-xs font-display text-[#111111]"
+                    >
+                      <option value="">Select active staff member...</option>
+                      {selectedVisit.assignedTo && !staffMembers.some((s) => s.id === selectedVisit.assignedTo) && (
+                        <option value={selectedVisit.assignedTo} disabled>
+                          {selectedVisit.assignedToName || selectedVisit.assignedTo} (Inactive / Legacy)
+                        </option>
+                      )}
+                      {staffMembers.map((staff) => (
+                        <option key={staff.id} value={staff.id}>
+                          {staff.name} ({staff.role.replace(/_/g, ' ')})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleAssignStaff(selectedVisit.id)}
+                      disabled={isUpdating || !selectedStaffId}
+                      className="px-4 py-2 rounded-xl bg-[#111111] text-white font-display font-semibold text-xs disabled:opacity-50"
+                    >
+                      Assign
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Status Action Transitions */}
               <div className="pt-2 border-t border-[var(--color-border)] space-y-2">
@@ -403,7 +515,7 @@ export default function AdminSiteVisitsView() {
                     type="button"
                     onClick={() => handleUpdateStatus(selectedVisit.id, 'CONFIRMED')}
                     disabled={isUpdating}
-                    className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-semibold text-xs transition-colors"
+                    className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-semibold text-xs transition-colors disabled:opacity-50"
                   >
                     Confirm Visit
                   </button>
@@ -411,7 +523,7 @@ export default function AdminSiteVisitsView() {
                     type="button"
                     onClick={() => handleUpdateStatus(selectedVisit.id, 'COMPLETED')}
                     disabled={isUpdating}
-                    className="py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-display font-semibold text-xs transition-colors"
+                    className="py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-display font-semibold text-xs transition-colors disabled:opacity-50"
                   >
                     Mark Completed
                   </button>
@@ -419,7 +531,7 @@ export default function AdminSiteVisitsView() {
                     type="button"
                     onClick={() => handleUpdateStatus(selectedVisit.id, 'RESCHEDULED')}
                     disabled={isUpdating}
-                    className="py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-display font-semibold text-xs transition-colors"
+                    className="py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-display font-semibold text-xs transition-colors disabled:opacity-50"
                   >
                     Rescheduled
                   </button>
@@ -427,7 +539,7 @@ export default function AdminSiteVisitsView() {
                     type="button"
                     onClick={() => handleUpdateStatus(selectedVisit.id, 'CANCELLED')}
                     disabled={isUpdating}
-                    className="py-2 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white font-display font-semibold text-xs transition-colors"
+                    className="py-2 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white font-display font-semibold text-xs transition-colors disabled:opacity-50"
                   >
                     Cancel Visit
                   </button>

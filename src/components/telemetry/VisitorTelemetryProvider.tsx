@@ -3,6 +3,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import type { IngestTelemetryEventInput } from '@/src/domain/visitorIntelligence/entities';
+import {
+  buildCanonicalFilterUrlKey,
+  extractDiscoveryFilterTelemetry,
+} from '@/src/domain/visitorIntelligence/searchTelemetry';
+import { clearCustomerBrowserHistory } from '@/src/lib/browserDiscoveryStorage';
+import { clearCustomerDiscoveryCache } from '@/src/components/customer/customerDiscoveryCache';
 
 interface VisitorTelemetryContextValue {
   visitorId: string | null;
@@ -10,6 +16,7 @@ interface VisitorTelemetryContextValue {
   optedOut: boolean;
   trackEvent: (event: IngestTelemetryEventInput) => Promise<void>;
   setOptOut: (optOut: boolean) => Promise<void>;
+  markSearchNavigationAttributed: (hrefOrKey: string) => void;
 }
 
 const VisitorTelemetryContext = createContext<VisitorTelemetryContextValue>({
@@ -18,6 +25,7 @@ const VisitorTelemetryContext = createContext<VisitorTelemetryContextValue>({
   optedOut: false,
   trackEvent: async () => {},
   setOptOut: async () => {},
+  markSearchNavigationAttributed: () => {},
 });
 
 function readCookie(name: string): string | null {
@@ -44,13 +52,20 @@ function isBrowserPrivacyOptOut(): boolean {
 function RouteTelemetryObserver({
   optedOut,
   trackEvent,
+  consumeAttributedSearchNav,
 }: {
   optedOut: boolean;
   trackEvent: (event: IngestTelemetryEventInput) => Promise<void>;
+  consumeAttributedSearchNav: (filterKey: string) => boolean;
 }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const lastTrackedPathRef = useRef<string | null>(null);
+  const lastDiscoveryStateRef = useRef<{
+    pathname: string;
+    query: string;
+    filterKey: string;
+  } | null>(null);
   const pageEnterTimestampRef = useRef<number>(Date.now());
 
   useEffect(() => {
@@ -76,43 +91,60 @@ function RouteTelemetryObserver({
       clientEventId: `PAGE_VIEW:${fullKey}:${Math.floor(now / 5000)}`,
     });
 
-    if (
-      searchParams &&
-      (pathname === '/projects' || pathname === '/buy' || pathname === '/rent' || pathname === '/locations')
-    ) {
-      const q = searchParams.get('q') || searchParams.get('search') || '';
-      const location = searchParams.get('location') || searchParams.get('locality') || '';
-      const bhk = searchParams.get('bhk') || searchParams.get('bedrooms') || '';
-      const propertyType = searchParams.get('propertyType') || searchParams.get('type') || '';
-      const areaBasis = searchParams.get('areaBasis') as any;
+    if (searchParams) {
+      const urlParamsCopy = new URLSearchParams(searchParams.toString());
+      const currentQuery = (
+        urlParamsCopy.get('q') ||
+        urlParamsCopy.get('query') ||
+        urlParamsCopy.get('search') ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
 
-      if (q || location || bhk || propertyType) {
-        trackEvent({
-          eventType: q ? 'SEARCH_EXECUTED' : 'FILTER_APPLIED',
-          pagePath: pathname,
-          entityType: 'SEARCH',
-          areaBasis: ['CARPET', 'BUILT_UP', 'SUPER_BUILT_UP'].includes(areaBasis)
-            ? areaBasis
-            : undefined,
-          clientEventId: `SEARCH:${fullKey}:${Math.floor(now / 5000)}`,
-          metadata: {
-            query: q || null,
-            location: location || null,
-            bhk: bhk || null,
-            propertyType: propertyType || null,
-          },
-        });
+      const isFilterRefinementOnSameQuery = Boolean(
+        lastDiscoveryStateRef.current &&
+          lastDiscoveryStateRef.current.pathname === pathname &&
+          lastDiscoveryStateRef.current.query === currentQuery &&
+          currentQuery !== ''
+      );
+
+      const discoveryTelemetry = extractDiscoveryFilterTelemetry({
+        pathname,
+        searchParams: urlParamsCopy,
+        isFilterRefinementOnSameQuery,
+        nowMs: now,
+      });
+
+      if (!discoveryTelemetry) {
+        lastDiscoveryStateRef.current = null;
+      } else if (consumeAttributedSearchNav(discoveryTelemetry.filterKey)) {
+        lastDiscoveryStateRef.current = {
+          pathname,
+          query: currentQuery,
+          filterKey: discoveryTelemetry.filterKey,
+        };
+      } else if (lastDiscoveryStateRef.current?.filterKey !== discoveryTelemetry.filterKey) {
+        lastDiscoveryStateRef.current = {
+          pathname,
+          query: currentQuery,
+          filterKey: discoveryTelemetry.filterKey,
+        };
+        trackEvent(discoveryTelemetry.event);
       }
     }
-  }, [pathname, searchParams, optedOut, trackEvent]);
+  }, [pathname, searchParams, optedOut, trackEvent, consumeAttributedSearchNav]);
 
   return null;
 }
+
+const ATTRIBUTION_TTL_MS = 6000;
 
 export function VisitorTelemetryProvider({ children }: { children: React.ReactNode }) {
   const [visitorId, setVisitorId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [optedOut, setOptedOut] = useState<boolean>(false);
+  const attributedSearchNavRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     const initialOptOut = isBrowserPrivacyOptOut();
@@ -177,6 +209,8 @@ export function VisitorTelemetryProvider({ children }: { children: React.ReactNo
     if (nextOptOut) {
       setVisitorId(null);
       setSessionId(null);
+      clearCustomerDiscoveryCache();
+      clearCustomerBrowserHistory();
     }
     try {
       const res = await fetch('/api/telemetry/events', {
@@ -193,6 +227,32 @@ export function VisitorTelemetryProvider({ children }: { children: React.ReactNo
     }
   }, []);
 
+  const markSearchNavigationAttributed = useCallback((hrefOrKey: string) => {
+    const now = Date.now();
+    for (const [k, ts] of attributedSearchNavRef.current.entries()) {
+      if (now - ts > ATTRIBUTION_TTL_MS) {
+        attributedSearchNavRef.current.delete(k);
+      }
+    }
+    const key = buildCanonicalFilterUrlKey(hrefOrKey);
+    attributedSearchNavRef.current.set(key, now);
+  }, []);
+
+  const consumeAttributedSearchNav = useCallback((filterKey: string): boolean => {
+    const now = Date.now();
+    for (const [k, ts] of attributedSearchNavRef.current.entries()) {
+      if (now - ts > ATTRIBUTION_TTL_MS) {
+        attributedSearchNavRef.current.delete(k);
+      }
+    }
+    const ts = attributedSearchNavRef.current.get(filterKey);
+    if (ts !== undefined && now - ts <= ATTRIBUTION_TTL_MS) {
+      attributedSearchNavRef.current.delete(filterKey);
+      return true;
+    }
+    return false;
+  }, []);
+
   return (
     <VisitorTelemetryContext.Provider
       value={{
@@ -201,10 +261,15 @@ export function VisitorTelemetryProvider({ children }: { children: React.ReactNo
         optedOut,
         trackEvent,
         setOptOut,
+        markSearchNavigationAttributed,
       }}
     >
       <React.Suspense fallback={null}>
-        <RouteTelemetryObserver optedOut={optedOut} trackEvent={trackEvent} />
+        <RouteTelemetryObserver
+          optedOut={optedOut}
+          trackEvent={trackEvent}
+          consumeAttributedSearchNav={consumeAttributedSearchNav}
+        />
       </React.Suspense>
       {children}
     </VisitorTelemetryContext.Provider>

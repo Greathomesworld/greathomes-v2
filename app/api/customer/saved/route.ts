@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyCustomerAuth } from '@/src/domain/customer/customerAuth';
 import { customerService } from '@/src/domain/customer/services/customerService';
+import { buyingIntentService } from '@/src/domain/visitorIntelligence/services/buyingIntentService';
+import { schedulePostResponseTask } from '@/src/lib/postResponse';
 import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/requestContext';
 
 export async function GET(req: NextRequest) {
@@ -60,6 +62,28 @@ export async function POST(req: NextRequest) {
     }
 
     const saved = await customerService.saveItem(auth.customerId, resourceType, resourceId);
+
+    const customerId = auth.customerId;
+    if (
+      resourceType === 'PROJECT' ||
+      resourceType === 'RESALE_LISTING' ||
+      resourceType === 'RENTAL_LISTING'
+    ) {
+      schedulePostResponseTask(async () => {
+        await buyingIntentService.upsertDerivedInterestSignal({
+          customerId,
+          interestType: resourceType,
+          projectId: resourceType === 'PROJECT' ? resourceId : null,
+          resaleListingId: resourceType === 'RESALE_LISTING' ? resourceId : null,
+          rentalListingId: resourceType === 'RENTAL_LISTING' ? resourceId : null,
+          title: (saved as any)?.resource?.title || resourceId,
+          priority: 30,
+          evidenceSource: 'ITEM_SAVED',
+          evidenceDetail: 'Customer saved home to shortlist',
+        });
+      }, 'saved-item-interest-signal');
+    }
+
     const response = NextResponse.json({ success: true, item: saved }, { status: 201 });
     return withCorrelationHeaders(response, requestId);
   } catch (error: any) {

@@ -16,6 +16,7 @@ import {
   BookOpen,
   FileCheck2,
   BarChart3,
+  Compass,
 } from 'lucide-react';
 import { CustomerNavControl } from '../customer/CustomerNavControl';
 import { useCustomerAuth } from '../customer/CustomerAuthContext';
@@ -161,6 +162,7 @@ export function Header() {
 
   const isExploreActive =
     pathname?.startsWith('/locations') ||
+    pathname?.startsWith('/nearby') ||
     pathname?.startsWith('/developers') ||
     pathname?.startsWith('/guides') ||
     pathname?.startsWith('/reviews') ||
@@ -168,6 +170,12 @@ export function Header() {
     (pathname === '/projects' && currentParams.get('stage') === 'NEW_LAUNCH');
 
   const exploreItems = [
+    {
+      title: 'Nearby Properties',
+      description: 'Find verified Kolkata homes closest to your area or GPS',
+      href: '/nearby',
+      icon: Compass,
+    },
     {
       title: 'New Launches',
       description: 'Newly launched master-planned residential projects',

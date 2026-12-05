@@ -8,6 +8,7 @@ import { CustomerAuthProvider } from './../src/components/customer/CustomerAuthC
 import { MobileBottomNav } from './../src/components/layout/MobileBottomNav';
 import { ComparisonTray } from './../src/components/comparison/ComparisonTray';
 import { VisitorTelemetryProvider } from './../src/components/telemetry/VisitorTelemetryProvider';
+import { LocationIntelligenceProvider } from './../src/components/location/LocationIntelligenceContext';
 import { SearchProvider } from './../src/context/SearchContext';
 import { GlobalModalsHost } from './../src/components/layout/GlobalModalsHost';
 import { GoogleAnalytics } from './../src/components/analytics/GoogleAnalytics';
@@ -122,14 +123,16 @@ export default function RootLayout({
         <VisitorTelemetryProvider>
           <EnquiryProvider>
             <CustomerAuthProvider>
-              <SearchProvider>
-                <Header />
-                <main className="flex-grow">{children}</main>
-                <Footer />
-                <MobileBottomNav />
-                <ComparisonTray />
-                <GlobalModalsHost />
-              </SearchProvider>
+              <LocationIntelligenceProvider>
+                <SearchProvider>
+                  <Header />
+                  <main className="flex-grow">{children}</main>
+                  <Footer />
+                  <MobileBottomNav />
+                  <ComparisonTray />
+                  <GlobalModalsHost />
+                </SearchProvider>
+              </LocationIntelligenceProvider>
             </CustomerAuthProvider>
           </EnquiryProvider>
         </VisitorTelemetryProvider>

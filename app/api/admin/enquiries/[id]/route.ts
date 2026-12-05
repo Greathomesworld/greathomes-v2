@@ -4,6 +4,11 @@ import { hasCapability } from '@/src/domain/auth/capabilities';
 import { enquiryService, EnquiryNotFoundError, EnquiryValidationError } from '@/src/domain/enquiry/services/enquiryService';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { auditService } from '@/src/domain/audit/auditService';
+import {
+  checkRecordOwnershipAccess,
+  resolveVerifiedAssigneeStaff,
+  StaffAssignmentValidationError,
+} from '@/src/domain/enquiry/crmAccessControl';
 
 export async function GET(
   req: NextRequest,
@@ -34,6 +39,11 @@ export async function GET(
         { error: `Enquiry with ID '${id}' not found.` },
         { status: 404 }
       );
+    }
+
+    const ownership = checkRecordOwnershipAccess(auth, enquiry, 'enquiry');
+    if (!ownership.allowed) {
+      return NextResponse.json({ error: ownership.error }, { status: ownership.status });
     }
 
     return NextResponse.json({
@@ -81,6 +91,19 @@ export async function PATCH(
     const { id } = await params;
     const body = await req.json();
 
+    const existing = await enquiryService.getEnquiryById(id);
+    if (!existing) {
+      return NextResponse.json(
+        { error: `Enquiry '${id}' not found.` },
+        { status: 404 }
+      );
+    }
+
+    const ownership = checkRecordOwnershipAccess(auth, existing, 'enquiry');
+    if (!ownership.allowed) {
+      return NextResponse.json({ error: ownership.error }, { status: ownership.status });
+    }
+
     // Check specific capability requirements based on payload
     if (body.status !== undefined && !hasCapability(auth.role, 'enquiry.changeStatus') && !hasCapability(auth.role, 'enquiry.update') && !hasCapability(auth.role, 'MANAGE_ENQUIRIES')) {
       return NextResponse.json(
@@ -124,15 +147,27 @@ export async function PATCH(
       );
     }
 
-    const updated = await enquiryService.updateEnquiry(id, body);
+    const updatePayload = { ...body };
+    if (body.assignedTo !== undefined || body.assignedToName !== undefined) {
+      if (body.assignedTo === null || body.assignedTo === '') {
+        updatePayload.assignedTo = null;
+        updatePayload.assignedToName = null;
+      } else {
+        const verifiedStaff = await resolveVerifiedAssigneeStaff(body.assignedTo);
+        updatePayload.assignedTo = verifiedStaff.assignedTo;
+        updatePayload.assignedToName = verifiedStaff.assignedToName;
+      }
+    }
+
+    const updated = await enquiryService.updateEnquiry(id, updatePayload);
     await auditService.record(req, auth.staff ? { id: auth.staff.id, role: auth.role } : null, {
       action: 'UPDATE_ENQUIRY',
       resourceType: 'ENQUIRY',
       resourceId: id,
       success: true,
       metadata: {
-        updatedFields: Object.keys(body || {}),
-        status: body?.status,
+        updatedFields: Object.keys(updatePayload || {}),
+        status: updatePayload?.status,
       },
     });
     return NextResponse.json({
@@ -140,6 +175,12 @@ export async function PATCH(
       data: updated,
     });
   } catch (error: any) {
+    if (error instanceof StaffAssignmentValidationError) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: error.statusCode }
+      );
+    }
     if (error instanceof EnquiryValidationError) {
       return NextResponse.json(
         { error: error.message },

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAdminAuth } from './AdminAuthProvider';
 import { AdminBadge } from './AdminBadge';
+import { isUnifiedIntelligencePath } from './intelligence/IntelligenceWorkspaceNav';
 import {
   LayoutDashboard,
   Building2,
@@ -28,6 +29,7 @@ import {
   Database,
   GitCompareArrows,
   ClipboardList,
+  Compass,
 } from 'lucide-react';
 
 interface SidebarItem {
@@ -38,6 +40,7 @@ interface SidebarItem {
   superAdminOnly?: boolean;
   comingSoon?: boolean;
   phaseBadge?: string;
+  matchPath?: (pathname: string | null) => boolean;
 }
 
 interface SidebarGroup {
@@ -157,10 +160,11 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
           capability: 'partner.read',
         },
         {
-          title: 'Visitor & Customer 360',
-          href: '/admin/intelligence/customers',
-          icon: <Users className="h-4 w-4" />,
+          title: 'Intelligence',
+          href: '/admin/intelligence',
+          icon: <Compass className="h-4 w-4" />,
           capability: 'customer_intelligence.read',
+          matchPath: isUnifiedIntelligencePath,
         },
         {
           title: 'Enquiries',
@@ -172,7 +176,7 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
           title: 'Site Visits',
           href: '/admin/site-visits',
           icon: <FileCheck2 className="h-4 w-4" />,
-          capability: 'VIEW_ENQUIRIES',
+          capability: 'enquiry.manageSiteVisit',
         },
       ],
     },
@@ -320,10 +324,11 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
               </h3>
               <div className="space-y-0.5 mt-1">
                 {visibleItems.map(item => {
-                  const isActive =
-                    item.href === '/admin'
-                      ? pathname === '/admin'
-                      : pathname?.startsWith(item.href);
+                  const isActive = item.matchPath
+                    ? item.matchPath(pathname)
+                    : item.href === '/admin'
+                    ? pathname === '/admin'
+                    : pathname?.startsWith(item.href);
 
                   return (
                     <Link

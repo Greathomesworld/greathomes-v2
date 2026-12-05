@@ -89,6 +89,31 @@ export class ProjectRepositoryMemory implements ProjectRepository {
     return result;
   }
 
+  async findPublishedForNearby(params: {
+    minLat: number;
+    maxLat: number;
+    minLng: number;
+    maxLng: number;
+    fallbackLocationIds: string[];
+  }): Promise<Project[]> {
+    const fallbackLocSet = new Set((params.fallbackLocationIds || []).filter(Boolean));
+    return this.projects.filter((p) => {
+      const isPub = p.lifecycleStatus ? p.lifecycleStatus === 'PUBLISHED' : p.isPublished !== false;
+      if (!isPub || p.isPublished === false) return false;
+      const lat = p.latitude !== null && p.latitude !== undefined ? Number(p.latitude) : NaN;
+      const lng = p.longitude !== null && p.longitude !== undefined ? Number(p.longitude) : NaN;
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return (
+          lat >= params.minLat &&
+          lat <= params.maxLat &&
+          lng >= params.minLng &&
+          lng <= params.maxLng
+        );
+      }
+      return Boolean(p.locationId && fallbackLocSet.has(p.locationId));
+    });
+  }
+
   async findByDeveloperId(developerId: string): Promise<Project[]> {
     return this.projects.filter(p => p.developerId === developerId);
   }

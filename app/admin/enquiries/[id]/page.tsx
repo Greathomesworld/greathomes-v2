@@ -7,6 +7,7 @@ import { AdminPageHeader } from '@/src/components/admin/AdminPageHeader';
 import { AdminBadge } from '@/src/components/admin/AdminBadge';
 import { AdminLoadingState } from '@/src/components/admin/AdminLoadingState';
 import { AdminErrorState } from '@/src/components/admin/AdminErrorState';
+import { useAdminAuth } from '@/src/components/admin/AdminAuthProvider';
 import { getAdminHeaders } from '@/src/lib/adminAuth';
 import {
   EnquiryEntity,
@@ -54,13 +55,6 @@ interface StaffOption {
   role: string;
 }
 
-const STAFF_MEMBERS: StaffOption[] = [
-  { id: 'sales-agent-1', name: 'Suman Sen', role: 'Senior Sales Advisor' },
-  { id: 'sales-agent-2', name: 'Ananya Roy', role: 'Property Advisory Lead' },
-  { id: 'sales-agent-3', name: 'Rajesh Verma', role: 'Luxury Portfolio Manager' },
-  { id: 'admin-desk', name: 'Great Homes Admin Desk', role: 'Central Operations' },
-];
-
 export default function AdminEnquiryDetailPage({
   params,
 }: {
@@ -68,8 +62,13 @@ export default function AdminEnquiryDetailPage({
 }) {
   const router = useRouter();
   const { id } = use(params);
+  const { hasCapability } = useAdminAuth();
+  const canAssign = hasCapability('enquiry.assign') || hasCapability('MANAGE_ENQUIRIES');
+  const canReadCustomer360 = hasCapability('customer_intelligence.read');
 
   const [enquiry, setEnquiry] = useState<EnquiryEntity | null>(null);
+  const [staffMembers, setStaffMembers] = useState<StaffOption[]>([]);
+  const [staffLoadError, setStaffLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -135,6 +134,40 @@ export default function AdminEnquiryDetailPage({
     fetchEnquiry();
   }, [id]);
 
+  useEffect(() => {
+    if (!canAssign) return;
+    let cancelled = false;
+    async function loadStaff() {
+      try {
+        setStaffLoadError(null);
+        const res = await fetch('/api/admin/staff?enabled=true&limit=100', {
+          headers: getAdminHeaders(),
+        });
+        if (!res.ok) {
+          throw new Error(`Unable to load staff directory (${res.status})`);
+        }
+        const json = await res.json();
+        if (!cancelled && Array.isArray(json.data)) {
+          setStaffMembers(
+            json.data.map((s: any) => ({
+              id: s.id,
+              name: s.name,
+              role: s.role,
+            }))
+          );
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setStaffLoadError(err?.message || 'Unable to load assignable staff list');
+        }
+      }
+    }
+    void loadStaff();
+    return () => {
+      cancelled = true;
+    };
+  }, [canAssign]);
+
   const handleSave = async () => {
     if (!enquiry) return;
     try {
@@ -144,14 +177,23 @@ export default function AdminEnquiryDetailPage({
 
       const payload: any = {
         status,
-        priority,
-        assignedTo: assignedTo || null,
-        assignedToName: assignedToName || null,
         internalNotes: internalNotes || null,
-        requestSiteVisit,
         lastContactedAt: lastContactedAt ? new Date(lastContactedAt).toISOString() : null,
         nextFollowUpAt: nextFollowUpAt ? new Date(nextFollowUpAt).toISOString() : null,
       };
+
+      if (hasCapability('enquiry.update') || hasCapability('MANAGE_ENQUIRIES')) {
+        payload.priority = priority;
+      }
+
+      if (hasCapability('enquiry.manageSiteVisit') || hasCapability('MANAGE_ENQUIRIES')) {
+        payload.requestSiteVisit = requestSiteVisit;
+      }
+
+      if (canAssign) {
+        payload.assignedTo = assignedTo || null;
+        payload.assignedToName = assignedToName || null;
+      }
 
       const res = await fetch(`/api/admin/enquiries/${id}`, {
         method: 'PATCH',
@@ -182,8 +224,8 @@ export default function AdminEnquiryDetailPage({
     if (!staffId) {
       setAssignedToName('');
     } else {
-      const found = STAFF_MEMBERS.find((s) => s.id === staffId);
-      setAssignedToName(found ? `${found.name} (${found.role})` : staffId);
+      const found = staffMembers.find((s) => s.id === staffId);
+      setAssignedToName(found ? found.name : staffId);
     }
   };
 
@@ -453,24 +495,26 @@ export default function AdminEnquiryDetailPage({
                   </div>
                 </div>
 
-                {enquiry.customerId || enquiry.metadata?.customerId ? (
-                  <Link
-                    href={`/admin/intelligence/customers/${
-                      enquiry.customerId || enquiry.metadata?.customerId
-                    }`}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-neutral-900 text-xs font-display font-bold hover:bg-neutral-100 transition-colors shrink-0"
-                  >
-                    <span>Open Customer 360</span>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Link>
-                ) : (
-                  <Link
-                    href="/admin/intelligence/customers"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 text-white text-xs font-display font-semibold hover:bg-white/20 transition-colors shrink-0"
-                  >
-                    <span>Open Visitor & Customer 360</span>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Link>
+                {canReadCustomer360 && (
+                  enquiry.customerId || enquiry.metadata?.customerId ? (
+                    <Link
+                      href={`/admin/intelligence/customers/${
+                        enquiry.customerId || enquiry.metadata?.customerId
+                      }`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-neutral-900 text-xs font-display font-bold hover:bg-neutral-100 transition-colors shrink-0"
+                    >
+                      <span>Open Customer 360</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </Link>
+                  ) : (
+                    <Link
+                      href="/admin/intelligence/customers"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 text-white text-xs font-display font-semibold hover:bg-white/20 transition-colors shrink-0"
+                    >
+                      <span>Open Visitor &amp; Customer 360</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </Link>
+                  )
                 )}
               </div>
             </div>
@@ -845,18 +889,34 @@ export default function AdminEnquiryDetailPage({
                 Assigned Staff Member
               </label>
 
-              <select
-                value={assignedTo}
-                onChange={(e) => handleStaffChange(e.target.value)}
-                className="w-full bg-neutral-50 border border-neutral-300 rounded-lg p-2.5 text-xs font-display focus:outline-none focus:ring-1 focus:ring-terracotta"
-              >
-                <option value="">Unassigned</option>
-                {STAFF_MEMBERS.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} — {s.role}
-                  </option>
-                ))}
-              </select>
+              {canAssign ? (
+                <>
+                  <select
+                    value={assignedTo}
+                    onChange={(e) => handleStaffChange(e.target.value)}
+                    className="w-full bg-neutral-50 border border-neutral-300 rounded-lg p-2.5 text-xs font-display focus:outline-none focus:ring-1 focus:ring-terracotta"
+                  >
+                    <option value="">Unassigned</option>
+                    {assignedTo && !staffMembers.some((s) => s.id === assignedTo) && (
+                      <option value={assignedTo} disabled>
+                        {assignedToName || assignedTo} (Inactive / Legacy)
+                      </option>
+                    )}
+                    {staffMembers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} — {s.role.replace(/_/g, ' ')}
+                      </option>
+                    ))}
+                  </select>
+                  {staffLoadError && (
+                    <p className="text-[11px] text-rose-600 font-body">{staffLoadError}</p>
+                  )}
+                </>
+              ) : (
+                <div className="w-full bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 text-xs font-display text-neutral-700">
+                  {assignedToName || assignedTo || 'Assigned to you'}
+                </div>
+              )}
             </div>
 
             {/* Save Button */}

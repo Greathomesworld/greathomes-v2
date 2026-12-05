@@ -89,6 +89,12 @@ export class DeveloperRepositoryMemory implements DeveloperRepository {
     return this.developers.find(d => d.id === id) || null;
   }
 
+  async findByIds(ids: string[]): Promise<Developer[]> {
+    const set = new Set(ids.filter(Boolean));
+    if (set.size === 0) return [];
+    return this.developers.filter(d => set.has(d.id));
+  }
+
   async findBySlug(slug: string): Promise<Developer | null> {
     return this.developers.find(d => d.slug === slug) || null;
   }

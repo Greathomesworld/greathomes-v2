@@ -31,7 +31,20 @@ import { calculateGeodesicDistanceKm, formatDistanceKm } from '../../places/spat
 import { normalizeMediaPublicUrl } from '@/src/lib/mediaUtils';
 import { isKnownTestDeveloperSlug } from '../../developers/services/developerService';
 import { isPostgresConfigured } from '@/src/db/client';
+import {
+  calculateDistanceKm,
+  formatAccuracyAwareDistanceKm,
+  resolveLocationCoordinate,
+} from '../../locationIntelligence/geoMath';
 export { calculateGeodesicDistanceKm, formatDistanceKm };
+
+export interface DiscoveryProximityRef {
+  latitude: number;
+  longitude: number;
+  radiusKm: number;
+  source: 'GPS' | 'IP_APPROXIMATE' | 'MICRO_MARKET' | 'DEFAULT_KOLKATA';
+  accuracyMeters?: number | null;
+}
 
 export interface DiscoveryFilters {
   location?: string; // slug
@@ -44,8 +57,9 @@ export interface DiscoveryFilters {
   inventoryType?: string; // NEW_BOOKING, RESALE, RENT
   furnishing?: string;
   stage?: string; // UPCOMING, NEW_LAUNCH, UNDER_CONSTRUCTION, READY_TO_MOVE, COMPLETED, SOLD_OUT
-  sort?: string; // RECOMMENDED, PRICE_ASC, PRICE_DESC, NEWEST
+  sort?: string; // RECOMMENDED, NEAREST, PRICE_ASC, PRICE_DESC, NEWEST
   query?: string;
+  proximityRef?: DiscoveryProximityRef;
 }
 
 export class PropertyDiscoveryService {
@@ -183,6 +197,36 @@ export class PropertyDiscoveryService {
       return proj.lifecycleStatus === 'PUBLISHED' && proj.isPublished !== false;
     }
     return proj.isPublished === true;
+  }
+
+  private evaluateProximityDistance(
+    coord: { latitude: number; longitude: number } | null | undefined,
+    proximityRef: DiscoveryProximityRef | undefined,
+    approximateAreaOnly: boolean
+  ): {
+    inRadius: boolean;
+    distanceKm: number | null;
+    formattedDistance: string | null;
+  } {
+    if (!proximityRef) {
+      return { inRadius: true, distanceKm: null, formattedDistance: null };
+    }
+    if (!coord || !isValidCoordinate(coord.latitude, coord.longitude)) {
+      return { inRadius: false, distanceKm: null, formattedDistance: null };
+    }
+    const distanceKm = calculateDistanceKm(
+      { latitude: proximityRef.latitude, longitude: proximityRef.longitude },
+      coord
+    );
+    if (distanceKm > proximityRef.radiusKm) {
+      return { inRadius: false, distanceKm, formattedDistance: null };
+    }
+    const formattedDistance = formatAccuracyAwareDistanceKm(distanceKm, {
+      accuracyMeters: proximityRef.accuracyMeters ?? null,
+      source: proximityRef.source,
+      approximateAreaOnly,
+    });
+    return { inRadius: true, distanceKm, formattedDistance };
   }
 
   private matchesKeywordQuery(
@@ -428,6 +472,23 @@ export class PropertyDiscoveryService {
         if (filters.maxPrice !== undefined && bp.startingPrice > filters.maxPrice) continue;
       }
 
+      const locObj = proj.locationId ? maps.locMap.get(proj.locationId) : null;
+      const resolvedProjCoord = resolveProjectCoordinates(proj, locObj);
+      const projCoord =
+        resolvedProjCoord.source !== 'NONE' &&
+        resolvedProjCoord.latitude !== null &&
+        resolvedProjCoord.longitude !== null
+          ? { latitude: resolvedProjCoord.latitude, longitude: resolvedProjCoord.longitude }
+          : locObj
+            ? resolveLocationCoordinate(locObj)
+            : null;
+      const prox = this.evaluateProximityDistance(
+        projCoord,
+        filters.proximityRef,
+        resolvedProjCoord.source !== 'PROJECT'
+      );
+      if (!prox.inRadius) continue;
+
       results.push({
         id: proj.id,
         type: 'PROJECT' as const,
@@ -443,12 +504,21 @@ export class PropertyDiscoveryService {
         reraVerified: bp.reraVerified,
         featuredImageUrl: bp.featuredImageUrl,
         status: proj.status,
+        distanceKm: prox.distanceKm,
+        formattedDistance: prox.formattedDistance,
       });
     }
 
     // Sort deterministically
-    const sort = filters.sort?.toUpperCase() || 'RECOMMENDED';
-    if (sort === 'PRICE_ASC') {
+    const sort = filters.sort?.toUpperCase() || (filters.proximityRef ? 'NEAREST' : 'RECOMMENDED');
+    if (sort === 'NEAREST' && filters.proximityRef) {
+      results.sort(
+        (a, b) =>
+          (a.distanceKm ?? Number.MAX_SAFE_INTEGER) - (b.distanceKm ?? Number.MAX_SAFE_INTEGER) ||
+          comparePricesWithPorLast(a.startingPrice, b.startingPrice, 'asc') ||
+          a.id.localeCompare(b.id)
+      );
+    } else if (sort === 'PRICE_ASC') {
       results.sort((a, b) => comparePricesWithPorLast(a.startingPrice, b.startingPrice, 'asc') || a.id.localeCompare(b.id));
     } else if (sort === 'PRICE_DESC') {
       results.sort((a, b) => comparePricesWithPorLast(a.startingPrice, b.startingPrice, 'desc') || a.id.localeCompare(b.id));
@@ -560,6 +630,23 @@ export class PropertyDiscoveryService {
           }
         }
 
+        const nbLocObj = proj.locationId ? maps.locMap.get(proj.locationId) : null;
+        const resolvedNbCoord = resolveProjectCoordinates(proj, nbLocObj);
+        const nbCoord =
+          resolvedNbCoord.source !== 'NONE' &&
+          resolvedNbCoord.latitude !== null &&
+          resolvedNbCoord.longitude !== null
+            ? { latitude: resolvedNbCoord.latitude, longitude: resolvedNbCoord.longitude }
+            : nbLocObj
+              ? resolveLocationCoordinate(nbLocObj)
+              : null;
+        const nbProx = this.evaluateProximityDistance(
+          nbCoord,
+          filters.proximityRef,
+          resolvedNbCoord.source !== 'PROJECT'
+        );
+        if (!nbProx.inRadius) continue;
+
         results.push({
           id: av.id,
           type: 'NEW_BOOKING',
@@ -574,7 +661,9 @@ export class PropertyDiscoveryService {
           effectivePricePerSqft: isPor ? 0 : effPrice,
           availabilityStatus: av.availabilityStatus,
           reraVerified: bp.reraVerified,
-          featuredImageUrl: bp.featuredImageUrl
+          featuredImageUrl: bp.featuredImageUrl,
+          distanceKm: nbProx.distanceKm,
+          formattedDistance: nbProx.formattedDistance,
         });
       }
     }
@@ -657,6 +746,13 @@ export class PropertyDiscoveryService {
           if (!matched) continue;
         }
 
+        // Resale listings MUST ALWAYS use generalized micro-market centroids (never private owner coordinates)
+        const rLocObj = (cardLocation?.id ? maps.locMap.get(cardLocation.id) : null) ||
+          (rLocationId ? maps.locMap.get(rLocationId) : null);
+        const rCoord = rLocObj ? resolveLocationCoordinate(rLocObj) : null;
+        const rProx = this.evaluateProximityDistance(rCoord, filters.proximityRef, true);
+        if (!rProx.inRadius) continue;
+
         results.push({
           id: r.id,
           slug: r.slug,
@@ -675,20 +771,29 @@ export class PropertyDiscoveryService {
           listingPartyLabel: r.listingParty.label,
           verificationStatus: rVerificationStatus,
           location: cardLocation,
-          featuredImageUrl: normalizeMediaPublicUrl(r.media.find(m => m.isFeatured)?.url || r.media[0]?.url || null)
+          featuredImageUrl: normalizeMediaPublicUrl(r.media.find(m => m.isFeatured)?.url || r.media[0]?.url || null),
+          distanceKm: rProx.distanceKm,
+          formattedDistance: rProx.formattedDistance,
         });
       }
     }
 
     // Sort deterministically
-    const sort = filters.sort?.toUpperCase() || 'RECOMMENDED';
+    const sort = filters.sort?.toUpperCase() || (filters.proximityRef ? 'NEAREST' : 'RECOMMENDED');
     const getItemPrice = (item: PropertyDiscoveryCardDto): number | null => {
       if (item.type === 'NEW_BOOKING') return item.priceOnRequest ? null : item.price;
       if (item.type === 'RESALE') return item.askingPrice;
       return null;
     };
 
-    if (sort === 'PRICE_ASC') {
+    if (sort === 'NEAREST') {
+      results.sort((a, b) => {
+        const aDist = a.distanceKm ?? Number.POSITIVE_INFINITY;
+        const bDist = b.distanceKm ?? Number.POSITIVE_INFINITY;
+        if (aDist !== bDist) return aDist - bDist;
+        return comparePricesWithPorLast(getItemPrice(a), getItemPrice(b), 'asc') || a.id.localeCompare(b.id);
+      });
+    } else if (sort === 'PRICE_ASC') {
       results.sort((a, b) => comparePricesWithPorLast(getItemPrice(a), getItemPrice(b), 'asc') || a.id.localeCompare(b.id));
     } else if (sort === 'PRICE_DESC') {
       results.sort((a, b) => comparePricesWithPorLast(getItemPrice(a), getItemPrice(b), 'desc') || a.id.localeCompare(b.id));
@@ -813,6 +918,18 @@ export class PropertyDiscoveryService {
         if (!matched) continue;
       }
 
+      // Private rental listings strictly compute distance from generalized micro-market centroid
+      const rentLocObj =
+        (rLocationId ? maps.locMap.get(rLocationId) : null) ||
+        (cardLocation?.id ? maps.locMap.get(cardLocation.id) : null);
+      const rentCoord = rentLocObj ? resolveLocationCoordinate(rentLocObj) : null;
+      const rentProx = this.evaluateProximityDistance(
+        rentCoord,
+        filters.proximityRef,
+        true
+      );
+      if (!rentProx.inRadius) continue;
+
       results.push({
         id: r.id,
         slug: r.slug,
@@ -833,13 +950,22 @@ export class PropertyDiscoveryService {
         listingPartyLabel: r.listingParty.label,
         verificationStatus: rVerificationStatus,
         location: cardLocation,
-        featuredImageUrl: normalizeMediaPublicUrl(r.media.find(m => m.isFeatured)?.url || r.media[0]?.url || null)
+        featuredImageUrl: normalizeMediaPublicUrl(r.media.find(m => m.isFeatured)?.url || r.media[0]?.url || null),
+        distanceKm: rentProx.distanceKm,
+        formattedDistance: rentProx.formattedDistance,
       });
     }
 
     // Sort deterministically
-    const sort = filters.sort?.toUpperCase() || 'RECOMMENDED';
-    if (sort === 'PRICE_ASC') {
+    const sort = filters.sort?.toUpperCase() || (filters.proximityRef ? 'NEAREST' : 'RECOMMENDED');
+    if (sort === 'NEAREST' && filters.proximityRef) {
+      results.sort(
+        (a, b) =>
+          (a.distanceKm ?? Number.MAX_SAFE_INTEGER) - (b.distanceKm ?? Number.MAX_SAFE_INTEGER) ||
+          a.monthlyRent - b.monthlyRent ||
+          a.id.localeCompare(b.id)
+      );
+    } else if (sort === 'PRICE_ASC') {
       results.sort((a, b) => a.monthlyRent - b.monthlyRent);
     } else if (sort === 'PRICE_DESC') {
       results.sort((a, b) => b.monthlyRent - a.monthlyRent);
@@ -1318,14 +1444,10 @@ export class PropertyDiscoveryService {
       projectId?: string | null;
       locationId?: string | null;
     }): { latitude: number; longitude: number } | null => {
-      const listLat =
-        listing.latitude !== undefined && listing.latitude !== null ? Number(listing.latitude) : null;
-      const listLng =
-        listing.longitude !== undefined && listing.longitude !== null ? Number(listing.longitude) : null;
-      if (isValidCoordinate(listLat, listLng) && listLat !== null && listLng !== null) {
-        return { latitude: listLat, longitude: listLng };
-      }
-
+      // P0-2 privacy rule: NEVER read private resale/rental listing coordinates for public
+      // distance computation (prevents exact address recovery via multi-point trilateration).
+      // Use public project coordinates for project-linked inventory, or the micro-market centroid
+      // for standalone private listings.
       if (listing.projectId) {
         const proj = maps.projectMap.get(listing.projectId);
         if (proj) {
@@ -1338,6 +1460,18 @@ export class PropertyDiscoveryService {
           ) {
             return { latitude: resolvedProj.latitude, longitude: resolvedProj.longitude };
           }
+        }
+      }
+
+      if (listing.locationId) {
+        const loc = maps.locMap.get(listing.locationId);
+        if (
+          loc &&
+          isValidCoordinate(loc.latitude, loc.longitude) &&
+          loc.latitude !== null &&
+          loc.longitude !== null
+        ) {
+          return { latitude: Number(loc.latitude), longitude: Number(loc.longitude) };
         }
       }
 

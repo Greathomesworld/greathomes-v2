@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { checkRecordOwnershipAccess } from '@/src/domain/enquiry/crmAccessControl';
 import { siteVisitService } from '@/src/domain/siteVisit/services/siteVisitService';
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await verifyStaffCapability(req, 'enquiry.read');
+  const auth = await verifyStaffCapability(req, 'enquiry.manageSiteVisit');
   if (!auth.authorized) {
     return NextResponse.json(
       { error: auth.error || 'Forbidden' },
@@ -16,6 +17,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const visit = await siteVisitService.getAdminSiteVisitById(id);
     if (!visit) {
       return NextResponse.json({ error: 'Site visit not found' }, { status: 404 });
+    }
+
+    const ownership = checkRecordOwnershipAccess(auth, visit, 'site visit');
+    if (!ownership.allowed) {
+      return NextResponse.json({ error: ownership.error }, { status: ownership.status });
     }
 
     const response = NextResponse.json(visit);

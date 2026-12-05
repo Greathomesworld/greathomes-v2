@@ -1512,16 +1512,20 @@ check(
   'isMissingSiteVisitsRelationError matches only 42P01 / relation "site_visits" does not exist and rejects unrelated errors'
 );
 
-// 18b. Mock repository simulation: verify list(), findByCustomerId(), and findById() handle 42P01 gracefully
+// 18b. Mock repository simulation: verify list(), findByCustomerId(), and listForCustomersOrEnquiries() handle 42P01 gracefully
 const originalList = siteVisitRepository.list.bind(siteVisitRepository);
 const originalFindByCust = siteVisitRepository.findByCustomerId.bind(siteVisitRepository);
 const originalListAdmin = siteVisitRepository.listAdmin.bind(siteVisitRepository);
+const originalListBatch = siteVisitRepository.listForCustomersOrEnquiries.bind(siteVisitRepository);
 
 // Simulate missing table error (code: 42P01)
 siteVisitRepository.list = async () => {
   throw err42P01;
 };
 siteVisitRepository.findByCustomerId = async () => {
+  throw err42P01;
+};
+siteVisitRepository.listForCustomersOrEnquiries = async () => {
   throw err42P01;
 };
 
@@ -1587,6 +1591,9 @@ check(
 siteVisitRepository.list = async () => {
   throw errUnrelated; // Permission denied 42501
 };
+siteVisitRepository.listForCustomersOrEnquiries = async () => {
+  throw errUnrelated; // Permission denied 42501
+};
 
 let unrelatedErrorPropagatedOverview = false;
 try {
@@ -1615,6 +1622,7 @@ check(
 siteVisitRepository.list = originalList;
 siteVisitRepository.findByCustomerId = originalFindByCust;
 siteVisitRepository.listAdmin = originalListAdmin;
+siteVisitRepository.listForCustomersOrEnquiries = originalListBatch;
 
 const restoredOverview = await customerIntelligenceService.getOverview({ canViewPii: true });
 check(

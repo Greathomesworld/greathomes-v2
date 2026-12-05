@@ -70,6 +70,8 @@ export interface NewBookingDiscoveryCardDto extends BaseDiscoveryCard {
   effectivePricePerSqft: number;
   availabilityStatus: string;
   reraVerified: boolean;
+  distanceKm?: number | null;
+  formattedDistance?: string | null;
 }
 
 export interface ResaleDiscoveryCardDto extends BaseDiscoveryCard {

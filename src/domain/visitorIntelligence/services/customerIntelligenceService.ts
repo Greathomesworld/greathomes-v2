@@ -1,5 +1,7 @@
 import crypto from 'crypto';
+import { sql } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
+import { getDbReady } from '../../../db/client.ts';
 import {
   AreaBasisType,
   AttributionSummaryDto,
@@ -51,8 +53,37 @@ import {
 } from '../../../infrastructure/repositories/postgres/siteVisitRepositoryPostgres.ts';
 import { projectRepository } from '../../../infrastructure/repositories/memory/projectRepositoryMemory.ts';
 import { locationRepository } from '../../../infrastructure/repositories/memory/locationRepositoryMemory.ts';
+import { developerRepository } from '../../../infrastructure/repositories/memory/developerRepositoryMemory.ts';
+import { isStrictTestEnvironment } from '../../../lib/persistenceGuard.ts';
 import { resaleListingRepository } from '../../projects/repositories/resaleRepository.ts';
 import { rentalListingRepository } from '../../projects/repositories/rentalRepository.ts';
+import { locationIntelligenceService } from '../../locationIntelligence/services/locationIntelligenceService.ts';
+import { linkVisitorIdentityToCustomer } from './identityLinkingService.ts';
+import { customerInterestRepository } from '../repositories/customerInterestRepository.ts';
+import { buyingIntentService } from './buyingIntentService.ts';
+import { canonicalizeSearchEventMetadata, type PublishedSearchCatalog } from '../searchTelemetry.ts';
+
+const SEARCH_CATALOG_CACHE_TTL_MS = 30_000;
+let cachedSearchCatalog: { catalog: PublishedSearchCatalog; expiresAt: number } | null = null;
+
+async function getPublishedSearchCatalog(): Promise<PublishedSearchCatalog> {
+  const now = Date.now();
+  if (!isStrictTestEnvironment() && cachedSearchCatalog && cachedSearchCatalog.expiresAt > now) {
+    return cachedSearchCatalog.catalog;
+  }
+
+  const [locations, projects, developers] = await Promise.all([
+    locationRepository.findAll().catch(() => []),
+    projectRepository.list({ lifecycleStatus: 'PUBLISHED', isPublished: true }).catch(() => []),
+    developerRepository.list({ status: 'PUBLISHED' }).catch(() => []),
+  ]);
+
+  const catalog: PublishedSearchCatalog = { locations, projects, developers };
+  if (!isStrictTestEnvironment()) {
+    cachedSearchCatalog = { catalog, expiresAt: now + SEARCH_CATALOG_CACHE_TTL_MS };
+  }
+  return catalog;
+}
 
 export interface TelemetryIngestionResult {
   accepted: boolean;
@@ -69,6 +100,8 @@ export interface StaffViewerContext {
   staffId: string;
   role: string;
   canViewPii: boolean;
+  canWriteIntelligence?: boolean;
+  canViewPreciseLocation?: boolean;
 }
 
 export function maskPhoneNumber(phone?: string | null): string | null {
@@ -180,6 +213,147 @@ export class CustomerIntelligenceService {
       // Safe fallback
     }
     return { title: fallbackSlug || entityId, slug: fallbackSlug || entityId };
+  }
+
+  /**
+   * Batch-resolves entity labels for projects, locations, resale listings, and rental listings
+   * upfront before entering formatting/timeline loops, eliminating N+1 repository lookups.
+   */
+  private async preloadEntityLabelCache(
+    labelCache: Map<string, Promise<{ title: string; slug: string | null; locationName?: string }>>,
+    refs: Array<{
+      entityType: string | null | undefined;
+      entityId: string | null | undefined;
+      fallbackSlug?: string | null;
+    }>
+  ): Promise<void> {
+    const projectIds = new Set<string>();
+    const locationIds = new Set<string>();
+    const resaleIds = new Set<string>();
+    const rentalIds = new Set<string>();
+
+    const normalizeUuid = (val: string) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+
+    for (const ref of refs) {
+      if (!ref.entityId || !ref.entityType) continue;
+      const keyNoSlug = `${ref.entityType}:${ref.entityId}`;
+      const keyWithSlug = `${ref.entityType}:${ref.entityId}:${ref.fallbackSlug || ''}`;
+      if (labelCache.has(keyNoSlug) && labelCache.has(keyWithSlug)) continue;
+
+      if (ref.entityType === 'PROJECT' && normalizeUuid(ref.entityId)) {
+        projectIds.add(ref.entityId);
+      } else if (ref.entityType === 'LOCATION' && normalizeUuid(ref.entityId)) {
+        locationIds.add(ref.entityId);
+      } else if (ref.entityType === 'RESALE_LISTING') {
+        resaleIds.add(ref.entityId);
+      } else if (ref.entityType === 'RENTAL_LISTING') {
+        rentalIds.add(ref.entityId);
+      }
+    }
+
+    if (
+      projectIds.size === 0 &&
+      locationIds.size === 0 &&
+      resaleIds.size === 0 &&
+      rentalIds.size === 0
+    ) {
+      return;
+    }
+
+    const [projRows, locRows, resaleRows, rentalRows] = await Promise.all([
+      projectIds.size > 0
+        ? projectRepository.findByIds(Array.from(projectIds)).catch(() => [])
+        : Promise.resolve([]),
+      locationIds.size > 0
+        ? locationRepository.findByIds(Array.from(locationIds)).catch(() => [])
+        : Promise.resolve([]),
+      resaleIds.size > 0
+        ? resaleListingRepository.findByIds(Array.from(resaleIds)).catch(() => [])
+        : Promise.resolve([]),
+      rentalIds.size > 0
+        ? rentalListingRepository.findByIds(Array.from(rentalIds)).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const locMap = new Map(locRows.map((l) => [l.id, l]));
+    const missingProjLocIds = Array.from(
+      new Set(
+        projRows
+          .map((p) => p.locationId)
+          .filter((lid): lid is string => Boolean(lid) && !locMap.has(lid) && normalizeUuid(lid))
+      )
+    );
+    if (missingProjLocIds.length > 0) {
+      const extraLocs = await locationRepository.findByIds(missingProjLocIds).catch(() => []);
+      for (const l of extraLocs) {
+        locMap.set(l.id, l);
+      }
+    }
+
+    const projMap = new Map<string, any>();
+    for (const p of projRows) projMap.set(p.id, p);
+    const resaleMap = new Map<string, any>();
+    for (const r of resaleRows) resaleMap.set(r.id, r);
+    const rentalMap = new Map<string, any>();
+    for (const r of rentalRows) rentalMap.set(r.id, r);
+
+    for (const ref of refs) {
+      if (!ref.entityId || !ref.entityType) continue;
+      let resolved: { title: string; slug: string | null; locationName?: string } | null = null;
+
+      if (ref.entityType === 'PROJECT') {
+        const proj = projMap.get(ref.entityId);
+        if (proj) {
+          resolved = {
+            title: proj.name,
+            slug: proj.slug,
+            locationName: proj.locationId ? locMap.get(proj.locationId)?.name : undefined,
+          };
+        } else if (normalizeUuid(ref.entityId)) {
+          resolved = {
+            title: ref.fallbackSlug || ref.entityId,
+            slug: ref.fallbackSlug || ref.entityId,
+          };
+        }
+      } else if (ref.entityType === 'LOCATION') {
+        const loc = locMap.get(ref.entityId);
+        if (loc) {
+          resolved = {
+            title: loc.name,
+            slug: loc.slug,
+            locationName: loc.name,
+          };
+        } else if (normalizeUuid(ref.entityId)) {
+          resolved = {
+            title: ref.fallbackSlug || ref.entityId,
+            slug: ref.fallbackSlug || ref.entityId,
+          };
+        }
+      } else if (ref.entityType === 'RESALE_LISTING') {
+        const listing = resaleMap.get(ref.entityId);
+        if (listing) {
+          resolved = {
+            title: `${listing.bedroomCount} BHK ${listing.propertyType} Resale`,
+            slug: listing.slug || listing.id,
+          };
+        }
+      } else if (ref.entityType === 'RENTAL_LISTING') {
+        const listing = rentalMap.get(ref.entityId);
+        if (listing) {
+          resolved = {
+            title: `${listing.bedroomCount} BHK ${listing.propertyType} Rental`,
+            slug: listing.slug || listing.id,
+          };
+        }
+      }
+
+      if (resolved) {
+        const promise = Promise.resolve(resolved);
+        labelCache.set(`${ref.entityType}:${ref.entityId}`, promise);
+        labelCache.set(`${ref.entityType}:${ref.entityId}:${ref.fallbackSlug || ''}`, promise);
+      }
+    }
   }
 
   /**
@@ -331,7 +505,7 @@ export class CustomerIntelligenceService {
     });
 
     if (effectiveCustomerId) {
-      const linkResult = await visitorIntelligenceRepository.linkVisitorToCustomer(
+      const linkResult = await linkVisitorIdentityToCustomer(
         visitorId,
         effectiveCustomerId
       );
@@ -380,6 +554,32 @@ export class CustomerIntelligenceService {
       durationSeconds: durationSeconds ?? undefined,
     });
 
+    let resolvedEntityType = entityType;
+    let resolvedEntityId = entityId;
+    let resolvedEntitySlug = entitySlug;
+    let resolvedMetadata = metadataCheck.sanitized;
+
+    if (
+      eventType === 'SEARCH_EXECUTED' ||
+      eventType === 'FILTER_APPLIED' ||
+      eventType === 'NEARBY_SEARCH_EXECUTED'
+    ) {
+      const catalog = await getPublishedSearchCatalog();
+      const canonicalized = canonicalizeSearchEventMetadata({
+        eventType,
+        pagePath,
+        entityType: resolvedEntityType,
+        entityId: resolvedEntityId,
+        entitySlug: resolvedEntitySlug,
+        metadata: resolvedMetadata,
+        catalog,
+      });
+      resolvedEntityType = canonicalized.entityType ?? resolvedEntityType;
+      resolvedEntityId = canonicalized.entityId ?? resolvedEntityId;
+      resolvedEntitySlug = canonicalized.entitySlug ?? resolvedEntitySlug;
+      resolvedMetadata = canonicalized.metadata;
+    }
+
     const recorded = await visitorIntelligenceRepository.recordEvent({
       visitorId,
       sessionId,
@@ -387,13 +587,13 @@ export class CustomerIntelligenceService {
       eventType,
       pagePath,
       pageTitle,
-      entityType,
-      entityId,
-      entitySlug,
+      entityType: resolvedEntityType,
+      entityId: resolvedEntityId,
+      entitySlug: resolvedEntitySlug,
       areaBasis,
       durationSeconds,
       clientEventId,
-      metadata: metadataCheck.sanitized,
+      metadata: resolvedMetadata,
     });
 
     // Only increment visitor & session counters when the event is NOT a duplicate!
@@ -452,6 +652,21 @@ export class CustomerIntelligenceService {
         }
       } catch {
         // Non-fatal
+      }
+    }
+
+    // Passively capture IP/Edge approximate geographic origin (zero external APIs, once per session)
+    if (!recorded.deduplicated) {
+      try {
+        await locationIntelligenceService.captureIpOriginForSession({
+          req,
+          visitorId,
+          sessionId,
+          customerId: effectiveCustomerId,
+          ipAddress,
+        });
+      } catch {
+        // Non-blocking location intelligence capture
       }
     }
 
@@ -624,7 +839,7 @@ export class CustomerIntelligenceService {
           // when a post-response scheduler (`after()`) is available.
           const linkVisitorId = visitorId;
           const runBackfillLink = async () => {
-            await visitorIntelligenceRepository.linkVisitorToCustomer(
+            await linkVisitorIdentityToCustomer(
               linkVisitorId,
               effectiveCustomerId
             );
@@ -632,7 +847,7 @@ export class CustomerIntelligenceService {
           if (params.deferTask) {
             params.deferTask(runBackfillLink);
           } else {
-            const linkResult = await visitorIntelligenceRepository.linkVisitorToCustomer(
+            const linkResult = await linkVisitorIdentityToCustomer(
               linkVisitorId,
               effectiveCustomerId
             );
@@ -716,7 +931,7 @@ export class CustomerIntelligenceService {
       landingPath: '/',
     });
 
-    const linkResult = await visitorIntelligenceRepository.linkVisitorToCustomer(
+    const linkResult = await linkVisitorIdentityToCustomer(
       visitorId,
       params.customerId
     );
@@ -938,10 +1153,43 @@ export class CustomerIntelligenceService {
       if (v.customerId) customersWithSiteVisits.add(v.customerId);
     }
 
-    // Enrich top viewed projects, listings, and locations
+    // Batch-resolve labels for top viewed projects, listings, and locations
+    const overviewLabelCache = new Map<
+      string,
+      Promise<{ title: string; slug: string | null; locationName?: string }>
+    >();
+    await this.preloadEntityLabelCache(overviewLabelCache, [
+      ...repoStats.topProjectsRaw.map((item) => ({
+        entityType: 'PROJECT',
+        entityId: item.entityId,
+        fallbackSlug: item.entitySlug,
+      })),
+      ...repoStats.topListingsRaw.map((item) => ({
+        entityType: item.entityType,
+        entityId: item.entityId,
+        fallbackSlug: item.entitySlug,
+      })),
+      ...repoStats.topLocationsRaw.map((item) => ({
+        entityType: 'LOCATION',
+        entityId: item.entityId,
+        fallbackSlug: item.entitySlug,
+      })),
+    ]);
+    const getOverviewLabel = (
+      type: string,
+      id: string,
+      fallbackSlug?: string | null
+    ) => {
+      const key = `${type}:${id}:${fallbackSlug || ''}`;
+      if (!overviewLabelCache.has(key)) {
+        overviewLabelCache.set(key, this.resolveEntityLabel(type, id, fallbackSlug));
+      }
+      return overviewLabelCache.get(key)!;
+    };
+
     const topViewedProjects = await Promise.all(
       repoStats.topProjectsRaw.map(async (item) => {
-        const resolved = await this.resolveEntityLabel('PROJECT', item.entityId, item.entitySlug);
+        const resolved = await getOverviewLabel('PROJECT', item.entityId, item.entitySlug);
         return {
           entityId: item.entityId,
           title: resolved.title,
@@ -954,7 +1202,7 @@ export class CustomerIntelligenceService {
 
     const topViewedListings = await Promise.all(
       repoStats.topListingsRaw.map(async (item) => {
-        const resolved = await this.resolveEntityLabel(item.entityType, item.entityId, item.entitySlug);
+        const resolved = await getOverviewLabel(item.entityType, item.entityId, item.entitySlug);
         return {
           entityId: item.entityId,
           entityType: item.entityType,
@@ -968,7 +1216,7 @@ export class CustomerIntelligenceService {
 
     const topLocations = await Promise.all(
       repoStats.topLocationsRaw.map(async (item) => {
-        const resolved = await this.resolveEntityLabel('LOCATION', item.entityId, item.entitySlug);
+        const resolved = await getOverviewLabel('LOCATION', item.entityId, item.entitySlug);
         return {
           locationId: item.entityId,
           name: resolved.title,
@@ -1103,32 +1351,454 @@ export class CustomerIntelligenceService {
   }
 
   /**
-   * Lists OTP-authenticated customers with batched 360 signals and strict role-aware PII masking
+   * Lists OTP-authenticated customers with batched 360 signals and strict role-aware PII masking.
+   * Uses a bounded SQL-first CTE query + page-only hydration in PostgreSQL, preserving exact
+   * parity with the in-memory chunked path for non-DB test suites.
    */
   async listCustomers(
     filter: CustomerDirectoryFilterDto,
     staff: StaffViewerContext
   ): Promise<{ items: CustomerDirectoryItemDto[]; total: number }> {
-    const { items: rawCustomers } = await customerRepository.list({
-      search: filter.search,
-      allowPiiSearch: Boolean(staff.canViewPii),
-      status: filter.status as any,
-      limit: 250,
-      offset: 0,
+    const db = await getDbReady();
+    if (db) {
+      return this.listCustomersPostgres(db, filter, staff);
+    }
+    return this.listCustomersInMemory(filter, staff);
+  }
+
+  private async listCustomersPostgres(
+    db: NonNullable<Awaited<ReturnType<typeof getDbReady>>>,
+    filter: CustomerDirectoryFilterDto,
+    staff: StaffViewerContext
+  ): Promise<{ items: CustomerDirectoryItemDto[]; total: number }> {
+    const limit = Math.min(Math.max(1, Number(filter.limit || 50)), 250);
+    const offset = Math.max(0, Number(filter.offset || 0));
+
+    const escapeLike = (raw: string) => raw.replace(/[\\%_]/g, '\\$&');
+    const extractRows = (res: any): any[] => (Array.isArray(res) ? res : res?.rows || []);
+
+    const customerPredicates = [sql`1 = 1`];
+    if (filter.status && filter.status !== 'ALL') {
+      customerPredicates.push(sql`c.status::text = ${filter.status}`);
+    }
+    if (filter.search && filter.search.trim()) {
+      const searchPattern = `%${escapeLike(filter.search.trim().toLowerCase())}%`;
+      if (!staff.canViewPii) {
+        customerPredicates.push(sql`LOWER(c.id) LIKE ${searchPattern} ESCAPE '\\'`);
+      } else {
+        customerPredicates.push(
+          sql`(LOWER(COALESCE(c.name, '')) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(c.email, '')) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(c.phone, '')) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(c.id) LIKE ${searchPattern} ESCAPE '\\')`
+        );
+      }
+    }
+    const customerWhereSql = sql.join(customerPredicates, sql` AND `);
+
+    const postPredicates = [sql`1 = 1`];
+    if (filter.hasEnquiry === true) {
+      postPredicates.push(sql`cm.enquiry_count > 0`);
+    } else if (filter.hasEnquiry === false) {
+      postPredicates.push(sql`cm.enquiry_count = 0`);
+    }
+    if (filter.hasSiteVisit === true) {
+      postPredicates.push(sql`cm.site_visit_count > 0`);
+    } else if (filter.hasSiteVisit === false) {
+      postPredicates.push(sql`cm.site_visit_count = 0`);
+    }
+    if (filter.hasSavedItems === true) {
+      postPredicates.push(sql`(cm.saved_count > 0 OR cm.active_pw_count > 0)`);
+    }
+    if (filter.preferredLocation && filter.preferredLocation.trim()) {
+      const locPattern = `%${escapeLike(filter.preferredLocation.trim().toLowerCase())}%`;
+      postPredicates.push(sql`(
+        EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(cp.preferred_locations) = 'array' THEN cp.preferred_locations ELSE '[]'::jsonb END
+          ) AS loc_el(val)
+          WHERE LOWER(loc_el.val) LIKE ${locPattern} ESCAPE '\\'
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM location_watchlists lw
+          INNER JOIN locations l ON l.id = lw.location_id
+          WHERE lw.customer_id = cm.id
+            AND lw.enabled = true
+            AND LOWER(l.name) LIKE ${locPattern} ESCAPE '\\'
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM verified_enquiries ve
+          WHERE ve.resolved_customer_id = cm.id
+            AND ve.location_name IS NOT NULL
+            AND LOWER(ve.location_name) LIKE ${locPattern} ESCAPE '\\'
+        )
+      )`);
+    }
+    if (filter.preferredBhk && filter.preferredBhk.trim()) {
+      const bhkPattern = `%${escapeLike(filter.preferredBhk.trim().toLowerCase())}%`;
+      postPredicates.push(sql`(
+        EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(cp.preferred_bhk) = 'array' THEN cp.preferred_bhk ELSE '[]'::jsonb END
+          ) AS bhk_el(elem)
+          WHERE LOWER(
+            CASE WHEN jsonb_typeof(bhk_el.elem) = 'number'
+              THEN (bhk_el.elem #>> '{}') || ' BHK'
+              ELSE (bhk_el.elem #>> '{}')
+            END
+          ) LIKE ${bhkPattern} ESCAPE '\\'
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM verified_enquiries ve
+          WHERE ve.resolved_customer_id = cm.id
+            AND (
+              (ve.configuration IS NOT NULL AND LOWER(ve.configuration) LIKE ${bhkPattern} ESCAPE '\\')
+              OR (
+                ve.metadata IS NOT NULL
+                AND position('"preferredBhk"' in ve.metadata) > 0
+                AND LOWER(COALESCE(substring(ve.metadata from '"preferredBhk"\\s*:\\s*"?([^",}]+)"?'), '')) LIKE ${bhkPattern} ESCAPE '\\'
+              )
+            )
+        )
+      )`);
+    }
+    if (filter.activeWithinDays && filter.activeWithinDays > 0) {
+      const cutoffIso = new Date(Date.now() - filter.activeWithinDays * 24 * 60 * 60 * 1000).toISOString();
+      postPredicates.push(sql`cm.last_active_at >= ${cutoffIso}::timestamp`);
+    }
+    const postWhereSql = sql.join(postPredicates, sql` AND `);
+
+    const sortBy = filter.sortBy || 'lastActiveAt';
+    const isAsc = filter.sortOrder === 'asc';
+    const orderBySql = (() => {
+      switch (sortBy) {
+        case 'createdAt':
+          return isAsc ? sql`cm.created_at ASC, cm.id ASC` : sql`cm.created_at DESC, cm.id DESC`;
+        case 'enquiryCount':
+          return isAsc
+            ? sql`cm.enquiry_count ASC, cm.id ASC`
+            : sql`cm.enquiry_count DESC, cm.id DESC`;
+        case 'propertyViewCount':
+          return isAsc
+            ? sql`cm.property_view_count ASC, cm.id ASC`
+            : sql`cm.property_view_count DESC, cm.id DESC`;
+        case 'lastActiveAt':
+        default:
+          return isAsc
+            ? sql`cm.last_active_at ASC, cm.id ASC`
+            : sql`cm.last_active_at DESC, cm.id DESC`;
+      }
+    })();
+
+    const buildCteBase = (withSiteVisits: boolean) => sql`
+      WITH target_customers AS (
+        SELECT c.id, c.name, c.email, c.phone, c.status::text AS status, c.created_at, c.updated_at
+        FROM customers c
+        WHERE ${customerWhereSql}
+      ),
+      cust_visitors AS (
+        SELECT v.id AS visitor_id, v.customer_id, v.linked_at, v.last_seen_at
+        FROM visitors v
+        INNER JOIN target_customers tc ON tc.id = v.customer_id
+      ),
+      direct_enquiries AS (
+        SELECT
+          e.id,
+          COALESCE(e.customer_id, tc.id) AS resolved_customer_id,
+          e.location_name,
+          e.configuration,
+          e.metadata,
+          e.created_at
+        FROM enquiries e
+        INNER JOIN target_customers tc
+          ON e.customer_id = tc.id
+          OR (
+            e.customer_id IS NULL
+            AND e.metadata IS NOT NULL
+            AND position(('"customerId":"' || tc.id || '"') in replace(e.metadata, ': ', ':')) > 0
+          )
+      ),
+      anon_lineage_enquiries AS (
+        SELECT
+          e.id,
+          cv.customer_id AS resolved_customer_id,
+          e.location_name,
+          e.configuration,
+          e.metadata,
+          e.created_at
+        FROM enquiries e
+        INNER JOIN cust_visitors cv ON cv.visitor_id = e.visitor_id
+        INNER JOIN target_customers tc ON tc.id = cv.customer_id
+        WHERE e.customer_id IS NULL
+          AND (e.metadata IS NULL OR position('"customerId"' in e.metadata) = 0)
+          AND (cv.linked_at IS NULL OR e.created_at <= cv.linked_at + interval '5 seconds')
+          AND (
+            tc.phone IS NULL
+            OR e.buyer_phone IS NULL
+            OR right(regexp_replace(e.buyer_phone, '\\D', '', 'g'), 10) = right(regexp_replace(tc.phone, '\\D', '', 'g'), 10)
+          )
+      ),
+      verified_enquiries AS (
+        SELECT id, resolved_customer_id, location_name, configuration, metadata, created_at FROM direct_enquiries
+        UNION
+        SELECT id, resolved_customer_id, location_name, configuration, metadata, created_at FROM anon_lineage_enquiries
+      ),
+      visitor_agg AS (
+        SELECT customer_id, MAX(last_seen_at) AS max_last_seen_at
+        FROM cust_visitors
+        GROUP BY customer_id
+      ),
+      event_agg AS (
+        SELECT
+          ve.customer_id,
+          COUNT(*) FILTER (WHERE ve.event_type IN ('PROJECT_VIEW', 'RESALE_LISTING_VIEW', 'RENTAL_LISTING_VIEW'))::int AS event_view_count,
+          MAX(ve.occurred_at) AS max_occurred_at
+        FROM visitor_events ve
+        INNER JOIN target_customers tc ON tc.id = ve.customer_id
+        GROUP BY ve.customer_id
+      ),
+      recent_agg AS (
+        SELECT rv.customer_id, COALESCE(SUM(rv.view_count), 0)::int AS recent_views_sum
+        FROM recently_viewed rv
+        INNER JOIN target_customers tc ON tc.id = rv.customer_id
+        GROUP BY rv.customer_id
+      ),
+      saved_agg AS (
+        SELECT si.customer_id, COUNT(*)::int AS saved_count
+        FROM saved_items si
+        INNER JOIN target_customers tc ON tc.id = si.customer_id
+        GROUP BY si.customer_id
+      ),
+      pw_agg AS (
+        SELECT pw.customer_id, COUNT(*) FILTER (WHERE pw.enabled = true)::int AS active_pw_count
+        FROM project_watchlists pw
+        INNER JOIN target_customers tc ON tc.id = pw.customer_id
+        GROUP BY pw.customer_id
+      ),
+      enq_agg AS (
+        SELECT resolved_customer_id AS customer_id, COUNT(*)::int AS enquiry_count, MAX(created_at) AS max_created_at
+        FROM verified_enquiries
+        GROUP BY resolved_customer_id
+      ),
+      sv_agg AS (
+        ${
+          withSiteVisits
+            ? sql`SELECT resolved_customer_id AS customer_id, COUNT(DISTINCT sv_id)::int AS site_visit_count
+                  FROM (
+                    SELECT sv.id AS sv_id, sv.customer_id AS resolved_customer_id
+                    FROM site_visits sv
+                    INNER JOIN target_customers tc ON tc.id = sv.customer_id
+                    UNION
+                    SELECT sv.id AS sv_id, ve.resolved_customer_id
+                    FROM site_visits sv
+                    INNER JOIN verified_enquiries ve ON ve.id = sv.enquiry_id
+                  ) sv_union
+                  GROUP BY resolved_customer_id`
+            : sql`SELECT NULL::text AS customer_id, 0::int AS site_visit_count WHERE false`
+        }
+      ),
+      customer_metrics AS (
+        SELECT
+          tc.id,
+          tc.name,
+          tc.email,
+          tc.phone,
+          tc.status,
+          tc.created_at,
+          tc.updated_at,
+          GREATEST(
+            tc.updated_at,
+            COALESCE(va.max_last_seen_at, tc.updated_at),
+            COALESCE(eva.max_occurred_at, tc.updated_at),
+            COALESCE(ea.max_created_at, tc.updated_at)
+          ) AS last_active_at,
+          COALESCE(ea.enquiry_count, 0)::int AS enquiry_count,
+          COALESCE(sva.site_visit_count, 0)::int AS site_visit_count,
+          GREATEST(COALESCE(eva.event_view_count, 0), COALESCE(ra.recent_views_sum, 0))::int AS property_view_count,
+          COALESCE(sa.saved_count, 0)::int AS saved_count,
+          COALESCE(pwa.active_pw_count, 0)::int AS active_pw_count
+        FROM target_customers tc
+        LEFT JOIN visitor_agg va ON va.customer_id = tc.id
+        LEFT JOIN event_agg eva ON eva.customer_id = tc.id
+        LEFT JOIN recent_agg ra ON ra.customer_id = tc.id
+        LEFT JOIN saved_agg sa ON sa.customer_id = tc.id
+        LEFT JOIN pw_agg pwa ON pwa.customer_id = tc.id
+        LEFT JOIN enq_agg ea ON ea.customer_id = tc.id
+        LEFT JOIN sv_agg sva ON sva.customer_id = tc.id
+      )
+    `;
+
+    const runPageQuery = async (withSiteVisits: boolean) => {
+      const cte = buildCteBase(withSiteVisits);
+      const pageRes = await db.execute(sql`
+        ${cte}
+        SELECT
+          cm.id,
+          cm.name,
+          cm.email,
+          cm.phone,
+          cm.status,
+          cm.created_at,
+          cm.updated_at,
+          COUNT(*) OVER()::int AS total_count
+        FROM customer_metrics cm
+        LEFT JOIN customer_preferences cp ON cp.customer_id = cm.id
+        WHERE ${postWhereSql}
+        ORDER BY ${orderBySql}
+        LIMIT ${limit} OFFSET ${offset}
+      `);
+      const rows = extractRows(pageRes);
+      let totalCount = rows.length > 0 ? Number(rows[0].total_count || 0) : 0;
+      if (rows.length === 0 && offset > 0) {
+        const countRes = await db.execute(sql`
+          ${cte}
+          SELECT COUNT(*)::int AS total_count
+          FROM customer_metrics cm
+          LEFT JOIN customer_preferences cp ON cp.customer_id = cm.id
+          WHERE ${postWhereSql}
+        `);
+        totalCount = Number(extractRows(countRes)[0]?.total_count || 0);
+      }
+      return { rows, totalCount };
+    };
+
+    let pageRows: any[] = [];
+    let total = 0;
+    try {
+      const res = await runPageQuery(true);
+      pageRows = res.rows;
+      total = res.totalCount;
+    } catch (err: any) {
+      if (isMissingSiteVisitsRelationError(err)) {
+        const res = await runPageQuery(false);
+        pageRows = res.rows;
+        total = res.totalCount;
+      } else {
+        throw err;
+      }
+    }
+
+    if (pageRows.length === 0) {
+      return { items: [], total };
+    }
+
+    const pageCustomers = pageRows.map((row) => ({
+      id: String(row.id),
+      name: String(row.name || 'Customer'),
+      email: row.email ?? null,
+      phone: row.phone ?? null,
+      accountType: null,
+      passwordHash: null,
+      avatarUrl: null,
+      status: (row.status || 'ACTIVE') as 'ACTIVE' | 'DISABLED' | 'DELETED',
+      emailVerifiedAt: null,
+      phoneVerifiedAt: null,
+      lastLoginAt: null,
+      createdAt: new Date(row.created_at),
+      updatedAt: new Date(row.updated_at),
+    }));
+
+    const labelCache = new Map<
+      string,
+      Promise<{ title: string; slug: string | null; locationName?: string }>
+    >();
+    const hydrated = await this.hydrateCustomerDirectoryChunk(pageCustomers, staff, labelCache);
+
+    // Preserve exact SQL ordering & pagination slice
+    const byId = new Map(hydrated.map((item) => [item.id, item]));
+    const orderedItems = pageCustomers
+      .map((c) => byId.get(c.id))
+      .filter((item): item is CustomerDirectoryItemDto => Boolean(item));
+
+    return { items: orderedItems, total };
+  }
+
+  private async listCustomersInMemory(
+    filter: CustomerDirectoryFilterDto,
+    staff: StaffViewerContext
+  ): Promise<{ items: CustomerDirectoryItemDto[]; total: number }> {
+    const CHUNK_SIZE = 200;
+    const rawCustomers: Awaited<ReturnType<typeof customerRepository.list>>['items'] = [];
+
+    // Page through all matching customers in bounded chunks (eliminates hard 250-customer cap)
+    let pageOffset = 0;
+    let totalInStore = Infinity;
+    while (pageOffset < totalInStore) {
+      const page = await customerRepository.list({
+        search: filter.search,
+        allowPiiSearch: Boolean(staff.canViewPii),
+        status: filter.status as any,
+        limit: CHUNK_SIZE,
+        offset: pageOffset,
+      });
+      totalInStore = page.total;
+      if (page.items.length === 0) break;
+      rawCustomers.push(...page.items);
+      pageOffset += page.items.length;
+    }
+
+    if (rawCustomers.length === 0) {
+      return { items: [], total: 0 };
+    }
+
+    // Cache entity label resolutions across the full batch to avoid N+1 entity lookups
+    const labelCache = new Map<
+      string,
+      Promise<{ title: string; slug: string | null; locationName?: string }>
+    >();
+    const directoryItems: CustomerDirectoryItemDto[] = [];
+
+    // Process customers in constant-query batches (O(1) batched queries per 200-customer chunk;
+    // zero per-customer N+1 queries and zero 500/1,000-row enquiry or site-visit truncation)
+    for (let start = 0; start < rawCustomers.length; start += CHUNK_SIZE) {
+      const chunk = rawCustomers.slice(start, start + CHUNK_SIZE);
+      const chunkItems = await this.hydrateCustomerDirectoryChunk(
+        chunk,
+        staff,
+        labelCache,
+        filter
+      );
+      directoryItems.push(...chunkItems);
+    }
+
+    const sortBy = filter.sortBy || 'lastActiveAt';
+    const sortOrder = filter.sortOrder || 'desc';
+    const dir = sortOrder === 'asc' ? 1 : -1;
+
+    directoryItems.sort((a, b) => {
+      if (sortBy === 'createdAt') {
+        return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir;
+      }
+      if (sortBy === 'enquiryCount') {
+        return (a.enquiryCount - b.enquiryCount) * dir;
+      }
+      if (sortBy === 'propertyViewCount') {
+        return (a.propertyViewCount - b.propertyViewCount) * dir;
+      }
+      return (new Date(a.lastActiveAt).getTime() - new Date(b.lastActiveAt).getTime()) * dir;
     });
 
-    const customerIds = rawCustomers.map((c) => c.id);
-    const [batchedIntel, allEnquiries, allVisits] = await Promise.all([
-      visitorIntelligenceRepository.getBatchedCustomerIntelligence(customerIds),
-      enquiryRepository.list({ limit: 1000 }),
-      siteVisitRepository.list({ limit: 1000 }).catch((err: any) => {
-        if (isMissingSiteVisitsRelationError(err)) return [];
-        throw err;
-      }),
-    ]);
+    const total = directoryItems.length;
+    const offset = filter.offset || 0;
+    const limit = filter.limit || 50;
 
-    // Cache entity label resolutions across the batch to avoid N+1 entity lookups
-    const labelCache = new Map<string, Promise<{ title: string; slug: string | null; locationName?: string }>>();
+    return {
+      items: directoryItems.slice(offset, offset + limit),
+      total,
+    };
+  }
+
+  private async hydrateCustomerDirectoryChunk(
+    chunk: Awaited<ReturnType<typeof customerRepository.list>>['items'],
+    staff: StaffViewerContext,
+    labelCache: Map<string, Promise<{ title: string; slug: string | null; locationName?: string }>>,
+    filter?: CustomerDirectoryFilterDto
+  ): Promise<CustomerDirectoryItemDto[]> {
+    const chunkIds = chunk.map((c) => c.id);
+    if (chunkIds.length === 0) return [];
+
     const getCachedLabel = (type: string | null | undefined, id: string | null | undefined) => {
       const key = `${type || ''}:${id || ''}`;
       if (!labelCache.has(key)) {
@@ -1137,43 +1807,187 @@ export class CustomerIntelligenceService {
       return labelCache.get(key)!;
     };
 
-    const directoryItems: CustomerDirectoryItemDto[] = [];
+    const [
+      batchedIntel,
+      prefsRows,
+      savedRows,
+      projectWatchRows,
+      locationWatchRows,
+      recentViewRows,
+      interestsByCust,
+    ] = await Promise.all([
+      visitorIntelligenceRepository.getBatchedCustomerIntelligence(chunkIds),
+      customerPreferenceRepository.findByCustomerIds(chunkIds),
+      savedItemRepository.listByCustomerIds(chunkIds),
+      projectWatchRepository.listByCustomerIds(chunkIds),
+      locationWatchRepository.listByCustomerIds(chunkIds),
+      recentlyViewedRepository.listByCustomerIds(chunkIds),
+      customerInterestRepository.listActiveSummaryByCustomerIds(chunkIds).catch(() => new Map()),
+    ]);
 
-    for (const cust of rawCustomers) {
-      const [prefs, savedItems, projectWatches, locationWatches, recentlyViewed] = await Promise.all([
-        customerPreferenceRepository.findByCustomerId(cust.id),
-        savedItemRepository.listByCustomer(cust.id),
-        projectWatchRepository.listByCustomer(cust.id),
-        locationWatchRepository.listByCustomer(cust.id),
-        recentlyViewedRepository.listByCustomer(cust.id, 30),
-      ]);
-
-      const linkedVisitors = batchedIntel.visitorsByCustomer.get(cust.id) || [];
-      const custEvents = batchedIntel.eventsByCustomer.get(cust.id) || [];
-
-      const linkedVisitorById = new Map(linkedVisitors.map((v) => [v.id, v]));
-      const custPhone10 = normalizePhone10(cust.phone);
-
-      const verifiedEnquiries = allEnquiries.items.filter((e) => {
-        if (e.customerId === cust.id || e.metadata?.customerId === cust.id) {
-          return true;
+    const allChunkVisitorIds: string[] = [];
+    for (const cid of chunkIds) {
+      const linked = batchedIntel.visitorsByCustomer.get(cid);
+      if (linked) {
+        for (const v of linked) {
+          allChunkVisitorIds.push(v.id);
         }
-        if (!e.customerId && e.visitorId && linkedVisitorById.has(e.visitorId)) {
-          const lv = linkedVisitorById.get(e.visitorId)!;
+      }
+    }
+
+    const chunkEnquiries = await enquiryRepository.listForCustomers({
+      customerIds: chunkIds,
+      visitorIds: allChunkVisitorIds,
+    });
+
+    // Index batched rows by customerId in O(N)
+    const prefsByCust = new Map(prefsRows.map((p) => [p.customerId, p]));
+    const savedByCust = new Map<string, typeof savedRows>();
+    for (const s of savedRows) {
+      const arr = savedByCust.get(s.customerId) || [];
+      arr.push(s);
+      savedByCust.set(s.customerId, arr);
+    }
+    const projWatchByCust = new Map<string, typeof projectWatchRows>();
+    for (const pw of projectWatchRows) {
+      const arr = projWatchByCust.get(pw.customerId) || [];
+      arr.push(pw);
+      projWatchByCust.set(pw.customerId, arr);
+    }
+    const locWatchByCust = new Map<string, typeof locationWatchRows>();
+    for (const lw of locationWatchRows) {
+      const arr = locWatchByCust.get(lw.customerId) || [];
+      arr.push(lw);
+      locWatchByCust.set(lw.customerId, arr);
+    }
+    const recentByCust = new Map<string, typeof recentViewRows>();
+    for (const rv of recentViewRows) {
+      const arr = recentByCust.get(rv.customerId) || [];
+      if (arr.length < 30) {
+        arr.push(rv);
+        recentByCust.set(rv.customerId, arr);
+      }
+    }
+
+    // Batch-preload ALL watched locations and repeated-view resource labels BEFORE customer loop
+    const labelRefsToPreload: Array<{ entityType: string; entityId: string }> = [];
+    for (const lw of locationWatchRows) {
+      if (lw.enabled && lw.locationId) {
+        labelRefsToPreload.push({ entityType: 'LOCATION', entityId: lw.locationId });
+      }
+    }
+    for (const rv of recentViewRows) {
+      if (rv.viewCount >= 2 && rv.resourceId) {
+        labelRefsToPreload.push({ entityType: rv.resourceType, entityId: rv.resourceId });
+      }
+    }
+    await this.preloadEntityLabelCache(labelCache, labelRefsToPreload);
+
+    // Index enquiries by direct customerId and anonymous visitorId for O(1) per-customer assembly
+    const enquiriesByDirectCust = new Map<string, EnquiryEntity[]>();
+    const enquiriesByAnonVisitor = new Map<string, EnquiryEntity[]>();
+    for (const e of chunkEnquiries) {
+      const directCid = e.customerId || e.metadata?.customerId || null;
+      if (directCid) {
+        const arr = enquiriesByDirectCust.get(directCid) || [];
+        arr.push(e);
+        enquiriesByDirectCust.set(directCid, arr);
+      } else if (e.visitorId) {
+        const arr = enquiriesByAnonVisitor.get(e.visitorId) || [];
+        arr.push(e);
+        enquiriesByAnonVisitor.set(e.visitorId, arr);
+      }
+    }
+
+    // Resolve verified enquiries for every customer in the chunk first so we can fetch
+    // ALL matching site visits in ONE batched SQL query
+    const verifiedEnquiriesByCust = new Map<string, EnquiryEntity[]>();
+    const allChunkVerifiedEnquiryIds: string[] = [];
+
+    for (const cust of chunk) {
+      const linkedVisitors = batchedIntel.visitorsByCustomer.get(cust.id) || [];
+      const custPhone10 = normalizePhone10(cust.phone);
+      const seenEnqIds = new Set<string>();
+      const verified: EnquiryEntity[] = [];
+
+      for (const e of enquiriesByDirectCust.get(cust.id) || []) {
+        if (!seenEnqIds.has(e.id)) {
+          seenEnqIds.add(e.id);
+          verified.push(e);
+          allChunkVerifiedEnquiryIds.push(e.id);
+        }
+      }
+      for (const lv of linkedVisitors) {
+        for (const e of enquiriesByAnonVisitor.get(lv.id) || []) {
+          if (seenEnqIds.has(e.id)) continue;
           const withinPreAuthWindow =
             !lv.linkedAt || e.createdAt.getTime() <= lv.linkedAt.getTime() + 5000;
           const phoneConsistent =
             !custPhone10 || !e.buyerPhone || normalizePhone10(e.buyerPhone) === custPhone10;
-          return withinPreAuthWindow && phoneConsistent;
+          if (withinPreAuthWindow && phoneConsistent) {
+            seenEnqIds.add(e.id);
+            verified.push(e);
+            allChunkVerifiedEnquiryIds.push(e.id);
+          }
         }
-        return false;
+      }
+
+      verifiedEnquiriesByCust.set(cust.id, verified);
+    }
+
+    const chunkVisits = await siteVisitRepository
+      .listForCustomersOrEnquiries({
+        customerIds: chunkIds,
+        enquiryIds: allChunkVerifiedEnquiryIds,
+      })
+      .catch((err: any) => {
+        if (isMissingSiteVisitsRelationError(err)) return [];
+        throw err;
       });
 
-      const custVisits = allVisits.filter(
-        (v) =>
-          v.customerId === cust.id ||
-          verifiedEnquiries.some((e) => e.id === v.enquiryId)
-      );
+    const visitsByCust = new Map<string, typeof chunkVisits>();
+    const visitsByEnquiry = new Map<string, typeof chunkVisits>();
+    for (const v of chunkVisits) {
+      if (v.customerId) {
+        const arr = visitsByCust.get(v.customerId) || [];
+        arr.push(v);
+        visitsByCust.set(v.customerId, arr);
+      }
+      if (v.enquiryId) {
+        const arr = visitsByEnquiry.get(v.enquiryId) || [];
+        arr.push(v);
+        visitsByEnquiry.set(v.enquiryId, arr);
+      }
+    }
+
+    const directoryItems: CustomerDirectoryItemDto[] = [];
+
+    for (const cust of chunk) {
+      const prefs = prefsByCust.get(cust.id) || null;
+      const savedItems = savedByCust.get(cust.id) || [];
+      const projectWatches = projWatchByCust.get(cust.id) || [];
+      const locationWatches = locWatchByCust.get(cust.id) || [];
+      const recentlyViewed = recentByCust.get(cust.id) || [];
+      const linkedVisitors = batchedIntel.visitorsByCustomer.get(cust.id) || [];
+      const custEvents = batchedIntel.eventsByCustomer.get(cust.id) || [];
+      const verifiedEnquiries = verifiedEnquiriesByCust.get(cust.id) || [];
+
+      const seenVisitIds = new Set<string>();
+      const custVisits: typeof chunkVisits = [];
+      for (const v of visitsByCust.get(cust.id) || []) {
+        if (!seenVisitIds.has(v.id)) {
+          seenVisitIds.add(v.id);
+          custVisits.push(v);
+        }
+      }
+      for (const e of verifiedEnquiries) {
+        for (const v of visitsByEnquiry.get(e.id) || []) {
+          if (!seenVisitIds.has(v.id)) {
+            seenVisitIds.add(v.id);
+            custVisits.push(v);
+          }
+        }
+      }
 
       const activeProjectWatches = projectWatches.filter((w: any) => w.enabled);
       const activeLocationWatches = locationWatches.filter((w: any) => w.enabled);
@@ -1232,34 +2046,36 @@ export class CustomerIntelligenceService {
         if (enq.createdAt.getTime() > lastActiveMs) lastActiveMs = enq.createdAt.getTime();
       }
 
-      if (filter.hasEnquiry === true && verifiedEnquiries.length === 0) continue;
-      if (filter.hasEnquiry === false && verifiedEnquiries.length > 0) continue;
-      if (filter.hasSiteVisit === true && custVisits.length === 0) continue;
-      if (filter.hasSiteVisit === false && custVisits.length > 0) continue;
-      if (
-        filter.hasSavedItems === true &&
-        savedItems.length === 0 &&
-        activeProjectWatches.length === 0
-      ) {
-        continue;
-      }
-      if (filter.preferredLocation) {
-        const locQuery = filter.preferredLocation.toLowerCase();
-        const hasLoc = Array.from(preferredLocationsSet).some((l) =>
-          l.toLowerCase().includes(locQuery)
-        );
-        if (!hasLoc) continue;
-      }
-      if (filter.preferredBhk) {
-        const bhkQuery = filter.preferredBhk.toLowerCase();
-        const hasBhk = Array.from(preferredBhkSet).some((b) =>
-          b.toLowerCase().includes(bhkQuery)
-        );
-        if (!hasBhk) continue;
-      }
-      if (filter.activeWithinDays && filter.activeWithinDays > 0) {
-        const cutoff = Date.now() - filter.activeWithinDays * 24 * 60 * 60 * 1000;
-        if (lastActiveMs < cutoff) continue;
+      if (filter) {
+        if (filter.hasEnquiry === true && verifiedEnquiries.length === 0) continue;
+        if (filter.hasEnquiry === false && verifiedEnquiries.length > 0) continue;
+        if (filter.hasSiteVisit === true && custVisits.length === 0) continue;
+        if (filter.hasSiteVisit === false && custVisits.length > 0) continue;
+        if (
+          filter.hasSavedItems === true &&
+          savedItems.length === 0 &&
+          activeProjectWatches.length === 0
+        ) {
+          continue;
+        }
+        if (filter.preferredLocation) {
+          const locQuery = filter.preferredLocation.toLowerCase();
+          const hasLoc = Array.from(preferredLocationsSet).some((l) =>
+            l.toLowerCase().includes(locQuery)
+          );
+          if (!hasLoc) continue;
+        }
+        if (filter.preferredBhk) {
+          const bhkQuery = filter.preferredBhk.toLowerCase();
+          const hasBhk = Array.from(preferredBhkSet).some((b) =>
+            b.toLowerCase().includes(bhkQuery)
+          );
+          if (!hasBhk) continue;
+        }
+        if (filter.activeWithinDays && filter.activeWithinDays > 0) {
+          const cutoff = Date.now() - filter.activeWithinDays * 24 * 60 * 60 * 1000;
+          if (lastActiveMs < cutoff) continue;
+        }
       }
 
       const evidenceIndicators = this.buildEvidenceIndicators({
@@ -1276,6 +2092,47 @@ export class CustomerIntelligenceService {
       });
 
       const firstVisitor = linkedVisitors[linkedVisitors.length - 1] || linkedVisitors[0];
+      const activeInterests = interestsByCust.get(cust.id) || [];
+      const topInterestRow = activeInterests[0] || null;
+
+      let primaryNba: CustomerDirectoryItemDto['nextBestAction'] = null;
+      const pendingVisit = custVisits.find((v: any) => v.status === 'REQUESTED');
+      if (pendingVisit) {
+        primaryNba = {
+          code: 'CONFIRM_PENDING_SITE_VISIT',
+          priority: 'HIGH',
+          title: 'Confirm pending site visit',
+        };
+      } else {
+        const openEnq = verifiedEnquiries.find((e) =>
+          ['NEW', 'CONTACTED', 'FOLLOW_UP'].includes(String(e.status).toUpperCase())
+        );
+        if (openEnq) {
+          primaryNba = {
+            code: 'FOLLOW_UP_OPEN_ENQUIRY',
+            priority: openEnq.status === 'NEW' ? 'HIGH' : 'MEDIUM',
+            title: `Follow up ${openEnq.projectName || openEnq.listingTitle || 'enquiry'}`,
+          };
+        } else if (verifiedEnquiries.length === 0 && startedUnsubmitEnquiryCount > 0) {
+          primaryNba = {
+            code: 'CONVERT_UNSUBMITTED_ENQUIRY',
+            priority: 'HIGH',
+            title: 'Convert unsubmitted enquiry form',
+          };
+        } else if (verifiedEnquiries.length === 0 && (repeatedViews.length > 0 || topInterestRow)) {
+          primaryNba = {
+            code: 'SCHEDULE_VISIT_FOR_HIGH_INTENT_PROPERTY',
+            priority: repeatedViews.length > 0 ? 'HIGH' : 'MEDIUM',
+            title: `Propose visit: ${topInterestRow?.title || repeatedViews[0]?.title}`,
+          };
+        } else if (preferredLocationsSet.size > 0) {
+          primaryNba = {
+            code: 'SHARE_CORRIDOR_INVENTORY_OPTIONS',
+            priority: 'LOW',
+            title: `Share ${Array.from(preferredLocationsSet)[0]} options`,
+          };
+        }
+      }
 
       directoryItems.push({
         id: cust.id,
@@ -1300,34 +2157,21 @@ export class CustomerIntelligenceService {
         budgetMax: prefs?.budgetMax ?? null,
         firstTouchSource: firstVisitor?.firstUtmSource || null,
         evidenceIndicators,
+        activeInterestsCount: activeInterests.length,
+        topInterest: topInterestRow
+          ? {
+              id: topInterestRow.id,
+              title: topInterestRow.title,
+              interestType: topInterestRow.interestType,
+              status: topInterestRow.status,
+              priority: topInterestRow.priority,
+            }
+          : null,
+        nextBestAction: primaryNba,
       });
     }
 
-    const sortBy = filter.sortBy || 'lastActiveAt';
-    const sortOrder = filter.sortOrder || 'desc';
-    const dir = sortOrder === 'asc' ? 1 : -1;
-
-    directoryItems.sort((a, b) => {
-      if (sortBy === 'createdAt') {
-        return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir;
-      }
-      if (sortBy === 'enquiryCount') {
-        return (a.enquiryCount - b.enquiryCount) * dir;
-      }
-      if (sortBy === 'propertyViewCount') {
-        return (a.propertyViewCount - b.propertyViewCount) * dir;
-      }
-      return (new Date(a.lastActiveAt).getTime() - new Date(b.lastActiveAt).getTime()) * dir;
-    });
-
-    const total = directoryItems.length;
-    const offset = filter.offset || 0;
-    const limit = filter.limit || 50;
-
-    return {
-      items: directoryItems.slice(offset, offset + limit),
-      total,
-    };
+    return directoryItems;
   }
 
   /**
@@ -1375,10 +2219,20 @@ export class CustomerIntelligenceService {
   async getCustomer360(
     customerId: string,
     staff: StaffViewerContext,
-    timelineCategory?: string
+    timelineCategory?: string,
+    timelineOptions?: { cursor?: string; limit?: number }
   ): Promise<Customer360ProfileDto | null> {
     const cust = await customerRepository.findById(customerId);
     if (!cust) return null;
+
+    const requestedTimelineLimit = timelineOptions?.limit
+      ? Math.min(Math.max(1, Number(timelineOptions.limit)), 250)
+      : 250;
+    const explicitCursor =
+      typeof timelineOptions?.cursor === 'string' && timelineOptions.cursor.trim()
+        ? timelineOptions.cursor.trim()
+        : undefined;
+    const useSeparateTimelineQuery = Boolean(explicitCursor) || requestedTimelineLimit !== 250;
 
     const [
       prefs,
@@ -1387,10 +2241,10 @@ export class CustomerIntelligenceService {
       watchedLocations,
       recentlyViewed,
       linkedVisitors,
-      custEvents,
+      signalEventsRaw,
       custSessions,
-      allEnquiries,
-      allVisits,
+      pagedTimelineEventsRaw,
+      customerInterestsDtos,
     ] = await Promise.all([
       customerService.getPreferences(customerId),
       customerService.listSavedItems(customerId),
@@ -1398,23 +2252,51 @@ export class CustomerIntelligenceService {
       watchlistService.getLocationWatchlist(customerId),
       customerService.listRecentlyViewed(customerId, 25),
       visitorIntelligenceRepository.listVisitorsByCustomerId(customerId),
-      visitorIntelligenceRepository.listEvents({ customerId, limit: 250 }),
-      visitorIntelligenceRepository.listSessionsByCustomerId(customerId, 50),
-      enquiryRepository.list({ limit: 500 }),
-      siteVisitRepository.list({ limit: 500 }).catch((err: any) => {
-        if (isMissingSiteVisitsRelationError(err)) return [];
-        throw err;
+      visitorIntelligenceRepository.listEvents({
+        customerId,
+        limit: useSeparateTimelineQuery ? 250 : 251,
       }),
+      visitorIntelligenceRepository.listSessionsByCustomerId(customerId, 50),
+      useSeparateTimelineQuery
+        ? visitorIntelligenceRepository.listEvents({
+            customerId,
+            cursor: explicitCursor,
+            limit: requestedTimelineLimit + 1,
+          })
+        : Promise.resolve(null),
+      buyingIntentService.listForCustomer(customerId, { status: 'ALL' }).catch(() => []),
     ]);
+
+    const custEvents = useSeparateTimelineQuery
+      ? signalEventsRaw
+      : signalEventsRaw.slice(0, 250);
+    const timelineEventsSource = useSeparateTimelineQuery
+      ? pagedTimelineEventsRaw || []
+      : signalEventsRaw;
+    const timelineHasMore = timelineEventsSource.length > requestedTimelineLimit;
+    const timelineEventsPage = timelineEventsSource.slice(0, requestedTimelineLimit);
+    const lastTimelineEvent = timelineEventsPage[timelineEventsPage.length - 1];
+    const timelineNextCursor =
+      timelineHasMore && lastTimelineEvent
+        ? `${lastTimelineEvent.occurredAt.toISOString()}::${lastTimelineEvent.id}`
+        : null;
 
     const linkedVisitorById = new Map(linkedVisitors.map((v) => [v.id, v]));
     const custPhone10 = normalizePhone10(cust.phone);
+
+    // Fetch ALL enquiries belonging to this customer, their linked visitors, or matching phone
+    // via targeted SQL predicates (eliminates silent 500-row global table truncation).
+    const customerCandidateEnquiries = await enquiryRepository.listForCustomers({
+      customerIds: [customerId],
+      visitorIds: linkedVisitors.map((v) => v.id),
+      buyerPhones10: custPhone10 ? [custPhone10] : [],
+    });
 
     // Separate verified enquiries from unverified phone-matched historical enquiry candidates
     const verifiedEnquiries: CustomerEnquirySummaryDto[] = [];
     const phoneMatchedEnquiryCandidates: CustomerEnquirySummaryDto[] = [];
 
-    for (const enq of allEnquiries.items) {
+    for (const enq of customerCandidateEnquiries) {
       if (enq.customerId === customerId || enq.metadata?.customerId === customerId) {
         verifiedEnquiries.push(
           this.mapEnquirySummary(
@@ -1462,16 +2344,49 @@ export class CustomerIntelligenceService {
       }
     }
 
-    const verifiedEnquiryIds = new Set(verifiedEnquiries.map((e) => e.id));
-    const custVisitsRaw = allVisits.filter(
-      (v) => v.customerId === customerId || verifiedEnquiryIds.has(v.enquiryId)
-    );
+    const verifiedEnquiryIds = verifiedEnquiries.map((e) => e.id);
+    const custVisitsRaw = await siteVisitRepository
+      .listForCustomersOrEnquiries({
+        customerIds: [customerId],
+        enquiryIds: verifiedEnquiryIds,
+      })
+      .catch((err: any) => {
+        if (isMissingSiteVisitsRelationError(err)) return [];
+        throw err;
+      });
+
+    // Memoize and batch-preload entity label lookups BEFORE site visits and timeline assembly
+    const labelCache = new Map<string, Promise<{ title: string; slug: string | null; locationName?: string }>>();
+    await this.preloadEntityLabelCache(labelCache, [
+      ...custVisitsRaw
+        .filter((v) => Boolean(v.projectId))
+        .map((v) => ({ entityType: 'PROJECT', entityId: v.projectId! })),
+      ...timelineEventsPage
+        .filter((ev) => Boolean(ev.entityId && ev.entityType))
+        .map((ev) => ({
+          entityType: ev.entityType,
+          entityId: ev.entityId,
+          fallbackSlug: ev.entitySlug,
+        })),
+    ]);
+
+    const getCachedLabel = (
+      type: string | null | undefined,
+      id: string | null | undefined,
+      fallbackSlug?: string | null
+    ) => {
+      const key = `${type || ''}:${id || ''}:${fallbackSlug || ''}`;
+      if (!labelCache.has(key)) {
+        labelCache.set(key, this.resolveEntityLabel(type, id, fallbackSlug));
+      }
+      return labelCache.get(key)!;
+    };
 
     const siteVisits: CustomerSiteVisitSummaryDto[] = await Promise.all(
       custVisitsRaw.map(async (v) => {
         let projectName = 'Great Homes Property';
         if (v.projectId) {
-          const resolved = await this.resolveEntityLabel('PROJECT', v.projectId);
+          const resolved = await getCachedLabel('PROJECT', v.projectId);
           projectName = resolved.title;
         }
         return {
@@ -1704,16 +2619,33 @@ export class CustomerIntelligenceService {
       evidenceIndicators,
     };
 
+    const locationIntelligence = await locationIntelligenceService
+      .getCustomerLocationIntelligence(
+        customerId,
+        linkedVisitors.map((v) => v.id),
+        {
+          staffId: staff.staffId,
+          role: staff.role,
+          canViewPreciseCoordinates: Boolean(staff.canViewPreciseLocation),
+        }
+      )
+      .catch(() => null);
+
     // Build unified chronological timeline
     const timeline = await this.buildUnifiedCustomerTimeline({
-      events: custEvents,
+      events: timelineEventsPage,
+      allCustomerEvents: custEvents,
       savedItems,
       watchedProjects,
       watchedLocations,
-      verifiedEnquiries,
-      siteVisits,
+      verifiedEnquiries: explicitCursor ? [] : verifiedEnquiries,
+      siteVisits: explicitCursor ? [] : siteVisits,
+      interests: explicitCursor ? [] : customerInterestsDtos,
+      locationObservations: explicitCursor ? [] : locationIntelligence?.recentObservations || [],
+      canViewPreciseLocation: Boolean(staff.canViewPreciseLocation),
       categoryFilter: timelineCategory,
       canViewPii: staff.canViewPii,
+      resolveLabel: getCachedLabel,
     });
 
     let lastActiveMs = cust.updatedAt.getTime();
@@ -1721,6 +2653,24 @@ export class CustomerIntelligenceService {
       const topTime = new Date(timeline[0].occurredAt).getTime();
       if (topTime > lastActiveMs) lastActiveMs = topTime;
     }
+    for (const interest of customerInterestsDtos) {
+      const sigTime = new Date(interest.lastSignalAt).getTime();
+      if (sigTime > lastActiveMs) lastActiveMs = sigTime;
+    }
+
+    const nextBestActions = buyingIntentService.computeNextBestActions({
+      customerId,
+      lastActiveAtIso: new Date(lastActiveMs).toISOString(),
+      interests: customerInterestsDtos,
+      intent,
+      verifiedEnquiries,
+      phoneMatchedEnquiryCandidates,
+      siteVisits,
+      startedUnsubmitEnquiryCount,
+      locationIntelligence,
+    });
+
+    const activeInterestsCount = customerInterestsDtos.filter((i) => i.status === 'ACTIVE').length;
 
     return {
       customer: {
@@ -1746,9 +2696,13 @@ export class CustomerIntelligenceService {
         verifiedEnquiries: verifiedEnquiries.length,
         phoneMatchedEnquiryCandidates: phoneMatchedEnquiryCandidates.length,
         siteVisits: siteVisits.length,
+        activeInterests: activeInterestsCount,
       },
       attribution,
       intent,
+      interests: customerInterestsDtos,
+      nextBestActions,
+      canWriteIntelligence: Boolean(staff.canWriteIntelligence),
       preferences: prefs,
       savedItems,
       watchedProjects,
@@ -1757,18 +2711,41 @@ export class CustomerIntelligenceService {
       verifiedEnquiries,
       phoneMatchedEnquiryCandidates,
       siteVisits,
+      // Explicit allowlist mapping (strictly omits ipHash and internal fields)
       linkedVisitors: linkedVisitors.map((v) => ({
-        ...v,
+        id: v.id,
         firstSeenAt: v.firstSeenAt.toISOString(),
         lastSeenAt: v.lastSeenAt.toISOString(),
         linkedAt: v.linkedAt ? v.linkedAt.toISOString() : null,
+        sessionCount: v.sessionCount,
+        firstUtmSource: v.firstUtmSource,
+        firstUtmMedium: v.firstUtmMedium,
+        firstUtmCampaign: v.firstUtmCampaign,
+        firstLandingPath: v.firstLandingPath,
+        deviceClass: v.deviceClass,
+        browserFamily: v.browserFamily,
       })),
       sessions: custSessions.map((s) => ({
-        ...s,
+        id: s.id,
+        visitorId: s.visitorId,
         startedAt: s.startedAt.toISOString(),
         lastActivityAt: s.lastActivityAt.toISOString(),
+        utmSource: s.utmSource,
+        utmMedium: s.utmMedium,
+        utmCampaign: s.utmCampaign,
+        referrerUrl: s.referrerUrl,
+        entryPath: s.entryPath,
+        exitPath: s.exitPath,
+        deviceClass: s.deviceClass,
+        browserFamily: s.browserFamily,
+        pageViewCount: s.pageViewCount,
+        eventCount: s.eventCount,
+        durationSeconds: s.durationSeconds,
       })),
       timeline,
+      timelineNextCursor,
+      timelineHasMore,
+      locationIntelligence,
     };
   }
 
@@ -1777,18 +2754,34 @@ export class CustomerIntelligenceService {
    */
   private async buildUnifiedCustomerTimeline(params: {
     events: VisitorEventEntity[];
+    allCustomerEvents?: VisitorEventEntity[];
     savedItems: any[];
     watchedProjects: any[];
     watchedLocations: any[];
     verifiedEnquiries: CustomerEnquirySummaryDto[];
     siteVisits: CustomerSiteVisitSummaryDto[];
+    interests?: any[];
+    locationObservations?: any[];
+    canViewPreciseLocation?: boolean;
     categoryFilter?: string;
     canViewPii: boolean;
+    resolveLabel?: (
+      type: string | null | undefined,
+      id: string | null | undefined,
+      fallbackSlug?: string | null
+    ) => Promise<{ title: string; slug: string | null; locationName?: string }>;
   }): Promise<CustomerTimelineItemDto[]> {
     const items: CustomerTimelineItemDto[] = [];
+    const locationEventTimestamps: number[] = [];
+
+    for (const ev of params.allCustomerEvents || params.events) {
+      if (ev.eventType.startsWith('LOCATION_')) {
+        locationEventTimestamps.push(ev.occurredAt.getTime());
+      }
+    }
 
     for (const ev of params.events) {
-      const mapped = await this.mapEventToTimelineItem(ev, params.canViewPii);
+      const mapped = await this.mapEventToTimelineItem(ev, params.canViewPii, params.resolveLabel);
       items.push(mapped);
     }
 
@@ -1836,6 +2829,91 @@ export class CustomerIntelligenceService {
       });
     }
 
+    for (const interest of params.interests || []) {
+      items.push({
+        id: `tl-int-${interest.id}`,
+        occurredAt: interest.lastSignalAt,
+        category: 'INTENT_MILESTONES',
+        eventType: 'BUYING_INTEREST_SIGNAL',
+        title: `Buying Intent (${interest.status}): ${interest.title}`,
+        subtitle: [
+          interest.interestType.replace(/_/g, ' '),
+          interest.preferredBhk ? `${interest.preferredBhk} BHK` : null,
+          interest.targetLocationName || null,
+        ]
+          .filter(Boolean)
+          .join(' • ') || null,
+        entityType: interest.interestType,
+        entityId:
+          interest.projectId ||
+          interest.resaleListingId ||
+          interest.rentalListingId ||
+          interest.locationId ||
+          interest.id,
+        entitySlug: interest.targetSlug || null,
+        areaBasis: interest.areaBasis || null,
+        visitorId: interest.visitorId || null,
+        sessionId: null,
+        isPreAuthAnonymous: false,
+        metadata: {
+          interestId: interest.id,
+          status: interest.status,
+          priority: interest.priority,
+        },
+      });
+    }
+
+    for (const obs of params.locationObservations || []) {
+      const obsMs = new Date(obs.observedAt).getTime();
+      const hasMatchingLocationEvent = locationEventTimestamps.some(
+        (ts) => Math.abs(ts - obsMs) <= 10_000
+      );
+      if (hasMatchingLocationEvent) continue;
+
+      const isGps = obs.sourceType === 'BROWSER_GPS';
+      items.push({
+        id: `tl-loc-${obs.id}`,
+        occurredAt: obs.observedAt,
+        category: 'LOCATION_GEO',
+        eventType: isGps ? 'LOCATION_GPS_UPDATED' : 'LOCATION_IP_CAPTURED',
+        title: isGps
+          ? `GPS Proximity Observation${obs.nearestLocationName ? ` near ${obs.nearestLocationName}` : ''}`
+          : `Session Geographic Origin (${obs.city || obs.regionName || obs.countryCode || 'Unknown'})`,
+        subtitle: [
+          obs.nearestLocationName
+            ? `Corridor: ${obs.nearestLocationName}${obs.nearestDistanceKm !== null && obs.nearestDistanceKm !== undefined ? ` (${obs.nearestDistanceKm} km)` : ''}`
+            : null,
+          obs.isSignificantMove && obs.movementDeltaKm
+            ? `Moved ${obs.movementDeltaKm} km`
+            : null,
+          `Consent: ${obs.consentState}`,
+        ]
+          .filter(Boolean)
+          .join(' • '),
+        entityType: obs.nearestLocationId ? 'LOCATION' : 'PAGE',
+        entityId: obs.nearestLocationId || null,
+        entitySlug: null,
+        areaBasis: null,
+        visitorId: obs.visitorId || null,
+        sessionId: obs.sessionId || null,
+        isPreAuthAnonymous: false,
+        metadata: {
+          sourceType: obs.sourceType,
+          city: obs.city || null,
+          countryCode: obs.countryCode || null,
+          nearestLocationName: obs.nearestLocationName || null,
+          nearestDistanceKm: obs.nearestDistanceKm ?? null,
+          ...(params.canViewPreciseLocation && obs.preciseLatitude !== null && obs.preciseLatitude !== undefined
+            ? {
+                preciseLatitude: obs.preciseLatitude,
+                preciseLongitude: obs.preciseLongitude,
+                accuracyMeters: obs.accuracyMeters ?? null,
+              }
+            : { preciseRedacted: Boolean(obs.preciseRedacted) }),
+        },
+      });
+    }
+
     items.sort((a, b) => new Date(b.occurredAt).getTime() - new Date(a.occurredAt).getTime());
 
     if (
@@ -1850,7 +2928,12 @@ export class CustomerIntelligenceService {
 
   private async mapEventToTimelineItem(
     ev: VisitorEventEntity,
-    canViewPii = true
+    canViewPii = true,
+    resolveLabel?: (
+      type: string | null | undefined,
+      id: string | null | undefined,
+      fallbackSlug?: string | null
+    ) => Promise<{ title: string; slug: string | null; locationName?: string }>
   ): Promise<CustomerTimelineItemDto> {
     let category: CustomerTimelineItemDto['category'] = 'PROPERTY_VIEWS';
     let title = ev.eventType.replace(/_/g, ' ');
@@ -1858,8 +2941,9 @@ export class CustomerIntelligenceService {
 
     const safeMeta = redactMetadataForRole(ev.metadata, canViewPii);
 
+    const resolver = resolveLabel || this.resolveEntityLabel.bind(this);
     const resolved = ev.entityId
-      ? await this.resolveEntityLabel(ev.entityType, ev.entityId, ev.entitySlug)
+      ? await resolver(ev.entityType, ev.entityId, ev.entitySlug)
       : { title: ev.entitySlug || '', slug: ev.entitySlug || null };
 
     switch (ev.eventType) {
@@ -1952,17 +3036,60 @@ export class CustomerIntelligenceService {
         break;
       case 'OTP_REQUESTED':
       case 'OTP_VERIFIED':
-      case 'PROFILE_COMPLETED':
-      case 'PREFERENCES_UPDATED':
         category = 'AUTH_SESSION';
         title =
           ev.eventType === 'OTP_VERIFIED'
             ? 'Verified Mobile Number via OTP'
-            : ev.eventType === 'PROFILE_COMPLETED'
-            ? 'Completed Customer Account Profile'
-            : ev.eventType === 'PREFERENCES_UPDATED'
-            ? 'Updated Property Discovery Preferences'
             : 'Requested Mobile OTP Code';
+        break;
+      case 'PROFILE_COMPLETED':
+      case 'PREFERENCES_UPDATED':
+        category = 'INTENT_MILESTONES';
+        title =
+          ev.eventType === 'PROFILE_COMPLETED'
+            ? 'Completed Customer Account Profile'
+            : 'Updated Property Discovery Preferences';
+        if (ev.eventType === 'PREFERENCES_UPDATED' && safeMeta?.preferredMode) {
+          subtitle = [
+            `Mode: ${safeMeta.preferredMode}`,
+            safeMeta.preferredLocationsCount
+              ? `${safeMeta.preferredLocationsCount} locality preference(s)`
+              : null,
+            safeMeta.preferredBhkCount
+              ? `${safeMeta.preferredBhkCount} BHK preference(s)`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' • ');
+        }
+        break;
+      case 'LOCATION_IP_CAPTURED':
+      case 'LOCATION_GPS_PROMPTED':
+      case 'LOCATION_GPS_GRANTED':
+      case 'LOCATION_GPS_DENIED':
+      case 'LOCATION_GPS_REVOKED':
+      case 'LOCATION_GPS_UPDATED':
+      case 'NEARBY_SEARCH_EXECUTED':
+        category = ev.eventType === 'NEARBY_SEARCH_EXECUTED' ? 'SEARCH_FILTERS' : 'LOCATION_GEO';
+        title =
+          ev.eventType === 'LOCATION_GPS_GRANTED'
+            ? 'Shared GPS Location for Nearby Discovery'
+            : ev.eventType === 'LOCATION_GPS_REVOKED'
+            ? 'Revoked GPS Location Access'
+            : ev.eventType === 'LOCATION_GPS_DENIED'
+            ? 'Declined GPS Location Request'
+            : ev.eventType === 'LOCATION_GPS_PROMPTED'
+            ? 'Prompted for GPS Location Consent'
+            : ev.eventType === 'LOCATION_GPS_UPDATED'
+            ? 'Updated Active Session Location'
+            : ev.eventType === 'NEARBY_SEARCH_EXECUTED'
+            ? 'Searched Nearby Properties'
+            : 'Recorded Approximate Geographic Origin';
+        subtitle = safeMeta?.nearestLocationName
+          ? `Nearest Corridor: ${safeMeta.nearestLocationName}${safeMeta.nearestDistanceKm !== undefined && safeMeta.nearestDistanceKm !== null ? ` (${safeMeta.nearestDistanceKm} km)` : ''}`
+          : safeMeta?.radiusKm
+          ? `Mode: ${safeMeta.mode || 'ALL'} • Radius: ${safeMeta.radiusKm} km`
+          : ev.pagePath;
         break;
     }
 
@@ -1995,11 +3122,24 @@ export class CustomerIntelligenceService {
     const res = await visitorIntelligenceRepository.listVisitors(params);
     return {
       total: res.total,
+      // Explicit allowlist mapping (strictly omits ipHash)
       items: res.items.map((v) => ({
-        ...v,
+        id: v.id,
+        customerId: v.customerId,
         firstSeenAt: v.firstSeenAt.toISOString(),
         lastSeenAt: v.lastSeenAt.toISOString(),
         linkedAt: v.linkedAt ? v.linkedAt.toISOString() : null,
+        sessionCount: v.sessionCount,
+        firstUtmSource: v.firstUtmSource,
+        firstUtmMedium: v.firstUtmMedium,
+        firstUtmCampaign: v.firstUtmCampaign,
+        firstUtmTerm: v.firstUtmTerm,
+        firstUtmContent: v.firstUtmContent,
+        firstReferrerUrl: v.firstReferrerUrl,
+        firstLandingPath: v.firstLandingPath,
+        lastLandingPath: v.lastLandingPath,
+        deviceClass: v.deviceClass,
+        browserFamily: v.browserFamily,
       })),
     };
   }
@@ -2042,20 +3182,50 @@ export class CustomerIntelligenceService {
     );
 
     return {
+      // Explicit allowlist mapping (strictly omits ipHash)
       visitor: {
-        ...visitor,
+        id: visitor.id,
+        customerId: visitor.customerId,
         firstSeenAt: visitor.firstSeenAt.toISOString(),
         lastSeenAt: visitor.lastSeenAt.toISOString(),
         linkedAt: visitor.linkedAt ? visitor.linkedAt.toISOString() : null,
+        sessionCount: visitor.sessionCount,
+        firstUtmSource: visitor.firstUtmSource,
+        firstUtmMedium: visitor.firstUtmMedium,
+        firstUtmCampaign: visitor.firstUtmCampaign,
+        firstReferrerUrl: visitor.firstReferrerUrl,
+        firstLandingPath: visitor.firstLandingPath,
+        lastLandingPath: visitor.lastLandingPath,
+        deviceClass: visitor.deviceClass,
+        browserFamily: visitor.browserFamily,
       },
       linkedCustomer,
       sessions: sessions.map((s) => ({
-        ...s,
+        id: s.id,
         startedAt: s.startedAt.toISOString(),
         lastActivityAt: s.lastActivityAt.toISOString(),
+        entryPath: s.entryPath,
+        exitPath: s.exitPath,
+        utmSource: s.utmSource,
+        utmMedium: s.utmMedium,
+        utmCampaign: s.utmCampaign,
+        deviceClass: s.deviceClass,
+        browserFamily: s.browserFamily,
+        pageViewCount: s.pageViewCount,
+        eventCount: s.eventCount,
+        durationSeconds: s.durationSeconds,
       })),
       events: events.map((ev) => ({
-        ...ev,
+        id: ev.id,
+        sessionId: ev.sessionId,
+        eventType: ev.eventType,
+        pagePath: ev.pagePath,
+        pageTitle: ev.pageTitle,
+        entityType: ev.entityType,
+        entityId: ev.entityId,
+        entitySlug: ev.entitySlug,
+        areaBasis: ev.areaBasis,
+        durationSeconds: ev.durationSeconds,
         metadata: redactMetadataForRole(ev.metadata, staff.canViewPii),
         occurredAt: ev.occurredAt.toISOString(),
       })),

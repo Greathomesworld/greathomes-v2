@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { and, desc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { getDb, getDbReady } from '../../../db/client.ts';
 import { enquiries, visitorEvents, visitors, visitorSessions } from '../../../db/schema.ts';
 import { registerCustomerDeletionHook } from '../../customer/repositories/inMemoryCustomerRepository.ts';
@@ -99,6 +99,7 @@ export interface IVisitorIntelligenceRepository {
     customerId?: string;
     sessionId?: string;
     eventTypes?: VisitorEventType[];
+    cursor?: string;
     limit?: number;
     offset?: number;
   }): Promise<VisitorEventEntity[]>;
@@ -598,6 +599,7 @@ export class VisitorIntelligenceRepositoryMemory implements IVisitorIntelligence
     customerId?: string;
     sessionId?: string;
     eventTypes?: VisitorEventType[];
+    cursor?: string;
     limit?: number;
     offset?: number;
   }): Promise<VisitorEventEntity[]> {
@@ -609,6 +611,20 @@ export class VisitorIntelligenceRepositoryMemory implements IVisitorIntelligence
           .filter((v) => v.customerId === params.customerId)
           .map((v) => v.id)
       );
+    }
+
+    let cursorMs: number | null = null;
+    let cursorId: string | null = null;
+    if (params?.cursor) {
+      const sepIdx = params.cursor.lastIndexOf('::');
+      if (sepIdx > 0) {
+        const parsedDate = new Date(params.cursor.slice(0, sepIdx));
+        const parsedId = params.cursor.slice(sepIdx + 2);
+        if (!Number.isNaN(parsedDate.getTime()) && parsedId) {
+          cursorMs = parsedDate.getTime();
+          cursorId = parsedId;
+        }
+      }
     }
 
     let filtered = store.events.filter((ev) => {
@@ -623,10 +639,20 @@ export class VisitorIntelligenceRepositoryMemory implements IVisitorIntelligence
       if (params?.eventTypes && params.eventTypes.length > 0) {
         if (!params.eventTypes.includes(ev.eventType)) return false;
       }
+      if (cursorMs !== null && cursorId !== null) {
+        const evMs = ev.occurredAt.getTime();
+        if (!(evMs < cursorMs || (evMs === cursorMs && ev.id < cursorId))) {
+          return false;
+        }
+      }
       return true;
     });
 
-    filtered.sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime());
+    filtered.sort((a, b) => {
+      const timeDiff = b.occurredAt.getTime() - a.occurredAt.getTime();
+      if (timeDiff !== 0) return timeDiff;
+      return b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
+    });
     const offset = params?.offset || 0;
     const limit = params?.limit || 100;
     return filtered.slice(offset, offset + limit);
@@ -1118,54 +1144,60 @@ export class VisitorIntelligenceRepositoryPostgres implements IVisitorIntelligen
 
     const now = new Date();
 
-    // Atomic conditional update: only link if customer_id IS NULL or already equals customerId.
-    // Prevents concurrent requests for two different customers from overwriting each other.
-    const updatedVisitors = await db
-      .update(visitors)
-      .set({
-        customerId,
-        linkedAt: sql`COALESCE(${visitors.linkedAt}, ${now})`,
-        lastSeenAt: now,
-        updatedAt: now,
-      } as any)
-      .where(
-        and(
-          eq(visitors.id, visitorId),
-          or(isNull(visitors.customerId), eq(visitors.customerId, customerId))
+    // Atomic transaction: links visitors, visitor_sessions, and visitor_events together
+    // so concurrent requests cannot overwrite another customer or leave partial backfills.
+    return await db.transaction(async (tx) => {
+      const updatedVisitors = await tx
+        .update(visitors)
+        .set({
+          customerId,
+          linkedAt: sql`COALESCE(${visitors.linkedAt}, ${now})`,
+          lastSeenAt: now,
+          updatedAt: now,
+        } as any)
+        .where(
+          and(
+            eq(visitors.id, visitorId),
+            or(isNull(visitors.customerId), eq(visitors.customerId, customerId))
+          )
         )
-      )
-      .returning({ id: visitors.id });
+        .returning({ id: visitors.id });
 
-    if (updatedVisitors.length === 0) {
-      const existing = await this.findVisitorById(visitorId);
-      if (!existing) {
-        return { linked: false, conflictDifferentCustomer: false, backfilledEvents: 0 };
+      if (updatedVisitors.length === 0) {
+        const [existing] = await tx
+          .select({ id: visitors.id, customerId: visitors.customerId })
+          .from(visitors)
+          .where(eq(visitors.id, visitorId))
+          .limit(1);
+        if (!existing) {
+          return { linked: false, conflictDifferentCustomer: false, backfilledEvents: 0 };
+        }
+        return { linked: false, conflictDifferentCustomer: true, backfilledEvents: 0 };
       }
-      return { linked: false, conflictDifferentCustomer: true, backfilledEvents: 0 };
-    }
 
-    await db
-      .update(visitorSessions)
-      .set({
-        customerId,
-        updatedAt: now,
-      } as any)
-      .where(and(eq(visitorSessions.visitorId, visitorId), isNull(visitorSessions.customerId)));
+      await tx
+        .update(visitorSessions)
+        .set({
+          customerId,
+          updatedAt: now,
+        } as any)
+        .where(and(eq(visitorSessions.visitorId, visitorId), isNull(visitorSessions.customerId)));
 
-    const updatedEvents = await db
-      .update(visitorEvents)
-      .set({
-        customerId,
-        metadata: sql`jsonb_set(COALESCE(${visitorEvents.metadata}, '{}'::jsonb), '{backfilledFromAnonymous}', 'true'::jsonb, true)`,
-      } as any)
-      .where(and(eq(visitorEvents.visitorId, visitorId), isNull(visitorEvents.customerId)))
-      .returning({ id: visitorEvents.id });
+      const updatedEvents = await tx
+        .update(visitorEvents)
+        .set({
+          customerId,
+          metadata: sql`jsonb_set(COALESCE(${visitorEvents.metadata}, '{}'::jsonb), '{backfilledFromAnonymous}', 'true'::jsonb, true)`,
+        } as any)
+        .where(and(eq(visitorEvents.visitorId, visitorId), isNull(visitorEvents.customerId)))
+        .returning({ id: visitorEvents.id });
 
-    return {
-      linked: true,
-      conflictDifferentCustomer: false,
-      backfilledEvents: updatedEvents.length,
-    };
+      return {
+        linked: true,
+        conflictDifferentCustomer: false,
+        backfilledEvents: updatedEvents.length,
+      };
+    });
   }
 
   async findVisitorById(id: string): Promise<VisitorEntity | null> {
@@ -1425,6 +1457,7 @@ export class VisitorIntelligenceRepositoryPostgres implements IVisitorIntelligen
     customerId?: string;
     sessionId?: string;
     eventTypes?: VisitorEventType[];
+    cursor?: string;
     limit?: number;
     offset?: number;
   }): Promise<VisitorEventEntity[]> {
@@ -1450,6 +1483,21 @@ export class VisitorIntelligenceRepositoryPostgres implements IVisitorIntelligen
     if (params?.eventTypes && params.eventTypes.length > 0) {
       conditions.push(inArray(visitorEvents.eventType, params.eventTypes));
     }
+    if (params?.cursor) {
+      const sepIdx = params.cursor.lastIndexOf('::');
+      if (sepIdx > 0) {
+        const cursorDate = new Date(params.cursor.slice(0, sepIdx));
+        const cursorId = params.cursor.slice(sepIdx + 2);
+        if (!Number.isNaN(cursorDate.getTime()) && cursorId) {
+          conditions.push(
+            or(
+              lt(visitorEvents.occurredAt, cursorDate),
+              and(eq(visitorEvents.occurredAt, cursorDate), lt(visitorEvents.id, cursorId))
+            )
+          );
+        }
+      }
+    }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
     const limit = params?.limit || 100;
@@ -1459,7 +1507,7 @@ export class VisitorIntelligenceRepositoryPostgres implements IVisitorIntelligen
       .select()
       .from(visitorEvents)
       .where(whereClause)
-      .orderBy(desc(visitorEvents.occurredAt))
+      .orderBy(desc(visitorEvents.occurredAt), desc(visitorEvents.id))
       .limit(limit)
       .offset(offset);
 

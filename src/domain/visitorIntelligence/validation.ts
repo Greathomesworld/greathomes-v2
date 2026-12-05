@@ -58,7 +58,7 @@ const VALID_AREA_BASIS = new Set<AreaBasisType>([
 ]);
 
 const FORBIDDEN_METADATA_KEY_PATTERN =
-  /(otp|password|passwd|secret|token|cookie|authorization|bearer|session_key|api_key|private_key|card|cvv|cvc|aadhaar|pan_number|phone|mobile|email|buyer_phone|buyer_email|owner_phone|owner_email|broker_phone|broker_email|address)/i;
+  /(otp|password|passwd|secret|token|cookie|authorization|bearer|session_key|api_key|private_key|card|cvv|cvc|aadhaar|pan_number|phone|mobile|email|buyer_phone|buyer_email|owner_phone|owner_email|broker_phone|broker_email|address|ip_hash|iphash|ip_address|ipaddress|client_ip|raw_ip|latitude|longitude|precise_lat|precise_lng|gps_lat|gps_lng|approx_lat|approx_lng|coords|coordinates|geolocation)/i;
 
 const MAX_METADATA_JSON_BYTES = 2048;
 const MAX_METADATA_DEPTH = 4;
@@ -148,9 +148,16 @@ export function normalizeBrowserFamily(userAgent: string | null | undefined): st
   return 'Other';
 }
 
+const EPHEMERAL_VISITOR_IP_SALT = crypto.randomBytes(32).toString('hex');
+
 export function hashVisitorIp(ipAddress: string | null | undefined): string | null {
   if (!ipAddress || ipAddress === 'unknown') return null;
-  const salt = process.env.SESSION_SECRET || 'gh-v2-visitor-privacy-salt';
+  const salt =
+    process.env.VISITOR_IP_HASH_SALT?.trim() ||
+    process.env.SESSION_SECRET?.trim() ||
+    process.env.CUSTOMER_AUTH_SECRET?.trim() ||
+    process.env.GH_STAFF_SESSION_SECRET?.trim() ||
+    (process.env.NODE_ENV === 'test' ? 'gh-v2-test-ip-salt' : EPHEMERAL_VISITOR_IP_SALT);
   return crypto.createHash('sha256').update(`${ipAddress}:${salt}`).digest('hex').slice(0, 32);
 }
 

@@ -234,6 +234,33 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
     });
   }
 
+  async findByIds(ids: string[]): Promise<ResaleListing[]> {
+    const validIds = Array.from(
+      new Set(ids.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+    );
+    if (validIds.length === 0) return [];
+
+    const db = this.requireDb();
+    return runWithPersistenceGuard('Resale listing', async () => {
+      try {
+        const rows = await this.selectColumns(db)
+          .from(resaleListings)
+          .where(inArray(resaleListings.id, validIds));
+        return rows.map((r: any) => this.mapRowToEntity(r));
+      } catch (err) {
+        if (this.phase1ColumnsAvailable && isMissingPhase1ListingColumnError(err)) {
+          this.phase1ColumnsAvailable = false;
+          const rows = await db
+            .select(legacyResaleSelection)
+            .from(resaleListings)
+            .where(inArray(resaleListings.id, validIds));
+          return rows.map((r: any) => this.mapRowToEntity(r));
+        }
+        throw err;
+      }
+    });
+  }
+
   async findBySlug(slug: string): Promise<ResaleListing | null> {
     const db = this.requireDb();
     return runWithPersistenceGuard('Resale listing', async () => {
@@ -305,9 +332,21 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
     });
   }
 
+  private normalizeUuidList(ids?: string[]): string[] {
+    if (!ids) return [];
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    return Array.from(new Set(ids.filter((id) => typeof id === 'string' && uuidRegex.test(id))));
+  }
+
   private buildWhereConditions(filter?: ResaleFilterOptions) {
     const conditions = [];
     if (filter?.projectId) conditions.push(eq(resaleListings.projectId, filter.projectId));
+    if (filter?.locationIds !== undefined) {
+      const validLocIds = this.normalizeUuidList(filter.locationIds);
+      if (validLocIds.length > 0) {
+        conditions.push(inArray(resaleListings.locationId, validLocIds));
+      }
+    }
     if (filter?.propertyType) conditions.push(eq(resaleListings.propertyType, filter.propertyType));
     if (filter?.lifecycleStatus) conditions.push(eq(resaleListings.lifecycleStatus, filter.lifecycleStatus));
     if (filter?.verificationStatus) conditions.push(eq(resaleListings.verificationStatus, filter.verificationStatus));
@@ -367,6 +406,9 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
   }
 
   async findAll(filter?: ResaleFilterOptions): Promise<ResaleListing[]> {
+    if (filter?.locationIds !== undefined && this.normalizeUuidList(filter.locationIds).length === 0) {
+      return [];
+    }
     const db = this.requireDb();
     return runWithPersistenceGuard('Resale listing', async () => {
       const executeFind = async () => {

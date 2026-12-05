@@ -22,6 +22,11 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<StaffSessionContext>(buildStaffContext(null));
   const [loading, setLoading] = useState(true);
   const pathname = usePathname();
+  const authenticatedRef = React.useRef(false);
+
+  useEffect(() => {
+    authenticatedRef.current = session.authenticated;
+  }, [session.authenticated]);
 
   useEffect(() => {
     let cancelled = false;
@@ -31,19 +36,42 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
       if (pathname === '/admin/login') {
         try { await fetch('/api/admin/auth', { method: 'DELETE', credentials: 'same-origin', cache: 'no-store' }); }
         catch { /* The API still clears client cookies where reachable. */ }
-        if (!cancelled) { clearStaffSession(); setSession(buildStaffContext(null)); setLoading(false); }
+        if (!cancelled) {
+          authenticatedRef.current = false;
+          clearStaffSession();
+          setSession(buildStaffContext(null));
+          setLoading(false);
+        }
         return;
       }
+
+      // Skip redundant session re-verification on client-side tab/route switches once already authenticated.
+      // Every admin API endpoint independently verifies the HttpOnly session cookie server-side.
+      if (authenticatedRef.current) {
+        setLoading(false);
+        return;
+      }
+
       try {
         const res = await fetch('/api/admin/auth', { method: 'GET', credentials: 'same-origin', cache: 'no-store' });
         // Parse safe server error details even on non-2xx responses so the setup screen can
-      // distinguish a bad token, disabled bootstrap, an already-initialized account, or DB issues.
-      const data = await res.json().catch(() => null);
+        // distinguish a bad token, disabled bootstrap, an already-initialized account, or DB issues.
+        const data = await res.json().catch(() => null);
         if (cancelled) return;
-        if (data?.authenticated && data.context?.role) setSession(buildStaffContext(data.context.role, data.context.displayName));
-        else { clearStaffSession(); setSession(buildStaffContext(null)); }
+        if (data?.authenticated && data.context?.role) {
+          authenticatedRef.current = true;
+          setSession(buildStaffContext(data.context.role, data.context.displayName));
+        } else {
+          authenticatedRef.current = false;
+          clearStaffSession();
+          setSession(buildStaffContext(null));
+        }
       } catch {
-        if (!cancelled) { clearStaffSession(); setSession(buildStaffContext(null)); }
+        if (!cancelled) {
+          authenticatedRef.current = false;
+          clearStaffSession();
+          setSession(buildStaffContext(null));
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -89,6 +117,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = () => {
+    authenticatedRef.current = false;
     clearStaffSession();
     setSession(buildStaffContext(null));
     void fetch('/api/admin/auth', { method: 'DELETE', credentials: 'same-origin', cache: 'no-store' }).catch(() => undefined);

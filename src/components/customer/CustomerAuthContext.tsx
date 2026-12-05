@@ -1,7 +1,12 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { CustomerDto } from '@/src/domain/customer/entities';
+import {
+  clearCustomerBrowserHistory,
+  reconcileBrowserHistoryOwner,
+} from '@/src/lib/browserDiscoveryStorage';
+import { clearCustomerDiscoveryCache } from '@/src/components/customer/customerDiscoveryCache';
 
 export interface CustomerOtpVerificationResult {
   requiresProfileCompletion: boolean;
@@ -71,6 +76,21 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
   const [loading, setLoading] = useState(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
+  const lastCustomerIdRef = useRef<string | null>(null);
+
+  const applyAuthenticatedCustomer = useCallback((nextCustomer: CustomerDto | null) => {
+    const prevId = lastCustomerIdRef.current;
+    const nextId = nextCustomer?.id ?? null;
+    const clearedCrossReload = reconcileBrowserHistoryOwner(nextId);
+    if ((prevId && prevId !== nextId) || clearedCrossReload) {
+      clearCustomerDiscoveryCache();
+      if (!clearedCrossReload) {
+        clearCustomerBrowserHistory();
+      }
+    }
+    lastCustomerIdRef.current = nextId;
+    setCustomer(nextCustomer);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -78,20 +98,20 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
       if (res.ok) {
         const data = await res.json();
         if (data.authenticated && data.customer) {
-          setCustomer(data.customer);
+          applyAuthenticatedCustomer(data.customer);
           setPartnerEligibility(data.partnerEligibility ?? null);
           return;
         }
       }
-      setCustomer(null);
+      applyAuthenticatedCustomer(null);
       setPartnerEligibility(null);
     } catch {
-      setCustomer(null);
+      applyAuthenticatedCustomer(null);
       setPartnerEligibility(null);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyAuthenticatedCustomer]);
 
   useEffect(() => {
     refresh();
@@ -128,7 +148,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
     });
     const data = await readApiResponse(res, 'We could not verify that code. Please try again.');
     if (!data.requiresProfileCompletion && data.customer) {
-      setCustomer(data.customer);
+      applyAuthenticatedCustomer(data.customer);
       closeAuthModal();
     }
     return {
@@ -156,7 +176,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
       }),
     });
     const data = await readApiResponse(res, 'We could not complete your profile. Please try again.');
-    setCustomer(data.customer);
+    applyAuthenticatedCustomer(data.customer);
     closeAuthModal();
     return data.customer;
   };
@@ -165,6 +185,9 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
     try {
       await fetch('/api/customer/auth/logout', { method: 'POST' });
     } finally {
+      clearCustomerDiscoveryCache();
+      clearCustomerBrowserHistory();
+      lastCustomerIdRef.current = null;
       setCustomer(null);
       setPartnerEligibility(null);
     }

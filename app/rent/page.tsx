@@ -2,6 +2,7 @@ import { propertyDiscoveryService } from '@/src/domain/projects/services/propert
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { DiscoveryHeader } from '@/src/components/discovery/DiscoveryHeader';
 import { DiscoveryFilterBar } from '@/src/components/discovery/DiscoveryFilterBar';
+import { DiscoveryNearbyBanner } from '@/src/components/discovery/DiscoveryNearbyBanner';
 import { PropertyCard } from '@/src/components/discovery/PropertyCard';
 import { DiscoveryPagination } from '@/src/components/discovery/DiscoveryPagination';
 import { DiscoveryEmptyState } from '@/src/components/discovery/DiscoveryEmptyState';
@@ -9,6 +10,7 @@ import {
   DiscoveryNavigationProvider,
   DiscoveryResultsFrame,
 } from '@/src/components/discovery/DiscoveryNavigationContext';
+import { resolveServerDiscoveryProximity } from '@/src/domain/locationIntelligence/services/serverProximityResolver';
 
 import { Metadata } from 'next';
 import { buildPageMetadata } from '@/src/domain/seo/metadataBuilder';
@@ -65,16 +67,19 @@ export default async function RentPage({
   const page = typeof params.page === 'string' ? parseInt(params.page, 10) : 1;
   const pageSize = 12;
 
+  const proximity = await resolveServerDiscoveryProximity(params);
+
   const filters = {
-    location,
+    location: proximity ? undefined : location,
     bedroomCount,
     invalidBhkFilter,
     propertyType,
     minPrice,
     maxPrice,
     furnishing,
-    sort,
+    sort: sort || (proximity ? 'NEAREST' : undefined),
     query: qParam,
+    proximityRef: proximity?.proximityRef,
   };
 
   let dataUnavailable = false;
@@ -112,6 +117,15 @@ export default async function RentPage({
 
           {/* Unified Filter Controls */}
           <DiscoveryFilterBar mode="rent" availableLocations={filterOptions.locations} />
+
+          {/* Active Proximity Context Banner */}
+          {proximity && (
+            <DiscoveryNearbyBanner
+              mode="rent"
+              meta={proximity.meta}
+              totalCount={pagination.totalCount}
+            />
+          )}
 
           {/* Results Grid or Empty State */}
           <DiscoveryResultsFrame>

@@ -8,6 +8,7 @@ import {
 } from '@/src/domain/enquiry/services/enquiryService';
 import { verifyCustomerAuth } from '@/src/domain/customer/customerAuth';
 import { customerIntelligenceService } from '@/src/domain/visitorIntelligence/services/customerIntelligenceService';
+import { buyingIntentService } from '@/src/domain/visitorIntelligence/services/buyingIntentService';
 import { extractCookiesFromRequest, isOptedOutRequest, setVisitorSessionCookies } from '@/src/domain/visitorIntelligence/validation';
 import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/requestContext';
 import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
@@ -235,6 +236,59 @@ export async function POST(req: NextRequest) {
             verifiedCustomerId,
             ipAddress
           );
+        }
+
+        if (verifiedCustomerId) {
+          if (sanitizedBody.projectId && sanitizedBody.configurationId) {
+            await buyingIntentService.upsertDerivedInterestSignal({
+              customerId: verifiedCustomerId,
+              visitorId: ingested.visitorId,
+              sourceEnquiryId: enquiryId,
+              interestType: 'CONFIGURATION',
+              projectId: sanitizedBody.projectId,
+              configurationId: sanitizedBody.configurationId,
+              title: sanitizedBody.projectName || 'Configuration Enquiry',
+              priority: 10,
+              evidenceSource: 'ENQUIRY_SUBMITTED',
+              evidenceDetail: `Enquiry ${referenceNumber}`,
+            });
+          } else if (sanitizedBody.projectId) {
+            await buyingIntentService.upsertDerivedInterestSignal({
+              customerId: verifiedCustomerId,
+              visitorId: ingested.visitorId,
+              sourceEnquiryId: enquiryId,
+              interestType: 'PROJECT',
+              projectId: sanitizedBody.projectId,
+              title: sanitizedBody.projectName || 'Project Enquiry',
+              priority: 15,
+              evidenceSource: 'ENQUIRY_SUBMITTED',
+              evidenceDetail: `Enquiry ${referenceNumber}`,
+            });
+          } else if (sanitizedBody.listingId && contextType === 'RESALE') {
+            await buyingIntentService.upsertDerivedInterestSignal({
+              customerId: verifiedCustomerId,
+              visitorId: ingested.visitorId,
+              sourceEnquiryId: enquiryId,
+              interestType: 'RESALE_LISTING',
+              resaleListingId: sanitizedBody.listingId,
+              title: sanitizedBody.listingTitle || 'Resale Enquiry',
+              priority: 15,
+              evidenceSource: 'ENQUIRY_SUBMITTED',
+              evidenceDetail: `Enquiry ${referenceNumber}`,
+            });
+          } else if (sanitizedBody.listingId && contextType === 'RENTAL') {
+            await buyingIntentService.upsertDerivedInterestSignal({
+              customerId: verifiedCustomerId,
+              visitorId: ingested.visitorId,
+              sourceEnquiryId: enquiryId,
+              interestType: 'RENTAL_LISTING',
+              rentalListingId: sanitizedBody.listingId,
+              title: sanitizedBody.listingTitle || 'Rental Enquiry',
+              priority: 15,
+              evidenceSource: 'ENQUIRY_SUBMITTED',
+              evidenceDetail: `Enquiry ${referenceNumber}`,
+            });
+          }
         }
       }, 'enquiry-telemetry');
     }

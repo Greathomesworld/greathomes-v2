@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { History, Bookmark, Sliders, ArrowRight, ArrowUpRight } from 'lucide-react';
 import { useCustomerAuth } from '../customer/CustomerAuthContext';
+import { loadCustomerRecentlyViewed } from '../customer/customerDiscoveryCache';
 import { RecentlyViewedDto, SavedItemDto } from '@/src/domain/customer/entities';
 import { SkeletonBox, SkeletonRegion } from '../common/Skeleton';
 
@@ -29,14 +30,13 @@ export function HomePersonalizedSection() {
     async function loadCustomerHistory() {
       try {
         setDataLoading(true);
-        const [recentRes, savedRes] = await Promise.all([
-          fetch('/api/customer/recently-viewed?limit=4'),
+        const [recentData, savedRes] = await Promise.all([
+          loadCustomerRecentlyViewed(activeCustomerId),
           fetch('/api/customer/saved'),
         ]);
 
-        if (recentRes.ok && isMounted) {
-          const rData = await recentRes.json();
-          setRecentItems(rData.items || []);
+        if (isMounted) {
+          setRecentItems(recentData || []);
         }
         if (savedRes.ok && isMounted) {
           const sData = await savedRes.json();

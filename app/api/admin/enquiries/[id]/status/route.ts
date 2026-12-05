@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyInternalStaff } from '@/src/domain/auth/authorizationBoundary';
 import { hasCapability } from '@/src/domain/auth/capabilities';
+import { checkRecordOwnershipAccess } from '@/src/domain/enquiry/crmAccessControl';
 import { enquiryService, EnquiryNotFoundError, EnquiryValidationError } from '@/src/domain/enquiry/services/enquiryService';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 
@@ -26,6 +27,16 @@ export async function POST(
   try {
     await ensureSeedData();
     const { id } = await params;
+    const existing = await enquiryService.getEnquiryById(id);
+    if (!existing) {
+      return NextResponse.json({ error: `Enquiry '${id}' not found.` }, { status: 404 });
+    }
+
+    const ownership = checkRecordOwnershipAccess(auth, existing, 'enquiry');
+    if (!ownership.allowed) {
+      return NextResponse.json({ error: ownership.error }, { status: ownership.status });
+    }
+
     const body = await req.json();
 
     if (!body.status) {

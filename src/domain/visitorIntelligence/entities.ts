@@ -40,6 +40,13 @@ export const VISITOR_EVENT_TYPES = [
   'OTP_VERIFIED',
   'PROFILE_COMPLETED',
   'PREFERENCES_UPDATED',
+  'LOCATION_IP_CAPTURED',
+  'LOCATION_GPS_PROMPTED',
+  'LOCATION_GPS_GRANTED',
+  'LOCATION_GPS_DENIED',
+  'LOCATION_GPS_REVOKED',
+  'LOCATION_GPS_UPDATED',
+  'NEARBY_SEARCH_EXECUTED',
 ] as const;
 
 export type VisitorEventType = (typeof VISITOR_EVENT_TYPES)[number];
@@ -230,6 +237,8 @@ export interface CustomerTimelineItemDto {
     | 'SEARCH_FILTERS'
     | 'SHORTLIST_COMPARE'
     | 'ENQUIRIES_VISITS'
+    | 'LOCATION_GEO'
+    | 'INTENT_MILESTONES'
     | 'AUTH_SESSION';
   eventType: string;
   title: string;
@@ -285,6 +294,146 @@ export interface CustomerSiteVisitSummaryDto {
   createdAt: string;
 }
 
+export const CUSTOMER_INTEREST_TYPES = [
+  'PROJECT',
+  'RESALE_LISTING',
+  'RENTAL_LISTING',
+  'CONFIGURATION',
+  'LOCATION',
+  'OTHER',
+] as const;
+
+export type CustomerInterestType = (typeof CUSTOMER_INTEREST_TYPES)[number];
+
+export const CUSTOMER_INTEREST_STATUSES = [
+  'ACTIVE',
+  'PAUSED',
+  'CONVERTED',
+  'ARCHIVED',
+] as const;
+
+export type CustomerInterestStatus = (typeof CUSTOMER_INTEREST_STATUSES)[number];
+
+export interface CustomerInterestEntity {
+  id: string;
+  customerId: string;
+  visitorId: string | null;
+  sourceEnquiryId: string | null;
+  interestType: CustomerInterestType;
+  projectId: string | null;
+  resaleListingId: string | null;
+  rentalListingId: string | null;
+  configurationId: string | null;
+  locationId: string | null;
+  title: string;
+  preferredBhk: number | null;
+  areaBasis: AreaBasisType | null;
+  budgetMin: number | null;
+  budgetMax: number | null;
+  status: CustomerInterestStatus;
+  priority: number;
+  notes: string | null;
+  evidenceSummary: Record<string, any> | null;
+  lastSignalAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CustomerInterestDto {
+  id: string;
+  customerId: string;
+  visitorId: string | null;
+  sourceEnquiryId: string | null;
+  interestType: CustomerInterestType;
+  projectId: string | null;
+  resaleListingId: string | null;
+  rentalListingId: string | null;
+  configurationId: string | null;
+  locationId: string | null;
+  title: string;
+  targetTitle: string | null;
+  targetSlug: string | null;
+  targetLocationName: string | null;
+  preferredBhk: number | null;
+  areaBasis: AreaBasisType | null;
+  budgetMin: number | null;
+  budgetMax: number | null;
+  status: CustomerInterestStatus;
+  priority: number;
+  notes: string | null;
+  evidenceSummary: Record<string, any> | null;
+  lastSignalAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCustomerInterestInput {
+  customerId: string;
+  visitorId?: string | null;
+  sourceEnquiryId?: string | null;
+  interestType: CustomerInterestType;
+  projectId?: string | null;
+  resaleListingId?: string | null;
+  rentalListingId?: string | null;
+  configurationId?: string | null;
+  locationId?: string | null;
+  title: string;
+  preferredBhk?: number | null;
+  areaBasis?: AreaBasisType | null;
+  budgetMin?: number | null;
+  budgetMax?: number | null;
+  status?: CustomerInterestStatus;
+  priority?: number;
+  notes?: string | null;
+  evidenceSummary?: Record<string, any> | null;
+  lastSignalAt?: Date;
+}
+
+export interface UpdateCustomerInterestInput {
+  interestType?: CustomerInterestType;
+  projectId?: string | null;
+  resaleListingId?: string | null;
+  rentalListingId?: string | null;
+  configurationId?: string | null;
+  locationId?: string | null;
+  title?: string;
+  preferredBhk?: number | null;
+  areaBasis?: AreaBasisType | null;
+  budgetMin?: number | null;
+  budgetMax?: number | null;
+  status?: CustomerInterestStatus;
+  priority?: number;
+  notes?: string | null;
+  evidenceSummary?: Record<string, any> | null;
+  lastSignalAt?: Date;
+}
+
+export type NextBestActionCode =
+  | 'CONFIRM_PENDING_SITE_VISIT'
+  | 'FOLLOW_UP_OPEN_ENQUIRY'
+  | 'CONVERT_UNSUBMITTED_ENQUIRY'
+  | 'VERIFY_PHONE_MATCHED_CANDIDATE'
+  | 'SCHEDULE_VISIT_FOR_HIGH_INTENT_PROPERTY'
+  | 'SHARE_CORRIDOR_INVENTORY_OPTIONS'
+  | 'CAPTURE_STRUCTURED_INTEREST'
+  | 'REENGAGE_DORMANT_BUYER';
+
+export type NextBestActionPriority = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface NextBestActionDto {
+  id: string;
+  code: NextBestActionCode;
+  priority: NextBestActionPriority;
+  title: string;
+  rationale: string;
+  evidenceFacts: string[];
+  recommendedChannel: 'CALL' | 'WHATSAPP' | 'SITE_VISIT' | 'CRM_REVIEW';
+  targetTab: 'overview' | 'intent' | 'timeline' | 'enquiries' | 'shortlists' | 'location';
+  relatedEntityType?: string | null;
+  relatedEntityId?: string | null;
+  relatedTitle?: string | null;
+}
+
 export interface CustomerDirectoryItemDto {
   id: string;
   name: string;
@@ -308,6 +457,19 @@ export interface CustomerDirectoryItemDto {
   budgetMax: number | null;
   firstTouchSource: string | null;
   evidenceIndicators: EvidenceIndicatorDto[];
+  activeInterestsCount?: number;
+  topInterest?: {
+    id: string;
+    title: string;
+    interestType: CustomerInterestType;
+    status: CustomerInterestStatus;
+    priority: number;
+  } | null;
+  nextBestAction?: {
+    code: NextBestActionCode;
+    priority: NextBestActionPriority;
+    title: string;
+  } | null;
 }
 
 export interface Customer360ProfileDto {
@@ -334,9 +496,13 @@ export interface Customer360ProfileDto {
     verifiedEnquiries: number;
     phoneMatchedEnquiryCandidates: number;
     siteVisits: number;
+    activeInterests?: number;
   };
   attribution: AttributionSummaryDto;
   intent: CustomerIntentSummaryDto;
+  interests?: CustomerInterestDto[];
+  nextBestActions?: NextBestActionDto[];
+  canWriteIntelligence?: boolean;
   preferences: CustomerPreferenceDto;
   savedItems: SavedItemDto[];
   watchedProjects: any[];
@@ -376,6 +542,9 @@ export interface Customer360ProfileDto {
     durationSeconds: number;
   }>;
   timeline: CustomerTimelineItemDto[];
+  timelineNextCursor?: string | null;
+  timelineHasMore?: boolean;
+  locationIntelligence?: any | null;
 }
 
 export interface VisitorIntelligenceOverviewDto {

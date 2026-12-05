@@ -25,6 +25,7 @@ export async function GET(req: NextRequest) {
     await ensureSeedData();
     const { searchParams } = new URL(req.url);
     const canViewPii = hasCapability(auth.role, 'customer_intelligence.pii');
+    const canWriteIntelligence = hasCapability(auth.role, 'customer_intelligence.write');
 
     const parseBool = (val: string | null): boolean | undefined => {
       if (val === 'true' || val === '1') return true;
@@ -53,6 +54,7 @@ export async function GET(req: NextRequest) {
       staffId: auth.staff?.id || 'staff',
       role: auth.role,
       canViewPii,
+      canWriteIntelligence,
     });
 
     await auditService.record(req, { id: auth.staff?.id, role: auth.role }, {
@@ -73,6 +75,7 @@ export async function GET(req: NextRequest) {
       items: result.items,
       total: result.total,
       canViewPii,
+      canWriteIntelligence,
     });
     response.headers.set('Cache-Control', 'no-store');
     return withCorrelationHeaders(response, requestId);

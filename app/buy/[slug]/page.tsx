@@ -282,7 +282,13 @@ export default async function ResaleListingDetailPage({ params }: PageProps) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: safeJsonLd(structuredData) }}
       />
-      <RecentlyViewedTracker resourceType="RESALE_LISTING" resourceId={listing.id} />
+      <RecentlyViewedTracker
+        resourceType="RESALE_LISTING"
+        resourceId={listing.id}
+        resourceSlug={listing.slug}
+        resourceTitle={listing.title}
+        locationName={listing.location?.name || listing.customLocalityDisplay || undefined}
+      />
       <PropertyDetailLayout listing={listing} discovery={discovery} />
     </>
   );

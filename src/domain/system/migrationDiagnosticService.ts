@@ -180,6 +180,94 @@ export interface MigrationDiagnosticReport {
       expectedTreatment: 'RETAIN_NULL_BEDROOM_COUNT';
     }>;
   };
+  migration0015Preflight: {
+    migrationTag: '0015_visitor_location_intelligence';
+    idx: 15;
+    when: number;
+    journalHash: string | null;
+    inLedger: boolean;
+    priorMigrationsApplied: boolean;
+    missingPriorMigrations: string[];
+    isAdditive: true;
+    tables: Array<{
+      tableName: string;
+      existsInPgTables: boolean;
+      relationKind: string | null;
+      columns: Array<{
+        columnName: string;
+        dataType: string;
+        udtName: string;
+        isNullable: string;
+        columnDefault: string | null;
+        numericPrecision: number | null;
+        numericScale: number | null;
+      }>;
+      constraints: Array<{
+        constraintName: string;
+        constraintType: string;
+        deleteRule: string | null;
+        definition: string;
+      }>;
+      indexes: Array<{
+        indexName: string;
+        isUnique: boolean;
+        isValid: boolean;
+        isReady: boolean;
+        definition: string;
+      }>;
+    }>;
+    parentReferences: Array<{
+      tableName: string;
+      columnName: string;
+      tableExists: boolean;
+      columnExists: boolean;
+      actualDataType: string | null;
+      actualUdtName: string | null;
+      expectedDataType: 'text' | 'uuid';
+      typeMatches: boolean;
+      hasPrimaryOrUniqueConstraint: boolean;
+    }>;
+    collidingObjects: {
+      existingTablesOrRelations: string[];
+      existingIndexes: string[];
+      existingConstraints: string[];
+    };
+    safeToApplyToPreview: boolean;
+    blockers: string[];
+    warnings: string[];
+  };
+  migration0016Preflight?: {
+    migrationTag: '0016_customer_interests_and_perf_indexes';
+    idx: 16;
+    when: number;
+    journalHash: string | null;
+    inLedger: boolean;
+    priorMigrationsApplied: boolean;
+    missingPriorMigrations: string[];
+    isAdditive: true;
+    tableExistsInPgTables: boolean;
+    relationKind: string | null;
+    parentReferences: Array<{
+      tableName: string;
+      columnName: string;
+      tableExists: boolean;
+      columnExists: boolean;
+      actualDataType: string | null;
+      actualUdtName: string | null;
+      expectedDataType: 'text' | 'uuid';
+      typeMatches: boolean;
+      hasPrimaryOrUniqueConstraint: boolean;
+    }>;
+    projectConfigCompositeUniqueVerified?: boolean;
+    collidingObjects: {
+      existingTablesOrRelations: string[];
+      existingIndexes: string[];
+      existingConstraints: string[];
+    };
+    safeToApplyToPreview: boolean;
+    blockers: string[];
+    warnings: string[];
+  };
   securityAudit: {
     authenticationVerified: boolean;
     superAdminVerified: boolean;
@@ -997,6 +1085,340 @@ export async function runLiveMigrationDiagnostic(
         : { rows: [] };
     const asconRow = asconRes.rows[0] ?? null;
 
+    // 6b. Migration 0015 Read-Only Preflight (4 target tables, collisions, 5 parent FK targets)
+    const m0015TableNames = [
+      'visitor_locations',
+      'visitor_location_consents',
+      'visitor_location_sessions',
+      'location_retention_runs',
+    ] as const;
+
+    const m0015IndexNames = [
+      'idx_visitor_locations_visitor_observed',
+      'idx_visitor_locations_customer_observed',
+      'idx_visitor_locations_session_observed',
+      'idx_visitor_locations_source_observed',
+      'idx_visitor_locations_city_region',
+      'idx_visitor_locations_nearest_location',
+      'idx_visitor_locations_retention_expires',
+      'idx_visitor_locations_precise_expires',
+      'idx_visitor_loc_consents_visitor',
+      'idx_visitor_loc_consents_customer',
+      'idx_visitor_loc_consents_status',
+      'idx_visitor_loc_consents_expires',
+      'idx_visitor_loc_sessions_visitor',
+      'idx_visitor_loc_sessions_customer',
+      'idx_visitor_loc_sessions_gps_shared',
+      'idx_visitor_loc_sessions_nearest_loc',
+      'idx_location_retention_runs_executed',
+    ] as const;
+
+    const m0015ConstraintNames = [
+      'chk_visitor_locations_source_type',
+      'chk_visitor_locations_consent_state',
+      'chk_visitor_locations_approx_lat_bounds',
+      'chk_visitor_locations_approx_lng_bounds',
+      'chk_visitor_locations_precise_lat_bounds',
+      'chk_visitor_locations_precise_lng_bounds',
+      'chk_visitor_locations_precise_requires_gps_consent',
+      'chk_visitor_loc_consents_status',
+    ] as const;
+
+    const m0015RelRes = await client.query<{ relname: string; relkind: string }>(`
+      SELECT c.relname::text AS relname, c.relkind::text AS relkind
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public'
+        AND c.relname IN (
+          'visitor_locations',
+          'visitor_location_consents',
+          'visitor_location_sessions',
+          'location_retention_runs'
+        )
+    `);
+
+    const m0015ColsRes = await client.query<{
+      table_name: string;
+      column_name: string;
+      data_type: string;
+      udt_name: string;
+      is_nullable: string;
+      column_default: string | null;
+      numeric_precision: number | null;
+      numeric_scale: number | null;
+    }>(`
+      SELECT
+        table_name::text,
+        column_name::text,
+        data_type::text,
+        udt_name::text,
+        is_nullable::text,
+        column_default::text,
+        numeric_precision,
+        numeric_scale
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name IN (
+          'visitor_locations',
+          'visitor_location_consents',
+          'visitor_location_sessions',
+          'location_retention_runs'
+        )
+      ORDER BY table_name, ordinal_position
+    `);
+
+    const m0015ConsRes = await client.query<{
+      table_name: string;
+      constraint_name: string;
+      contype: string;
+      confdeltype: string | null;
+      definition: string;
+    }>(`
+      SELECT
+        cls.relname::text AS table_name,
+        c.conname::text AS constraint_name,
+        c.contype::text AS contype,
+        CASE WHEN c.contype = 'f' THEN c.confdeltype::text ELSE NULL END AS confdeltype,
+        pg_get_constraintdef(c.oid)::text AS definition
+      FROM pg_constraint c
+      JOIN pg_class cls ON cls.oid = c.conrelid
+      JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+      WHERE ns.nspname = 'public'
+        AND (
+          cls.relname IN (
+            'visitor_locations',
+            'visitor_location_consents',
+            'visitor_location_sessions',
+            'location_retention_runs'
+          )
+          OR c.conname IN (
+            'chk_visitor_locations_source_type',
+            'chk_visitor_locations_consent_state',
+            'chk_visitor_locations_approx_lat_bounds',
+            'chk_visitor_locations_approx_lng_bounds',
+            'chk_visitor_locations_precise_lat_bounds',
+            'chk_visitor_locations_precise_lng_bounds',
+            'chk_visitor_locations_precise_requires_gps_consent',
+            'chk_visitor_loc_consents_status'
+          )
+        )
+      ORDER BY cls.relname, c.conname
+    `);
+
+    const m0015IdxRes = await client.query<{
+      tablename: string;
+      indexname: string;
+      indexdef: string;
+      indisunique: boolean;
+      indisvalid: boolean;
+      indisready: boolean;
+    }>(`
+      SELECT
+        pi.tablename::text AS tablename,
+        pi.indexname::text AS indexname,
+        pi.indexdef::text AS indexdef,
+        COALESCE(ix.indisunique, false) AS indisunique,
+        COALESCE(ix.indisvalid, false) AS indisvalid,
+        COALESCE(ix.indisready, false) AS indisready
+      FROM pg_indexes pi
+      LEFT JOIN pg_index ix
+        ON ix.indexrelid = to_regclass(format('%I.%I', 'public', pi.indexname))
+      WHERE pi.schemaname = 'public'
+        AND (
+          pi.tablename IN (
+            'visitor_locations',
+            'visitor_location_consents',
+            'visitor_location_sessions',
+            'location_retention_runs'
+          )
+          OR pi.indexname IN (
+            'idx_visitor_locations_visitor_observed',
+            'idx_visitor_locations_customer_observed',
+            'idx_visitor_locations_session_observed',
+            'idx_visitor_locations_source_observed',
+            'idx_visitor_locations_city_region',
+            'idx_visitor_locations_nearest_location',
+            'idx_visitor_locations_retention_expires',
+            'idx_visitor_locations_precise_expires',
+            'idx_visitor_loc_consents_visitor',
+            'idx_visitor_loc_consents_customer',
+            'idx_visitor_loc_consents_status',
+            'idx_visitor_loc_consents_expires',
+            'idx_visitor_loc_sessions_visitor',
+            'idx_visitor_loc_sessions_customer',
+            'idx_visitor_loc_sessions_gps_shared',
+            'idx_visitor_loc_sessions_nearest_loc',
+            'idx_location_retention_runs_executed'
+          )
+        )
+      ORDER BY pi.tablename, pi.indexname
+    `);
+
+    const m0015ParentColsRes = await client.query<{
+      table_name: string;
+      column_name: string;
+      data_type: string;
+      udt_name: string;
+    }>(`
+      SELECT
+        table_name::text,
+        column_name::text,
+        data_type::text,
+        udt_name::text
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name IN ('visitors', 'visitor_sessions', 'customers', 'locations', 'staff_users')
+        AND column_name = 'id'
+    `);
+
+    const m0015ParentPkRes = await client.query<{
+      table_name: string;
+      contype: string;
+      definition: string;
+    }>(`
+      SELECT
+        cls.relname::text AS table_name,
+        c.contype::text AS contype,
+        pg_get_constraintdef(c.oid)::text AS definition
+      FROM pg_constraint c
+      JOIN pg_class cls ON cls.oid = c.conrelid
+      JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+      WHERE ns.nspname = 'public'
+        AND cls.relname IN ('visitors', 'visitor_sessions', 'customers', 'locations', 'staff_users')
+        AND c.contype IN ('p', 'u')
+    `);
+
+    // 6c. Migration 0016 read-only table, index, constraint & parent FK type inspection
+    const m0016IndexNames = [
+      'idx_enquiries_assigned_status_created',
+      'idx_site_visits_assigned_status',
+      'idx_visitor_events_customer_type_occurred',
+      'idx_visitor_events_customer_occurred_id_desc',
+      'idx_customer_interests_customer_status_signal',
+      'idx_customer_interests_location',
+      'idx_customer_interests_project',
+    ] as const;
+
+    const m0016ConstraintNames = [
+      'fk_customer_interests_project_config',
+      'chk_customer_interests_interest_type',
+      'chk_customer_interests_target_integrity',
+      'chk_customer_interests_preferred_bhk',
+      'chk_customer_interests_area_basis',
+      'chk_customer_interests_budget_min_nonneg',
+      'chk_customer_interests_budget_max_nonneg',
+      'chk_customer_interests_budget_range',
+      'chk_customer_interests_status',
+      'chk_customer_interests_priority_nonneg',
+    ] as const;
+
+    const m0016RelRes = await client.query<{ relname: string; relkind: string }>(`
+      SELECT c.relname::text AS relname, c.relkind::text AS relkind
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public'
+        AND c.relname = 'customer_interests'
+    `);
+
+    const m0016IdxRes = await client.query<{
+      tablename: string;
+      indexname: string;
+    }>(`
+      SELECT tablename::text, indexname::text
+      FROM pg_indexes
+      WHERE schemaname = 'public'
+        AND (
+          tablename = 'customer_interests'
+          OR indexname IN (
+            'idx_enquiries_assigned_status_created',
+            'idx_site_visits_assigned_status',
+            'idx_visitor_events_customer_type_occurred',
+            'idx_visitor_events_customer_occurred_id_desc',
+            'idx_customer_interests_customer_status_signal',
+            'idx_customer_interests_location',
+            'idx_customer_interests_project'
+          )
+        )
+    `);
+
+    const m0016ConsRes = await client.query<{
+      table_name: string;
+      constraint_name: string;
+    }>(`
+      SELECT cls.relname::text AS table_name, c.conname::text AS constraint_name
+      FROM pg_constraint c
+      JOIN pg_class cls ON cls.oid = c.conrelid
+      JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+      WHERE ns.nspname = 'public'
+        AND (
+          cls.relname = 'customer_interests'
+          OR c.conname IN (
+            'fk_customer_interests_project_config',
+            'chk_customer_interests_interest_type',
+            'chk_customer_interests_target_integrity',
+            'chk_customer_interests_preferred_bhk',
+            'chk_customer_interests_area_basis',
+            'chk_customer_interests_budget_min_nonneg',
+            'chk_customer_interests_budget_max_nonneg',
+            'chk_customer_interests_budget_range',
+            'chk_customer_interests_status',
+            'chk_customer_interests_priority_nonneg'
+          )
+        )
+    `);
+
+    const m0016ParentColsRes = await client.query<{
+      table_name: string;
+      column_name: string;
+      data_type: string;
+      udt_name: string;
+    }>(`
+      SELECT
+        table_name::text,
+        column_name::text,
+        data_type::text,
+        udt_name::text
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name IN (
+          'customers',
+          'visitors',
+          'enquiries',
+          'projects',
+          'resale_listings',
+          'rental_listings',
+          'project_configurations',
+          'locations'
+        )
+        AND column_name = 'id'
+    `);
+
+    const m0016ParentPkRes = await client.query<{
+      table_name: string;
+      contype: string;
+      definition: string;
+    }>(`
+      SELECT
+        cls.relname::text AS table_name,
+        c.contype::text AS contype,
+        pg_get_constraintdef(c.oid)::text AS definition
+      FROM pg_constraint c
+      JOIN pg_class cls ON cls.oid = c.conrelid
+      JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+      WHERE ns.nspname = 'public'
+        AND cls.relname IN (
+          'customers',
+          'visitors',
+          'enquiries',
+          'projects',
+          'resale_listings',
+          'rental_listings',
+          'project_configurations',
+          'locations'
+        )
+        AND c.contype IN ('p', 'u')
+    `);
+
     // Roll back explicitly before closing transaction
     await client.query('ROLLBACK');
     inTransaction = false;
@@ -1425,6 +1847,128 @@ export async function runLiveMigrationDiagnostic(
             : 'Legacy configuration name contains fractional BHK or typology keyword (retained untouched by 0014)',
       }));
 
+    // 9. Build Migration 0015 Read-Only Preflight summary
+    const m0015JournalEntry = migrations.find((m) => m.idx === 15) ?? null;
+    const m0015InLedger = Boolean(
+      m0015JournalEntry && ledgerByWhen.has(m0015JournalEntry.when)
+    );
+    const missingPriorMigrations = ledgerRows
+      .filter((r) => r.idx < 15 && r.status !== 'APPLIED_MATCH')
+      .map((r) => r.migration);
+
+    const m0015RelMap = new Map(m0015RelRes.rows.map((r) => [r.relname, r.relkind]));
+    const m0015Tables = m0015TableNames.map((tableName) => {
+      const existsInPgTables = presentTables.has(tableName);
+      const relationKind = m0015RelMap.get(tableName) ?? null;
+      const columns = m0015ColsRes.rows
+        .filter((c) => c.table_name === tableName)
+        .map((c) => ({
+          columnName: c.column_name,
+          dataType: c.data_type,
+          udtName: c.udt_name,
+          isNullable: c.is_nullable,
+          columnDefault: c.column_default,
+          numericPrecision: c.numeric_precision,
+          numericScale: c.numeric_scale,
+        }));
+      const constraints = m0015ConsRes.rows
+        .filter((c) => c.table_name === tableName)
+        .map((c) => ({
+          constraintName: c.constraint_name,
+          constraintType: c.contype,
+          deleteRule: c.confdeltype ? mapPgDeleteRuleLabel(c.confdeltype) : null,
+          definition: c.definition,
+        }));
+      const indexes = m0015IdxRes.rows
+        .filter((i) => i.tablename === tableName)
+        .map((i) => ({
+          indexName: i.indexname,
+          isUnique: i.indisunique,
+          isValid: i.indisvalid,
+          isReady: i.indisready,
+          definition: i.indexdef,
+        }));
+      return {
+        tableName,
+        existsInPgTables,
+        relationKind,
+        columns,
+        constraints,
+        indexes,
+      };
+    });
+
+    const parentSpecs: Array<{ tableName: string; columnName: 'id'; expectedDataType: 'text' | 'uuid' }> = [
+      { tableName: 'visitors', columnName: 'id', expectedDataType: 'text' },
+      { tableName: 'visitor_sessions', columnName: 'id', expectedDataType: 'text' },
+      { tableName: 'customers', columnName: 'id', expectedDataType: 'text' },
+      { tableName: 'locations', columnName: 'id', expectedDataType: 'uuid' },
+      { tableName: 'staff_users', columnName: 'id', expectedDataType: 'text' },
+    ];
+    const m0015ParentColMap = new Map(
+      m0015ParentColsRes.rows.map((r) => [`${r.table_name}.${r.column_name}`, r])
+    );
+    const parentReferences = parentSpecs.map((spec) => {
+      const tableExists = presentTables.has(spec.tableName);
+      const col = m0015ParentColMap.get(`${spec.tableName}.${spec.columnName}`);
+      const pkMatch = m0015ParentPkRes.rows.some(
+        (r) =>
+          r.table_name === spec.tableName &&
+          /\(\s*id\s*\)/i.test(r.definition)
+      );
+      const actualDataType = col?.data_type ?? null;
+      const actualUdtName = col?.udt_name ?? null;
+      return {
+        tableName: spec.tableName,
+        columnName: spec.columnName,
+        tableExists,
+        columnExists: Boolean(col),
+        actualDataType,
+        actualUdtName,
+        expectedDataType: spec.expectedDataType,
+        typeMatches: actualDataType === spec.expectedDataType || actualUdtName === spec.expectedDataType,
+        hasPrimaryOrUniqueConstraint: pkMatch,
+      };
+    });
+
+    const collidingIndexNames = m0015IdxRes.rows
+      .map((i) => i.indexname)
+      .filter((name) => (m0015IndexNames as readonly string[]).includes(name));
+    const collidingConstraintNames = m0015ConsRes.rows
+      .map((c) => c.constraint_name)
+      .filter((name) => (m0015ConstraintNames as readonly string[]).includes(name));
+    const existingTablesOrRelations = m0015RelRes.rows.map((r) => `${r.relname} (relkind=${r.relkind})`);
+
+    const m0015Blockers: string[] = [];
+    const m0015Warnings: string[] = [];
+    if (missingPriorMigrations.length > 0) {
+      m0015Blockers.push(
+        `Prior migrations not in APPLIED_MATCH state: ${missingPriorMigrations.join(', ')}`
+      );
+    }
+    for (const parent of parentReferences) {
+      if (!parent.tableExists || !parent.columnExists || !parent.typeMatches || !parent.hasPrimaryOrUniqueConstraint) {
+        m0015Blockers.push(
+          `FK target ${parent.tableName}(${parent.columnName}) invalid or missing (exists=${parent.tableExists}, type=${parent.actualDataType ?? 'MISSING'}, expected=${parent.expectedDataType}, pkOrUnique=${parent.hasPrimaryOrUniqueConstraint}).`
+        );
+      }
+    }
+    if (existingTablesOrRelations.length > 0) {
+      m0015Warnings.push(
+        `Target relation(s) already exist in public schema: ${existingTablesOrRelations.join(', ')}.`
+      );
+    }
+    if (collidingIndexNames.length > 0) {
+      m0015Warnings.push(
+        `Migration 0015 index name(s) already exist in public schema: ${collidingIndexNames.join(', ')}.`
+      );
+    }
+    if (collidingConstraintNames.length > 0) {
+      m0015Warnings.push(
+        `Migration 0015 constraint name(s) already exist in public schema: ${collidingConstraintNames.join(', ')}.`
+      );
+    }
+
     return {
       summary: {
         target: 'Neon Preview (test_DB)',
@@ -1493,6 +2037,166 @@ export async function runLiveMigrationDiagnostic(
           },
         ],
       },
+      migration0015Preflight: {
+        migrationTag: '0015_visitor_location_intelligence',
+        idx: 15,
+        when: m0015JournalEntry?.when ?? 1799000000000,
+        journalHash: m0015JournalEntry?.hash ?? null,
+        inLedger: m0015InLedger,
+        priorMigrationsApplied: missingPriorMigrations.length === 0,
+        missingPriorMigrations,
+        isAdditive: true,
+        tables: m0015Tables,
+        parentReferences,
+        collidingObjects: {
+          existingTablesOrRelations,
+          existingIndexes: collidingIndexNames,
+          existingConstraints: collidingConstraintNames,
+        },
+        safeToApplyToPreview:
+          m0015Blockers.length === 0 &&
+          !m0015InLedger &&
+          existingTablesOrRelations.length === 0 &&
+          collidingIndexNames.length === 0 &&
+          collidingConstraintNames.length === 0 &&
+          !preflight.ledger.checksumMismatches.length,
+        blockers: m0015Blockers,
+        warnings: m0015Warnings,
+      },
+      migration0016Preflight: (() => {
+        const m0016JournalEntry = migrations.find((m) => m.idx === 16) ?? null;
+        const m0016InLedger = Boolean(
+          m0016JournalEntry && ledgerByWhen.has(m0016JournalEntry.when)
+        );
+        const m0016MissingPrior = ledgerRows
+          .filter((r) => r.idx < 16 && r.status !== 'APPLIED_MATCH')
+          .map((r) => r.migration);
+
+        const m0016ParentSpecs: Array<{
+          tableName: string;
+          columnName: 'id';
+          expectedDataType: 'text' | 'uuid';
+        }> = [
+          { tableName: 'customers', columnName: 'id', expectedDataType: 'text' },
+          { tableName: 'visitors', columnName: 'id', expectedDataType: 'text' },
+          { tableName: 'enquiries', columnName: 'id', expectedDataType: 'text' },
+          { tableName: 'projects', columnName: 'id', expectedDataType: 'uuid' },
+          { tableName: 'resale_listings', columnName: 'id', expectedDataType: 'text' },
+          { tableName: 'rental_listings', columnName: 'id', expectedDataType: 'text' },
+          { tableName: 'project_configurations', columnName: 'id', expectedDataType: 'uuid' },
+          { tableName: 'locations', columnName: 'id', expectedDataType: 'uuid' },
+        ];
+        const m0016ParentColMap = new Map(
+          m0016ParentColsRes.rows.map((r) => [`${r.table_name}.${r.column_name}`, r])
+        );
+        const m0016Parents = m0016ParentSpecs.map((spec) => {
+          const tableExists = presentTables.has(spec.tableName);
+          const col = m0016ParentColMap.get(`${spec.tableName}.${spec.columnName}`);
+          const pkMatch = m0016ParentPkRes.rows.some(
+            (r) => r.table_name === spec.tableName && /\(\s*id\s*\)/i.test(r.definition)
+          );
+          const actualDataType = col?.data_type ?? null;
+          const actualUdtName = col?.udt_name ?? null;
+          return {
+            tableName: spec.tableName,
+            columnName: spec.columnName,
+            tableExists,
+            columnExists: Boolean(col),
+            actualDataType,
+            actualUdtName,
+            expectedDataType: spec.expectedDataType,
+            typeMatches:
+              actualDataType === spec.expectedDataType || actualUdtName === spec.expectedDataType,
+            hasPrimaryOrUniqueConstraint: pkMatch,
+          };
+        });
+
+        const projectConfigCompositeUniqueVerified = m0016ParentPkRes.rows.some(
+          (r) =>
+            r.table_name === 'project_configurations' &&
+            /\(\s*project_id\s*,\s*id\s*\)/i.test(r.definition)
+        );
+
+        const existing0016Tables = m0016RelRes.rows.map((r) => `${r.relname} (relkind=${r.relkind})`);
+        const existing0016Indexes = m0016IdxRes.rows
+          .map((i) => i.indexname)
+          .filter((name) => (m0016IndexNames as readonly string[]).includes(name));
+        const existing0016Constraints = m0016ConsRes.rows
+          .map((c) => c.constraint_name)
+          .filter((name) => (m0016ConstraintNames as readonly string[]).includes(name));
+
+        const m0016Blockers: string[] = [];
+        const m0016Warnings: string[] = [];
+        if (!m0016JournalEntry) {
+          m0016Blockers.push('Migration 0016 entry not found in drizzle/meta/_journal.json.');
+        }
+        if (m0016MissingPrior.length > 0) {
+          m0016Blockers.push(
+            `Prior migrations not in APPLIED_MATCH state: ${m0016MissingPrior.join(', ')}`
+          );
+        }
+        for (const parent of m0016Parents) {
+          if (
+            !parent.tableExists ||
+            !parent.columnExists ||
+            !parent.typeMatches ||
+            !parent.hasPrimaryOrUniqueConstraint
+          ) {
+            m0016Blockers.push(
+              `FK target ${parent.tableName}(${parent.columnName}) invalid or missing (exists=${parent.tableExists}, type=${parent.actualDataType ?? 'MISSING'}, expected=${parent.expectedDataType}, pkOrUnique=${parent.hasPrimaryOrUniqueConstraint}).`
+            );
+          }
+        }
+        if (!projectConfigCompositeUniqueVerified) {
+          m0016Blockers.push(
+            'Composite UNIQUE constraint on project_configurations(project_id, id) is missing; required by fk_customer_interests_project_config.'
+          );
+        }
+        if (existing0016Tables.length > 0) {
+          m0016Warnings.push(
+            `Target relation(s) already exist in public schema: ${existing0016Tables.join(', ')}.`
+          );
+        }
+        if (existing0016Indexes.length > 0) {
+          m0016Warnings.push(
+            `Migration 0016 index name(s) already exist in public schema: ${existing0016Indexes.join(', ')}.`
+          );
+        }
+        if (existing0016Constraints.length > 0) {
+          m0016Warnings.push(
+            `Migration 0016 constraint name(s) already exist in public schema: ${existing0016Constraints.join(', ')}.`
+          );
+        }
+
+        return {
+          migrationTag: '0016_customer_interests_and_perf_indexes' as const,
+          idx: 16 as const,
+          when: m0016JournalEntry?.when ?? 1799500000000,
+          journalHash: m0016JournalEntry?.hash ?? null,
+          inLedger: m0016InLedger,
+          priorMigrationsApplied: m0016MissingPrior.length === 0,
+          missingPriorMigrations: m0016MissingPrior,
+          isAdditive: true as const,
+          tableExistsInPgTables: presentTables.has('customer_interests'),
+          relationKind: m0016RelRes.rows[0]?.relkind ?? null,
+          parentReferences: m0016Parents,
+          projectConfigCompositeUniqueVerified,
+          collidingObjects: {
+            existingTablesOrRelations: existing0016Tables,
+            existingIndexes: existing0016Indexes,
+            existingConstraints: existing0016Constraints,
+          },
+          safeToApplyToPreview:
+            m0016Blockers.length === 0 &&
+            !m0016InLedger &&
+            existing0016Tables.length === 0 &&
+            existing0016Indexes.length === 0 &&
+            existing0016Constraints.length === 0 &&
+            !preflight.ledger.checksumMismatches.length,
+          blockers: m0016Blockers,
+          warnings: m0016Warnings,
+        };
+      })(),
       securityAudit: {
         authenticationVerified: Boolean(options.securityContext?.authenticationVerified ?? true),
         superAdminVerified: Boolean(options.securityContext?.superAdminVerified ?? true),

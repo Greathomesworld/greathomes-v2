@@ -9,6 +9,7 @@ import {
   ComparePageSkeleton,
   CompareTableMatrixSkeleton,
 } from '@/src/components/comparison/CompareSkeletons';
+import { CompareTelemetryTracker } from '@/src/components/comparison/CompareTelemetryTracker';
 
 function CompareResaleContent() {
   const searchParams = useSearchParams();
@@ -58,6 +59,12 @@ function CompareResaleContent() {
 
   return (
     <main className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 w-full">
+      <CompareTelemetryTracker
+        mode="RESALE"
+        idsKey={items.map((i) => i.id).join(',')}
+        itemCount={items.length}
+        pagePath="/compare/resale"
+      />
       <div className="flex items-center justify-between mb-8">
         <div>
           <Link

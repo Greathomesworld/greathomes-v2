@@ -456,8 +456,8 @@ async function main() {
   // =========================================================================
   console.log('\n2. Migration Journal Integrity & SQL Policy Tests');
 
-  await test('Journal covers all 15 files (0000..0014) with contiguous idx, strictly increasing when, and deterministic SHA-256', () => {
-    assert.equal(realMigrations.length, 15);
+  await test('Journal covers all 16 files (0000..0015) with contiguous idx, strictly increasing when, and deterministic SHA-256', () => {
+    assert.equal(realMigrations.length, 16);
     assert.equal(
       realMigrations[13].hash,
       '67c1df862d5dd7b1f954a976f885cc872490be432d4c663fd83b528996d6568c'
@@ -466,6 +466,7 @@ async function main() {
       realMigrations[14].hash,
       '2691450fc6ee24d1523fdfd6e99b4d40c3c835fa4031223359ff3fc540d0ef91'
     );
+    assert.equal(realMigrations[15].tag, '0015_visitor_location_intelligence');
     for (const m of realMigrations) {
       assert.equal(m.hasCrLf, false, `${m.tag} unexpectedly has CRLF`);
       const recomputed = crypto.createHash('sha256').update(m.sql, 'utf8').digest('hex');
@@ -515,6 +516,11 @@ async function main() {
     const m0014Analysis = analyzeMigrationSql(realMigrations[14].sql, 14);
     assert.equal(m0014Analysis.lockRisk, 'HIGH');
     assert.equal(m0014Analysis.hasColumnTypeAlter, true);
+
+    const m0015Analysis = analyzeMigrationSql(realMigrations[15].sql, 15);
+    assert.equal(m0015Analysis.hasColumnTypeAlter, false);
+    assert.equal(m0015Analysis.hasExplicitTableLock, false);
+    assert.equal(m0015Analysis.requiresNonTransactional, false);
   });
 
   // =========================================================================
@@ -535,7 +541,7 @@ async function main() {
 
     assert.equal(res.target.classification, 'VERIFIED_PREVIEW');
     assert.equal(res.applied, 0);
-    assert.equal(res.pending.length, 7); // 0008..0014
+    assert.equal(res.pending.length, 8); // 0008..0015
     assert.ok(res.report);
     assert.equal(res.report.readiness, 'READY_WITH_WARNINGS');
     assert.equal(res.report.phase3Readiness.totalConfigs, 141);

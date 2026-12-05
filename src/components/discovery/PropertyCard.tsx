@@ -85,6 +85,11 @@ function NewBookingCard({ item, id }: { item: NewBookingDiscoveryCardDto; id?: s
             <span className="bg-[#111111] text-white text-[11px] font-semibold tracking-wider uppercase px-2.5 py-1 rounded-md shadow-xs">
               NEW BOOKING
             </span>
+            {item.formattedDistance && (
+              <span className="bg-[#111111]/85 text-white text-[10px] font-display font-semibold tabular-nums px-2 py-1 rounded-md shadow-xs backdrop-blur-xs">
+                {item.formattedDistance} away
+              </span>
+            )}
           </div>
 
           <div className="absolute top-3 right-3 flex flex-wrap gap-1.5 items-center z-10 pointer-events-none">
@@ -449,9 +454,18 @@ function ProjectCard({ item, id }: { item: ProjectDiscoveryCardDto; id?: string 
           />
           
           {/* Badges */}
-          {item.status && (
-            <div className="absolute top-3 left-3 flex items-center gap-1 bg-white/95 text-[#111111] border border-[rgba(17,17,17,0.12)] text-[10px] font-bold tracking-wider uppercase px-2.5 py-1 rounded-md shadow-xs backdrop-blur-xs z-10 pointer-events-none font-display">
-              {formatProjectStatus(item.status)}
+          {(item.status || item.formattedDistance) && (
+            <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 z-10 pointer-events-none">
+              {item.status && (
+                <span className="bg-white/95 text-[#111111] border border-[rgba(17,17,17,0.12)] text-[10px] font-bold tracking-wider uppercase px-2.5 py-1 rounded-md shadow-xs backdrop-blur-xs font-display">
+                  {formatProjectStatus(item.status)}
+                </span>
+              )}
+              {item.formattedDistance && (
+                <span className="bg-[#111111]/85 text-white text-[10px] font-display font-semibold tabular-nums px-2 py-1 rounded-md shadow-xs backdrop-blur-xs">
+                  {item.formattedDistance} away
+                </span>
+              )}
             </div>
           )}
 

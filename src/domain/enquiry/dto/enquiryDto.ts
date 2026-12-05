@@ -144,6 +144,7 @@ export interface AdminEnquiryFilterDto {
   priority?: string;
   contextType?: string;
   assignedTo?: string;
+  strictAssignedTo?: boolean;
   customerId?: string;
   visitorId?: string;
   buyerPhone?: string;
@@ -154,6 +155,10 @@ export interface AdminEnquiryFilterDto {
   sortOrder?: 'asc' | 'desc';
   page?: number;
   limit?: number;
+}
+
+export interface AdminEnquiryMetricsFilterDto {
+  assignedTo?: string;
 }
 
 export interface AdminEnquiryMetricsDto {

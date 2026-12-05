@@ -11,6 +11,7 @@ export interface DeveloperRepository {
   create(data: Omit<Developer, 'id' | 'createdAt' | 'updatedAt'>): Promise<Developer>;
   update(id: string, data: Partial<Developer>): Promise<Developer | null>;
   findById(id: string): Promise<Developer | null>;
+  findByIds(ids: string[]): Promise<Developer[]>;
   findBySlug(slug: string): Promise<Developer | null>;
   list(filter?: DeveloperListFilter): Promise<Developer[]>;
   delete(id: string): Promise<boolean>;

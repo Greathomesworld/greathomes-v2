@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { getDb } from '@/src/db/client';
 import { enquiries, siteVisits } from '@/src/db/schema';
-import { eq, and, desc, gte, lte, sql } from 'drizzle-orm';
+import { eq, and, or, desc, gte, lte, sql, inArray } from 'drizzle-orm';
 import { SiteVisitEntity, SiteVisitStatus, SiteVisitType } from '@/src/domain/siteVisit/entities/siteVisitEntity';
 import { registerCustomerDeletionHook } from '@/src/domain/customer/repositories/inMemoryCustomerRepository';
 import {
@@ -71,6 +71,10 @@ export interface SiteVisitRepository {
   }): Promise<{ items: SiteVisitEntity[]; total: number }>;
   update(id: string, updates: Partial<SiteVisitEntity>): Promise<SiteVisitEntity | null>;
   list(options?: { limit?: number; offset?: number }): Promise<SiteVisitEntity[]>;
+  listForCustomersOrEnquiries(params: {
+    customerIds: string[];
+    enquiryIds?: string[];
+  }): Promise<SiteVisitEntity[]>;
 }
 
 const globalForSiteVisits = globalThis as unknown as {
@@ -343,9 +347,12 @@ export class SiteVisitRepositoryMemory implements SiteVisitRepository {
     const store = getMemSiteVisits();
     const existing = store.get(id);
     if (!existing) return null;
+    const definedUpdates = Object.fromEntries(
+      Object.entries(updates).filter(([, value]) => value !== undefined)
+    ) as Partial<SiteVisitEntity>;
     const updated: SiteVisitEntity = {
       ...existing,
-      ...updates,
+      ...definedUpdates,
       updatedAt: new Date(),
     };
     store.set(id, updated);
@@ -356,6 +363,23 @@ export class SiteVisitRepositoryMemory implements SiteVisitRepository {
     assertSiteVisitMemoryAllowed();
     const res = await this.listAdmin(options);
     return res.items;
+  }
+
+  async listForCustomersOrEnquiries(params: {
+    customerIds: string[];
+    enquiryIds?: string[];
+  }): Promise<SiteVisitEntity[]> {
+    assertSiteVisitMemoryAllowed();
+    const custSet = new Set(params.customerIds.filter(Boolean));
+    const enqSet = new Set((params.enquiryIds || []).filter(Boolean));
+    if (custSet.size === 0 && enqSet.size === 0) return [];
+    const results: SiteVisitEntity[] = [];
+    for (const v of getMemSiteVisits().values()) {
+      if ((v.customerId && custSet.has(v.customerId)) || (v.enquiryId && enqSet.has(v.enquiryId))) {
+        results.push({ ...v });
+      }
+    }
+    return results.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 }
 
@@ -703,8 +727,9 @@ export class SiteVisitRepositoryPostgres implements SiteVisitRepository {
           conditions.push(lte(siteVisits.preferredDate, options.toDate));
         }
 
-        if (conditions.length > 0) {
-          query = query.where(and(...conditions));
+        const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+        if (whereClause) {
+          query = query.where(whereClause);
         }
 
         const rows = await query
@@ -713,12 +738,13 @@ export class SiteVisitRepositoryPostgres implements SiteVisitRepository {
           .offset(offset);
 
         const [countResult] = await db
-          .select({ count: sql<number>`count(*)` })
-          .from(siteVisits);
+          .select({ count: sql<number>`count(*)::int` })
+          .from(siteVisits)
+          .where(whereClause);
 
         return {
           items: rows.map((r) => this.mapToEntity(r)),
-          total: Number(countResult?.count || rows.length),
+          total: Number(countResult?.count ?? 0),
         };
       } catch (err: any) {
         if (isMissingSiteVisitsRelationError(err)) {
@@ -774,6 +800,41 @@ export class SiteVisitRepositoryPostgres implements SiteVisitRepository {
   async list(options?: { limit?: number; offset?: number }): Promise<SiteVisitEntity[]> {
     const res = await this.listAdmin(options);
     return res.items;
+  }
+
+  async listForCustomersOrEnquiries(params: {
+    customerIds: string[];
+    enquiryIds?: string[];
+  }): Promise<SiteVisitEntity[]> {
+    const customerIds = Array.from(new Set(params.customerIds.filter(Boolean)));
+    const enquiryIds = Array.from(new Set((params.enquiryIds || []).filter(Boolean)));
+    if (customerIds.length === 0 && enquiryIds.length === 0) return [];
+
+    return runWithPersistenceGuard('Site visit', async () => {
+      const db = this.requireDb();
+      try {
+        const orConditions = [];
+        if (customerIds.length > 0) {
+          orConditions.push(inArray(siteVisits.customerId, customerIds));
+        }
+        if (enquiryIds.length > 0) {
+          orConditions.push(inArray(siteVisits.enquiryId, enquiryIds));
+        }
+
+        const rows = await db
+          .select()
+          .from(siteVisits)
+          .where(or(...orConditions))
+          .orderBy(desc(siteVisits.createdAt));
+
+        return rows.map((r) => this.mapToEntity(r));
+      } catch (err: any) {
+        if (isMissingSiteVisitsRelationError(err)) {
+          return [];
+        }
+        throw err;
+      }
+    });
   }
 }
 
@@ -920,6 +981,15 @@ export class GuardedSiteVisitRepository implements SiteVisitRepository {
   async list(options?: { limit?: number; offset?: number }): Promise<SiteVisitEntity[]> {
     return runWithPersistenceGuard('Site visit', async () => {
       return await this.resolveDelegate().list(options);
+    });
+  }
+
+  async listForCustomersOrEnquiries(params: {
+    customerIds: string[];
+    enquiryIds?: string[];
+  }): Promise<SiteVisitEntity[]> {
+    return runWithPersistenceGuard('Site visit', async () => {
+      return await this.resolveDelegate().listForCustomersOrEnquiries(params);
     });
   }
 }

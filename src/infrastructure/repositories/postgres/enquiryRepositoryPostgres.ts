@@ -6,11 +6,12 @@ import {
   AtomicRequirementsUpdatePayload,
   AtomicRequirementsUpdateResult,
   EnquiryCreateInput,
+  EnquiryCustomerBatchQuery,
   EnquiryRepository,
   IdempotentEnquiryCreateResult,
   IdempotentEnquirySiteVisitInput,
 } from '@/src/domain/enquiry/repositories/enquiryRepository';
-import { AdminEnquiryFilterDto, AdminEnquiryMetricsDto } from '@/src/domain/enquiry/dto/enquiryDto';
+import { AdminEnquiryFilterDto, AdminEnquiryMetricsDto, AdminEnquiryMetricsFilterDto } from '@/src/domain/enquiry/dto/enquiryDto';
 import {
   PersistenceUnavailableError,
   runWithPersistenceGuard,
@@ -495,7 +496,9 @@ export class EnquiryRepositoryPostgres implements EnquiryRepository {
     }
 
     if (filter?.assignedTo && filter.assignedTo !== 'ALL') {
-      if (filter.assignedTo === 'UNASSIGNED') {
+      if (filter.strictAssignedTo) {
+        conditions.push(eq(enquiries.assignedTo, filter.assignedTo));
+      } else if (filter.assignedTo === 'UNASSIGNED') {
         conditions.push(sql`${enquiries.assignedTo} IS NULL`);
       } else if (filter.assignedTo === 'ASSIGNED') {
         conditions.push(sql`${enquiries.assignedTo} IS NOT NULL`);
@@ -571,10 +574,56 @@ export class EnquiryRepositoryPostgres implements EnquiryRepository {
     });
   }
 
-  async getMetrics(): Promise<AdminEnquiryMetricsDto> {
+  async listForCustomers(query: EnquiryCustomerBatchQuery): Promise<EnquiryEntity[]> {
+    const customerIds = Array.from(new Set(query.customerIds.filter(Boolean)));
+    const visitorIds = Array.from(new Set((query.visitorIds || []).filter(Boolean)));
+    const buyerPhones10 = Array.from(
+      new Set(
+        (query.buyerPhones10 || [])
+          .map((p) => p.replace(/\D/g, '').slice(-10))
+          .filter((d) => d.length === 10)
+      )
+    );
+
+    if (customerIds.length === 0 && visitorIds.length === 0 && buyerPhones10.length === 0) {
+      return [];
+    }
+
+    const db = await this.requireDb();
+    return await runWithPersistenceGuard('Enquiry', async () => {
+      const orConditions = [];
+      if (customerIds.length > 0) {
+        orConditions.push(inArray(enquiries.customerId, customerIds));
+      }
+      if (visitorIds.length > 0) {
+        orConditions.push(inArray(enquiries.visitorId, visitorIds));
+      }
+      if (buyerPhones10.length > 0) {
+        orConditions.push(
+          sql`right(regexp_replace(coalesce(${enquiries.buyerPhone}, ''), '\\D', '', 'g'), 10) IN (${sql.join(
+            buyerPhones10.map((p) => sql`${p}`),
+            sql`, `
+          )})`
+        );
+      }
+
+      const rows = await db
+        .select()
+        .from(enquiries)
+        .where(or(...orConditions))
+        .orderBy(desc(enquiries.createdAt), desc(enquiries.id));
+
+      return rows.map((r) => this.mapRowToEntity(r));
+    });
+  }
+
+  async getMetrics(filter?: AdminEnquiryMetricsFilterDto): Promise<AdminEnquiryMetricsDto> {
     const db = await this.requireDb();
 
     return await runWithPersistenceGuard('Enquiry', async () => {
+      const whereClause = filter?.assignedTo
+        ? eq(enquiries.assignedTo, filter.assignedTo)
+        : undefined;
       const [res] = await db
         .select({
           total: sql<number>`count(*)::int`,
@@ -588,7 +637,8 @@ export class EnquiryRepositoryPostgres implements EnquiryRepository {
           closedCount: sql<number>`count(CASE WHEN ${enquiries.status} = 'CLOSED' THEN 1 END)::int`,
           urgentCount: sql<number>`count(CASE WHEN ${enquiries.priority} = 'URGENT' THEN 1 END)::int`,
         })
-        .from(enquiries);
+        .from(enquiries)
+        .where(whereClause);
 
       return {
         total: res?.total || 0,

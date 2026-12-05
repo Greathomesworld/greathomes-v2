@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { checkRecordOwnershipAccess } from '@/src/domain/enquiry/crmAccessControl';
 import { siteVisitService } from '@/src/domain/siteVisit/services/siteVisitService';
 import { SiteVisitStatus } from '@/src/domain/siteVisit/entities/siteVisitEntity';
 
@@ -14,6 +15,16 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   try {
     const { id } = await params;
+    const existing = await siteVisitService.getAdminSiteVisitById(id);
+    if (!existing) {
+      return NextResponse.json({ error: 'Site visit not found' }, { status: 404 });
+    }
+
+    const ownership = checkRecordOwnershipAccess(auth, existing, 'site visit');
+    if (!ownership.allowed) {
+      return NextResponse.json({ error: ownership.error }, { status: ownership.status });
+    }
+
     const body = await req.json();
 
     if (!body.status) {

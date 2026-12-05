@@ -1,4 +1,4 @@
-import { eq, and, or, asc, desc, inArray, sql } from 'drizzle-orm';
+import { eq, and, or, asc, desc, inArray, isNull, isNotNull, sql } from 'drizzle-orm';
 import {
   requirePostgresDb,
   SchemaMigrationPendingError,
@@ -560,6 +560,52 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
         ? await db.select(legacyProjectSelect).from(projects).where(and(...conditions))
         : await db.select(legacyProjectSelect).from(projects);
       return rows.map(r => this.mapRowToEntity(r));
+    }
+  }
+
+  async findPublishedForNearby(params: {
+    minLat: number;
+    maxLat: number;
+    minLng: number;
+    maxLng: number;
+    fallbackLocationIds: string[];
+  }): Promise<Project[]> {
+    const db = requirePostgresDb('Project');
+    const validLocIds = Array.from(new Set((params.fallbackLocationIds || []).filter(isUuid)));
+
+    const coordBox = and(
+      isNotNull(projects.latitude),
+      isNotNull(projects.longitude),
+      sql`CAST(${projects.latitude} AS double precision) >= ${params.minLat}`,
+      sql`CAST(${projects.latitude} AS double precision) <= ${params.maxLat}`,
+      sql`CAST(${projects.longitude} AS double precision) >= ${params.minLng}`,
+      sql`CAST(${projects.longitude} AS double precision) <= ${params.maxLng}`
+    );
+
+    const geoCondition =
+      validLocIds.length > 0
+        ? or(
+            coordBox,
+            and(
+              or(isNull(projects.latitude), isNull(projects.longitude)),
+              inArray(projects.locationId, validLocIds)
+            )
+          )
+        : coordBox;
+
+    const whereExpr = and(
+      eq(projects.lifecycleStatus, 'PUBLISHED'),
+      eq(projects.isPublished, true),
+      geoCondition
+    );
+
+    try {
+      const rows = await db.select().from(projects).where(whereExpr);
+      return rows.map((r) => this.mapRowToEntity(r));
+    } catch (err) {
+      if (!isMissingPriceOnRequestColumnError(err)) throw err;
+      const rows = await db.select(legacyProjectSelect).from(projects).where(whereExpr);
+      return rows.map((r) => this.mapRowToEntity(r));
     }
   }
 

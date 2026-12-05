@@ -16,6 +16,7 @@ import {
   BHK_OPTIONS,
 } from '@/src/context/SearchContext';
 import { SuggestionRow } from './SuggestionRow';
+import { UseCurrentLocationAction } from './UseCurrentLocationAction';
 
 export function GlobalSearchHeaderRow() {
   const pathname = usePathname();
@@ -42,6 +43,7 @@ export function GlobalSearchHeaderRow() {
     deleteRecentSearch,
     clearAllRecentSearches,
     executeSearch,
+    executeNearbySearch,
     selectSuggestion,
   } = useSearch();
 
@@ -104,11 +106,11 @@ export function GlobalSearchHeaderRow() {
   const selectedBudget = currentBudgetOptions[selectedBudgetIndex] || currentBudgetOptions[0];
   const selectedBhkObj = BHK_OPTIONS.find((b) => b.value === selectedBhk) || BHK_OPTIONS[0];
 
-  const showProjectsGroup = activeMode === 'PROJECTS' && (suggestions.projects?.length ?? 0) > 0;
-  const showResalesGroup = activeMode === 'BUY' && (suggestions.resales?.length ?? 0) > 0;
-  const showRentalsGroup = activeMode === 'RENT' && (suggestions.rentals?.length ?? 0) > 0;
+  const showProjectsGroup = (activeMode === 'ALL' || activeMode === 'PROJECTS') && (suggestions.projects?.length ?? 0) > 0;
+  const showResalesGroup = (activeMode === 'ALL' || activeMode === 'BUY') && (suggestions.resales?.length ?? 0) > 0;
+  const showRentalsGroup = (activeMode === 'ALL' || activeMode === 'RENT') && (suggestions.rentals?.length ?? 0) > 0;
   const showLocationsGroup = (suggestions.locations?.length ?? 0) > 0;
-  const showDevelopersGroup = activeMode === 'PROJECTS' && (suggestions.developers?.length ?? 0) > 0;
+  const showDevelopersGroup = (activeMode === 'ALL' || activeMode === 'PROJECTS') && (suggestions.developers?.length ?? 0) > 0;
 
   const hasSuggestions =
     showProjectsGroup ||
@@ -176,11 +178,13 @@ export function GlobalSearchHeaderRow() {
               onFocus={() => setDesktopDropdownOpen(true)}
               onKeyDown={handleKeyDown}
               placeholder={
-                activeMode === 'PROJECTS'
-                  ? 'Search projects, locations or developers...'
-                  : activeMode === 'BUY'
-                    ? 'Search verified resale homes or locations...'
-                    : 'Search verified rentals or locations...'
+                activeMode === 'ALL'
+                  ? 'Search projects, properties, locations or developers...'
+                  : activeMode === 'PROJECTS'
+                    ? 'Search projects, locations or developers...'
+                    : activeMode === 'BUY'
+                      ? 'Search verified resale homes or locations...'
+                      : 'Search verified rentals or locations...'
               }
               autoComplete="off"
               aria-label="Global property search"
@@ -203,12 +207,21 @@ export function GlobalSearchHeaderRow() {
                   setQuery('');
                   desktopInputRef.current?.focus();
                 }}
-                className="p-1 mr-1 text-neutral-400 hover:text-neutral-700 transition-colors cursor-pointer"
+                className="p-1 text-neutral-400 hover:text-neutral-700 transition-colors cursor-pointer"
                 aria-label="Clear query"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
+            <UseCurrentLocationAction
+              variant="inline-icon"
+              triggerContext="SEARCH_BAR"
+              onLocationResolved={(outcome) => {
+                setDesktopDropdownOpen(false);
+                executeNearbySearch(outcome.mode);
+              }}
+              className="mr-0.5 w-7 h-7"
+            />
           </div>
 
           {/* 3. Filter Selectors & Search CTA Button */}
@@ -320,6 +333,15 @@ export function GlobalSearchHeaderRow() {
               role="listbox"
               className="absolute left-4 right-4 sm:left-6 sm:right-6 lg:left-8 lg:right-8 top-1.5 bg-white border border-neutral-200 rounded-2xl shadow-2xl z-50 font-body max-h-[60vh] overflow-y-auto overscroll-contain animate-fade-in"
             >
+              <UseCurrentLocationAction
+                variant="dropdown-row"
+                triggerContext="SEARCH_BAR"
+                onLocationResolved={(outcome) => {
+                  setDesktopDropdownOpen(false);
+                  executeNearbySearch(outcome.mode);
+                }}
+              />
+
               {/* Recent Searches */}
               {!query && recentSearches.length > 0 && (
                 <div className="p-3 bg-neutral-50/70 border-b border-neutral-100">
@@ -516,7 +538,7 @@ export function GlobalSearchHeaderRow() {
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="px-2 py-0.5 rounded-md bg-[#FFF5EE] text-[#E85D3F] text-[10px] font-display font-bold uppercase tracking-wider">
-              {activeMode === 'PROJECTS' ? 'Projects' : activeMode === 'BUY' ? 'Buy' : 'Rent'}
+              {activeMode === 'ALL' ? 'All' : activeMode === 'PROJECTS' ? 'Projects' : activeMode === 'BUY' ? 'Buy' : 'Rent'}
             </span>
             <SlidersHorizontal className="w-3.5 h-3.5 text-neutral-400 ml-0.5" />
           </div>
@@ -542,6 +564,7 @@ export function MobileSearchSheet() {
     deleteRecentSearch,
     clearAllRecentSearches,
     executeSearch,
+    executeNearbySearch,
     selectSuggestion,
   } = useSearch();
 
@@ -563,11 +586,11 @@ export function MobileSearchSheet() {
     return null;
   }
 
-  const showProjectsGroup = activeMode === 'PROJECTS' && (suggestions.projects?.length ?? 0) > 0;
-  const showResalesGroup = activeMode === 'BUY' && (suggestions.resales?.length ?? 0) > 0;
-  const showRentalsGroup = activeMode === 'RENT' && (suggestions.rentals?.length ?? 0) > 0;
+  const showProjectsGroup = (activeMode === 'ALL' || activeMode === 'PROJECTS') && (suggestions.projects?.length ?? 0) > 0;
+  const showResalesGroup = (activeMode === 'ALL' || activeMode === 'BUY') && (suggestions.resales?.length ?? 0) > 0;
+  const showRentalsGroup = (activeMode === 'ALL' || activeMode === 'RENT') && (suggestions.rentals?.length ?? 0) > 0;
   const showLocationsGroup = (suggestions.locations?.length ?? 0) > 0;
-  const showDevelopersGroup = activeMode === 'PROJECTS' && (suggestions.developers?.length ?? 0) > 0;
+  const showDevelopersGroup = (activeMode === 'ALL' || activeMode === 'PROJECTS') && (suggestions.developers?.length ?? 0) > 0;
 
   const hasSuggestions =
     showProjectsGroup ||
@@ -619,6 +642,15 @@ export function MobileSearchSheet() {
           >
             Cancel
           </button>
+        </div>
+
+        {/* Mobile GPS Location Action directly below search input */}
+        <div className="mt-2.5">
+          <UseCurrentLocationAction
+            variant="mobile-row"
+            triggerContext="SEARCH_BAR"
+            onLocationResolved={(outcome) => executeNearbySearch(outcome.mode)}
+          />
         </div>
 
         {/* Discovery Mode Tabs */}
@@ -829,11 +861,13 @@ export function MobileSearchSheet() {
           <Search className="w-4 h-4" />
           <span>
             Search{' '}
-            {activeMode === 'PROJECTS'
-              ? 'Projects'
-              : activeMode === 'BUY'
-                ? 'Resale Homes'
-                : 'Rental Homes'}
+            {activeMode === 'ALL'
+              ? 'Properties'
+              : activeMode === 'PROJECTS'
+                ? 'Projects'
+                : activeMode === 'BUY'
+                  ? 'Resale Homes'
+                  : 'Rental Homes'}
           </span>
         </button>
       </div>

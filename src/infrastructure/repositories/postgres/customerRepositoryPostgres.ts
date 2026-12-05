@@ -1,4 +1,4 @@
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { eq, and, desc, sql, inArray } from 'drizzle-orm';
 import { getDbReady } from '../../../db/client.ts';
 import {
   customers,
@@ -374,6 +374,17 @@ export class CustomerRepositoryPostgres implements CustomerRepository {
     const db = await getDbReady();
     if (!db) return false;
 
+    // Clear precise GPS coordinates & active sharing flags before deleting the customer
+    // (ON DELETE SET NULL on FKs would otherwise leave orphaned precise GPS coordinates).
+    try {
+      const { locationIntelligenceRepository } = await import(
+        '../../../domain/locationIntelligence/repositories/locationIntelligenceRepository.ts'
+      );
+      await locationIntelligenceRepository.purgePreciseLocationForCustomer(id);
+    } catch {
+      // Non-fatal if location tables are not yet migrated
+    }
+
     const res = await db
       .delete(customers)
       .where(eq(customers.id, id))
@@ -453,6 +464,20 @@ export class SavedItemRepositoryPostgres implements SavedItemRepository {
       .select()
       .from(savedItems)
       .where(and(...conditions))
+      .orderBy(desc(savedItems.createdAt));
+
+    return rows.map((r) => this.mapSavedItem(r));
+  }
+
+  async listByCustomerIds(customerIds: string[]): Promise<SavedItem[]> {
+    if (customerIds.length === 0) return [];
+    const db = await getDbReady();
+    if (!db) return [];
+
+    const rows = await db
+      .select()
+      .from(savedItems)
+      .where(inArray(savedItems.customerId, customerIds))
       .orderBy(desc(savedItems.createdAt));
 
     return rows.map((r) => this.mapSavedItem(r));
@@ -588,6 +613,20 @@ export class RecentlyViewedRepositoryPostgres implements RecentlyViewedRepositor
     return rows.map((r) => this.mapRecentlyViewed(r));
   }
 
+  async listByCustomerIds(customerIds: string[]): Promise<RecentlyViewed[]> {
+    if (customerIds.length === 0) return [];
+    const db = await getDbReady();
+    if (!db) return [];
+
+    const rows = await db
+      .select()
+      .from(recentlyViewed)
+      .where(inArray(recentlyViewed.customerId, customerIds))
+      .orderBy(desc(recentlyViewed.lastViewedAt));
+
+    return rows.map((r) => this.mapRecentlyViewed(r));
+  }
+
   async recordView(
     customerId: string,
     resourceType: SavedItemResourceType,
@@ -686,6 +725,19 @@ export class CustomerPreferenceRepositoryPostgres implements CustomerPreferenceR
       .limit(1);
 
     return row ? this.mapPreferences(row) : null;
+  }
+
+  async findByCustomerIds(customerIds: string[]): Promise<CustomerPreferences[]> {
+    if (customerIds.length === 0) return [];
+    const db = await getDbReady();
+    if (!db) return [];
+
+    const rows = await db
+      .select()
+      .from(customerPreferences)
+      .where(inArray(customerPreferences.customerId, customerIds));
+
+    return rows.map((r) => this.mapPreferences(r));
   }
 
   async upsert(
@@ -815,6 +867,17 @@ export class ProjectWatchRepositoryPostgres implements ProjectWatchRepository {
     return rows.map(r => this.mapWatch(r));
   }
 
+  async listByCustomerIds(customerIds: string[]): Promise<ProjectWatch[]> {
+    if (customerIds.length === 0) return [];
+    const db = await getDbReady();
+    if (!db) return [];
+    const rows = await db
+      .select()
+      .from(projectWatchlists)
+      .where(inArray(projectWatchlists.customerId, customerIds));
+    return rows.map(r => this.mapWatch(r));
+  }
+
   async listByProject(projectId: string): Promise<ProjectWatch[]> {
     const db = await getDbReady();
     if (!db) return [];
@@ -917,6 +980,17 @@ export class LocationWatchRepositoryPostgres implements LocationWatchRepository 
     const db = await getDbReady();
     if (!db) return [];
     const rows = await db.select().from(locationWatchlists).where(eq(locationWatchlists.customerId, customerId));
+    return rows.map(r => this.mapWatch(r));
+  }
+
+  async listByCustomerIds(customerIds: string[]): Promise<LocationWatch[]> {
+    if (customerIds.length === 0) return [];
+    const db = await getDbReady();
+    if (!db) return [];
+    const rows = await db
+      .select()
+      .from(locationWatchlists)
+      .where(inArray(locationWatchlists.customerId, customerIds));
     return rows.map(r => this.mapWatch(r));
   }
 

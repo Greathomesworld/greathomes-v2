@@ -247,7 +247,13 @@ export default async function RentalListingDetailPage({ params }: PageProps) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: safeJsonLd(structuredData) }}
       />
-      <RecentlyViewedTracker resourceType="RENTAL_LISTING" resourceId={listing.id} />
+      <RecentlyViewedTracker
+        resourceType="RENTAL_LISTING"
+        resourceId={listing.id}
+        resourceSlug={listing.slug}
+        resourceTitle={listing.title}
+        locationName={listing.location?.name || listing.customLocalityDisplay || undefined}
+      />
       <PropertyDetailLayout listing={listing} discovery={discovery} />
     </>
   );

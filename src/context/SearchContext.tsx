@@ -1,9 +1,31 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useMemo,
+  ReactNode,
+} from 'react';
 import { useRouter } from 'next/navigation';
+import { searchParser } from '@/src/domain/search/searchParser';
+import type { SearchIntent } from '@/src/domain/search/searchIntent';
+import { useVisitorTelemetry } from '@/src/components/telemetry/VisitorTelemetryProvider';
+import {
+  BROWSER_HISTORY_CLEARED_EVENT,
+  isClientPrivacyOptedOut,
+  readRecentSearchesFromStorage,
+  writeRecentSearchesToStorage,
+} from '@/src/lib/browserDiscoveryStorage';
+import {
+  buildDirectSearchTelemetryPayload,
+  type DirectSearchMatchedEntity,
+} from '@/src/domain/visitorIntelligence/searchTelemetry';
 
-export type SearchDiscoveryMode = 'PROJECTS' | 'BUY' | 'RENT';
+export type SearchDiscoveryMode = 'ALL' | 'PROJECTS' | 'BUY' | 'RENT';
 
 export interface SuggestionItem {
   id: string;
@@ -39,6 +61,17 @@ export const BHK_OPTIONS = [
   { label: '5+ BHK', value: '5' },
 ];
 
+export const PROPERTY_TYPE_OPTIONS = [
+  { label: 'All Residential', value: '' },
+  { label: 'Apartment', value: 'APARTMENT' },
+  { label: 'Villa', value: 'VILLA' },
+  { label: 'Penthouse', value: 'PENTHOUSE' },
+  { label: 'Duplex', value: 'DUPLEX' },
+  { label: 'Independent House', value: 'INDEPENDENT_HOUSE' },
+  { label: 'Studio', value: 'STUDIO' },
+  { label: 'Plot', value: 'PLOT' },
+];
+
 export const BUY_BUDGET_OPTIONS: BudgetOption[] = [
   { label: 'Any Budget', min: '', max: '' },
   { label: 'Under ₹50 L', min: '', max: '5000000' },
@@ -57,26 +90,179 @@ export const RENT_BUDGET_OPTIONS: BudgetOption[] = [
   { label: 'Above ₹1.5 L', min: '150000', max: '' },
 ];
 
+/**
+ * Pure helper to resolve a universal or mode-scoped search submission into its destination URL
+ * using the existing SearchParser intent analysis and live suggestion matches.
+ */
+export function resolveUniversalSearchDestination(options: {
+  query: string;
+  mode: SearchDiscoveryMode;
+  selectedBhk?: string;
+  selectedPropertyType?: string;
+  budgetMin?: string;
+  budgetMax?: string;
+  suggestions?: SuggestionsGrouped;
+}): {
+  href: string;
+  resolvedMode: SearchDiscoveryMode;
+  intent: SearchIntent;
+  matchedEntity?: DirectSearchMatchedEntity;
+} {
+  const searchTerm = options.query.trim();
+  const intent = searchParser.parse(searchTerm, options.mode);
+
+  // 1. Direct entity match when submitting an exact project, developer, or locality in universal mode
+  if (
+    options.mode === 'ALL' &&
+    searchTerm &&
+    !options.selectedBhk &&
+    !options.selectedPropertyType &&
+    !options.budgetMin &&
+    !options.budgetMax &&
+    options.suggestions
+  ) {
+    const lower = searchTerm.toLowerCase();
+    const exactProject = options.suggestions.projects?.find(
+      (p) => p.title.toLowerCase() === lower
+    );
+    if (exactProject) {
+      return {
+        href: exactProject.url,
+        resolvedMode: 'PROJECTS',
+        intent,
+        matchedEntity: {
+          type: 'PROJECT',
+          id: exactProject.id,
+          slug: exactProject.slug,
+          title: exactProject.title,
+        },
+      };
+    }
+
+    const exactDeveloper = options.suggestions.developers?.find(
+      (d) =>
+        d.title.toLowerCase() === lower ||
+        (intent.developerQuery &&
+          lower === `projects by ${d.title.toLowerCase()}`)
+    );
+    if (exactDeveloper && intent.transactionIntent !== 'BUY' && intent.transactionIntent !== 'RENT') {
+      return {
+        href: exactDeveloper.url,
+        resolvedMode: 'PROJECTS',
+        intent,
+        matchedEntity: {
+          type: 'DEVELOPER',
+          id: exactDeveloper.id,
+          slug: exactDeveloper.slug,
+          title: exactDeveloper.title,
+        },
+      };
+    }
+
+    const isPureLocationQuery =
+      intent.transactionIntent === 'UNKNOWN' &&
+      intent.bhk.length === 0 &&
+      !intent.bhkMin &&
+      !intent.budgetMin &&
+      !intent.budgetMax &&
+      intent.propertyTypes.length === 0 &&
+      !intent.developerQuery &&
+      !intent.projectQuery;
+
+    if (isPureLocationQuery) {
+      const exactLocation = options.suggestions.locations?.find(
+        (l) => l.title.toLowerCase() === lower
+      );
+      if (exactLocation && exactLocation.slug) {
+        return {
+          href: `/locations/${encodeURIComponent(exactLocation.slug)}`,
+          resolvedMode: 'ALL',
+          intent,
+          matchedEntity: {
+            type: 'LOCATION',
+            id: exactLocation.id,
+            slug: exactLocation.slug,
+            title: exactLocation.title,
+          },
+        };
+      }
+    }
+  }
+
+  // 2. Determine resolved discovery route from explicit mode or parsed natural-language intent
+  const effectiveMode: SearchDiscoveryMode =
+    options.mode !== 'ALL'
+      ? options.mode
+      : intent.mode === 'RENT'
+        ? 'RENT'
+        : intent.mode === 'BUY'
+          ? 'BUY'
+          : 'PROJECTS';
+
+  const params = new URLSearchParams();
+  if (searchTerm) {
+    params.set('q', searchTerm);
+  }
+
+  const effectiveBhk =
+    options.selectedBhk ||
+    (intent.bhk.length === 1 ? String(intent.bhk[0]) : '');
+  if (effectiveBhk) {
+    params.set('bhk', effectiveBhk);
+  }
+
+  const parsedTypology = intent.propertyTypes.find((t) => t !== 'FLAT') || '';
+  const effectivePropertyType = options.selectedPropertyType || parsedTypology;
+  if (effectivePropertyType) {
+    params.set('propertyType', effectivePropertyType);
+  }
+
+  const effectiveMin =
+    options.budgetMin || (intent.budgetMin ? String(intent.budgetMin) : '');
+  const effectiveMax =
+    options.budgetMax || (intent.budgetMax ? String(intent.budgetMax) : '');
+
+  if (effectiveMin) {
+    params.set('minPrice', effectiveMin);
+  }
+  if (effectiveMax) {
+    params.set('maxPrice', effectiveMax);
+  }
+
+  let basePath = '/projects';
+  if (effectiveMode === 'BUY') {
+    basePath = '/buy';
+    params.set('inventoryType', 'RESALE');
+  } else if (effectiveMode === 'RENT') {
+    basePath = '/rent';
+  }
+
+  const queryString = params.toString();
+  return {
+    href: queryString ? `${basePath}?${queryString}` : basePath,
+    resolvedMode: effectiveMode,
+    intent,
+  };
+}
+
 interface SearchContextValue {
-  // Shared state
   activeMode: SearchDiscoveryMode;
   setActiveMode: (mode: SearchDiscoveryMode) => void;
   query: string;
   setQuery: (q: string) => void;
+  parsedIntent: SearchIntent;
   selectedBhk: string;
   setSelectedBhk: (bhk: string) => void;
+  selectedPropertyType: string;
+  setSelectedPropertyType: (propertyType: string) => void;
   selectedBudgetIndex: number;
   setSelectedBudgetIndex: (idx: number) => void;
   currentBudgetOptions: BudgetOption[];
-
-  // Suggestions & loading
   suggestions: SuggestionsGrouped;
   loading: boolean;
   activeSuggestionsList: SuggestionItem[];
   highlightedIndex: number;
   setHighlightedIndex: (idx: number | ((prev: number) => number)) => void;
-
-  // Overlays & UI
   isDropdownOpen: boolean;
   setIsDropdownOpen: (open: boolean) => void;
   isMobileSheetOpen: boolean;
@@ -87,20 +273,16 @@ interface SearchContextValue {
   closeSearchModal: () => void;
   isStickyVisible: boolean;
   setIsStickyVisible: (visible: boolean) => void;
-
-  // Recent searches
   recentSearches: string[];
   deleteRecentSearch: (term: string) => void;
   clearAllRecentSearches: () => void;
-
-  // Actions
-  executeSearch: (overrideQuery?: string) => void;
+  executeSearch: (overrideQuery?: string, overrideMode?: SearchDiscoveryMode) => void;
+  executeNearbySearch: (locationMode?: 'GPS' | 'APPROXIMATE') => void;
   selectSuggestion: (item: SuggestionItem) => void;
 }
 
 const SearchContext = createContext<SearchContextValue | null>(null);
 
-// In-memory bounded client-side cache (max ~50 entries)
 const SUGGESTIONS_CACHE = new Map<string, SuggestionsGrouped>();
 const MAX_CACHE_ENTRIES = 50;
 
@@ -114,10 +296,12 @@ function setCachedSuggestions(key: string, data: SuggestionsGrouped) {
 
 export function SearchProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const { optedOut, trackEvent, markSearchNavigationAttributed } = useVisitorTelemetry();
 
-  const [activeMode, setActiveModeState] = useState<SearchDiscoveryMode>('PROJECTS');
+  const [activeMode, setActiveModeState] = useState<SearchDiscoveryMode>('ALL');
   const [query, setQueryState] = useState('');
   const [selectedBhk, setSelectedBhk] = useState('');
+  const [selectedPropertyType, setSelectedPropertyType] = useState('');
   const [selectedBudgetIndex, setSelectedBudgetIndex] = useState(0);
 
   const [suggestions, setSuggestions] = useState<SuggestionsGrouped>({
@@ -137,13 +321,25 @@ export function SearchProvider({ children }: { children: ReactNode }) {
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
-  const currentBudgetOptions = activeMode === 'RENT' ? RENT_BUDGET_OPTIONS : BUY_BUDGET_OPTIONS;
+  const parsedIntent = useMemo(
+    () => searchParser.parse(query, activeMode),
+    [query, activeMode]
+  );
+
+  const currentBudgetOptions =
+    activeMode === 'RENT' || (activeMode === 'ALL' && parsedIntent.mode === 'RENT')
+      ? RENT_BUDGET_OPTIONS
+      : BUY_BUDGET_OPTIONS;
 
   const openSearchModal = useCallback((initialMode?: SearchDiscoveryMode) => {
     if (initialMode) {
       setActiveModeState(initialMode);
       setSelectedBudgetIndex(0);
     }
+    // The search modal must always open with an empty input — the homepage ticker
+    // is strictly an animated placeholder and is never copied into the query.
+    setQueryState('');
+    setHighlightedIndex(-1);
     setIsDropdownOpen(false);
     setIsMobileSheetOpen(false);
     setIsSearchModalOpen(true);
@@ -151,10 +347,10 @@ export function SearchProvider({ children }: { children: ReactNode }) {
 
   const closeSearchModal = useCallback(() => {
     setIsSearchModalOpen(false);
+    setQueryState('');
     setHighlightedIndex(-1);
   }, []);
 
-  // Correction 1: Global keyboard shortcuts (Ctrl+K, Cmd+K, and '/' when not inside editable fields)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement;
@@ -165,21 +361,22 @@ export function SearchProvider({ children }: { children: ReactNode }) {
           activeEl.tagName === 'SELECT' ||
           (activeEl as HTMLElement).isContentEditable);
 
-      // Ctrl+K (Windows/Linux) or Cmd+K (macOS)
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
-        setIsSearchModalOpen((prev) => !prev);
+        if (isSearchModalOpen) {
+          closeSearchModal();
+        } else {
+          openSearchModal('ALL');
+        }
         return;
       }
 
-      // '/' only when focus is NOT inside an editable control
       if (e.key === '/' && !isEditable && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        setIsSearchModalOpen(true);
+        openSearchModal('ALL');
         return;
       }
 
-      // Escape key closes search modal if open
       if (e.key === 'Escape' && isSearchModalOpen) {
         e.preventDefault();
         closeSearchModal();
@@ -188,24 +385,25 @@ export function SearchProvider({ children }: { children: ReactNode }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isSearchModalOpen, closeSearchModal]);
+  }, [isSearchModalOpen, openSearchModal, closeSearchModal]);
 
-  // Load recent searches from localStorage
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('gh_recent_searches');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          setRecentSearches(parsed.slice(0, 5));
-        }
-      }
-    } catch {}
-  }, []);
+    if (optedOut || isClientPrivacyOptedOut()) {
+      setRecentSearches([]);
+    } else {
+      setRecentSearches(readRecentSearchesFromStorage(false));
+    }
+
+    const handleCleared = () => {
+      setRecentSearches([]);
+    };
+    window.addEventListener(BROWSER_HISTORY_CLEARED_EVENT, handleCleared);
+    return () => window.removeEventListener(BROWSER_HISTORY_CLEARED_EVENT, handleCleared);
+  }, [optedOut]);
 
   const setActiveMode = useCallback((mode: SearchDiscoveryMode) => {
     setActiveModeState(mode);
-    setSelectedBudgetIndex(0); // reset budget scale on mode change
+    setSelectedBudgetIndex(0);
     setHighlightedIndex(-1);
   }, []);
 
@@ -214,15 +412,16 @@ export function SearchProvider({ children }: { children: ReactNode }) {
     setHighlightedIndex(-1);
   }, []);
 
-  const deleteRecentSearch = useCallback((term: string) => {
-    setRecentSearches((prev) => {
-      const updated = prev.filter((s) => s !== term);
-      try {
-        localStorage.setItem('gh_recent_searches', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
-  }, []);
+  const deleteRecentSearch = useCallback(
+    (term: string) => {
+      setRecentSearches((prev) => {
+        const updated = prev.filter((s) => s !== term);
+        writeRecentSearchesToStorage(updated, optedOut);
+        return updated;
+      });
+    },
+    [optedOut]
+  );
 
   const clearAllRecentSearches = useCallback(() => {
     setRecentSearches([]);
@@ -231,28 +430,26 @@ export function SearchProvider({ children }: { children: ReactNode }) {
     } catch {}
   }, []);
 
-  // Compute active ordered suggestions list for keyboard navigation and screen readers
-  const activeSuggestionsList: SuggestionItem[] = React.useMemo(() => {
+  const activeSuggestionsList: SuggestionItem[] = useMemo(() => {
     const list: SuggestionItem[] = [];
-    if (activeMode === 'PROJECTS' && suggestions.projects?.length) {
+    if ((activeMode === 'ALL' || activeMode === 'PROJECTS') && suggestions.projects?.length) {
       list.push(...suggestions.projects);
     }
-    if (activeMode === 'BUY' && suggestions.resales?.length) {
+    if ((activeMode === 'ALL' || activeMode === 'BUY') && suggestions.resales?.length) {
       list.push(...suggestions.resales);
     }
-    if (activeMode === 'RENT' && suggestions.rentals?.length) {
+    if ((activeMode === 'ALL' || activeMode === 'RENT') && suggestions.rentals?.length) {
       list.push(...suggestions.rentals);
     }
     if (suggestions.locations?.length) {
       list.push(...suggestions.locations);
     }
-    if (activeMode === 'PROJECTS' && suggestions.developers?.length) {
+    if ((activeMode === 'ALL' || activeMode === 'PROJECTS') && suggestions.developers?.length) {
       list.push(...suggestions.developers);
     }
     return list;
   }, [activeMode, suggestions]);
 
-  // Autocomplete fetch with AbortController and bounded client cache
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed || trimmed.length < 2) {
@@ -269,7 +466,6 @@ export function SearchProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    // Cancel previous in-flight request
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -306,83 +502,203 @@ export function SearchProvider({ children }: { children: ReactNode }) {
     };
   }, [query, activeMode]);
 
-  const executeSearch = useCallback((overrideQuery?: string) => {
-    const searchTerm = (overrideQuery !== undefined ? overrideQuery : query).trim();
+  const executeSearch = useCallback(
+    (overrideQuery?: string, overrideMode?: SearchDiscoveryMode) => {
+      const searchTerm = (overrideQuery !== undefined ? overrideQuery : query).trim();
+      const targetMode = overrideMode !== undefined ? overrideMode : activeMode;
 
-    if (searchTerm) {
-      setRecentSearches((prev) => {
-        const updated = [searchTerm, ...prev.filter((s) => s.toLowerCase() !== searchTerm.toLowerCase())].slice(0, 5);
-        try {
-          localStorage.setItem('gh_recent_searches', JSON.stringify(updated));
-        } catch {}
-        return updated;
-      });
-    }
-
-    setIsDropdownOpen(false);
-    setIsMobileSheetOpen(false);
-    setIsSearchModalOpen(false);
-    setHighlightedIndex(-1);
-
-    const params = new URLSearchParams();
-    if (searchTerm) {
-      params.append('q', searchTerm);
-    }
-    if (selectedBhk) {
-      params.append('bhk', selectedBhk);
-    }
-    const budget = currentBudgetOptions[selectedBudgetIndex];
-    if (budget?.min) {
-      params.append('minPrice', budget.min);
-    }
-    if (budget?.max) {
-      params.append('maxPrice', budget.max);
-    }
-
-    let basePath = '/projects';
-    if (activeMode === 'BUY') {
-      basePath = '/buy';
-      params.append('inventoryType', 'RESALE');
-    } else if (activeMode === 'RENT') {
-      basePath = '/rent';
-    }
-
-    const queryString = params.toString();
-    router.push(queryString ? `${basePath}?${queryString}` : basePath);
-  }, [query, selectedBhk, selectedBudgetIndex, currentBudgetOptions, activeMode, router]);
-
-  const selectSuggestion = useCallback((item: SuggestionItem) => {
-    setIsDropdownOpen(false);
-    setIsMobileSheetOpen(false);
-    setIsSearchModalOpen(false);
-    setHighlightedIndex(-1);
-
-    // Save recent search on suggestion select
-    const title = item.title;
-    if (title) {
-      setRecentSearches((prev) => {
-        const updated = [title, ...prev.filter((s) => s.toLowerCase() !== title.toLowerCase())].slice(0, 5);
-        try {
-          localStorage.setItem('gh_recent_searches', JSON.stringify(updated));
-        } catch {}
-        return updated;
-      });
-    }
-
-    if (item.type === 'LOCATION' && item.slug) {
-      if (activeMode === 'BUY') {
-        router.push(`/buy?inventoryType=RESALE&location=${encodeURIComponent(item.slug)}`);
-        return;
+      if (searchTerm && !optedOut && !isClientPrivacyOptedOut()) {
+        setRecentSearches((prev) => {
+          const updated = [
+            searchTerm,
+            ...prev.filter((s) => s.toLowerCase() !== searchTerm.toLowerCase()),
+          ].slice(0, 5);
+          writeRecentSearchesToStorage(updated, optedOut);
+          return updated;
+        });
       }
-      if (activeMode === 'RENT') {
-        router.push(`/rent?location=${encodeURIComponent(item.slug)}`);
-        return;
+
+      const budget = currentBudgetOptions[selectedBudgetIndex];
+      const { href, resolvedMode, intent, matchedEntity } = resolveUniversalSearchDestination({
+        query: searchTerm,
+        mode: targetMode,
+        selectedBhk,
+        selectedPropertyType,
+        budgetMin: budget?.min,
+        budgetMax: budget?.max,
+        suggestions,
+      });
+
+      const hasMeaningfulSearch = Boolean(
+        searchTerm ||
+          selectedBhk ||
+          selectedPropertyType ||
+          budget?.min ||
+          budget?.max ||
+          matchedEntity
+      );
+
+      if (hasMeaningfulSearch && !optedOut && !isClientPrivacyOptedOut()) {
+        const { attributedFilterKey, event } = buildDirectSearchTelemetryPayload({
+          href,
+          mode: targetMode,
+          resolvedMode,
+          rawQuery: searchTerm,
+          intent,
+          selectedBhk,
+          selectedPropertyType,
+          budgetMin: budget?.min,
+          budgetMax: budget?.max,
+          matchedEntity,
+          interaction: 'UNIVERSAL_SEARCH_SUBMITTED',
+        });
+        markSearchNavigationAttributed(attributedFilterKey);
+        void trackEvent(event);
       }
-    }
 
-    router.push(item.url);
-  }, [activeMode, router]);
+      setIsDropdownOpen(false);
+      setIsMobileSheetOpen(false);
+      setIsSearchModalOpen(false);
+      setQueryState('');
+      setHighlightedIndex(-1);
 
+      router.push(href);
+    },
+    [
+      query,
+      activeMode,
+      optedOut,
+      selectedBhk,
+      selectedPropertyType,
+      selectedBudgetIndex,
+      currentBudgetOptions,
+      suggestions,
+      router,
+      trackEvent,
+      markSearchNavigationAttributed,
+    ]
+  );
+
+  const executeNearbySearch = useCallback(
+    (locationMode: 'GPS' | 'APPROXIMATE' = 'GPS') => {
+      setIsDropdownOpen(false);
+      setIsMobileSheetOpen(false);
+      setIsSearchModalOpen(false);
+      setHighlightedIndex(-1);
+
+      const params = new URLSearchParams();
+      params.set('nearMe', locationMode === 'APPROXIMATE' ? 'approx' : 'true');
+      params.set('sort', 'NEAREST');
+
+      if (selectedBhk) {
+        params.set('bhk', selectedBhk);
+      }
+      if (selectedPropertyType) {
+        params.set('propertyType', selectedPropertyType);
+      }
+      const budget = currentBudgetOptions[selectedBudgetIndex];
+      if (budget?.min) {
+        params.set('minPrice', budget.min);
+      }
+      if (budget?.max) {
+        params.set('maxPrice', budget.max);
+      }
+
+      let basePath = '/nearby';
+      if (activeMode === 'PROJECTS') {
+        basePath = '/projects';
+      } else if (activeMode === 'BUY') {
+        basePath = '/buy';
+        params.set('inventoryType', 'RESALE');
+      } else if (activeMode === 'RENT') {
+        basePath = '/rent';
+      }
+
+      const targetUrl = `${basePath}?${params.toString()}`;
+      if (!optedOut && !isClientPrivacyOptedOut()) {
+        const { attributedFilterKey, event } = buildDirectSearchTelemetryPayload({
+          href: targetUrl,
+          mode: activeMode,
+          resolvedMode: activeMode,
+          selectedBhk,
+          selectedPropertyType,
+          budgetMin: budget?.min,
+          budgetMax: budget?.max,
+          nearMeMode: locationMode,
+          interaction: 'NEARBY_SEARCH_SUBMITTED',
+        });
+        markSearchNavigationAttributed(attributedFilterKey);
+        void trackEvent(event);
+      }
+
+      router.push(targetUrl);
+    },
+    [
+      selectedBhk,
+      selectedPropertyType,
+      selectedBudgetIndex,
+      currentBudgetOptions,
+      activeMode,
+      optedOut,
+      router,
+      trackEvent,
+      markSearchNavigationAttributed,
+    ]
+  );
+
+  const selectSuggestion = useCallback(
+    (item: SuggestionItem) => {
+      setIsDropdownOpen(false);
+      setIsMobileSheetOpen(false);
+      setIsSearchModalOpen(false);
+      setQueryState('');
+      setHighlightedIndex(-1);
+
+      const title = item.title;
+      const isPrivacyOptedOut = optedOut || isClientPrivacyOptedOut();
+      if (title && !isPrivacyOptedOut) {
+        setRecentSearches((prev) => {
+          const updated = [
+            title,
+            ...prev.filter((s) => s.toLowerCase() !== title.toLowerCase()),
+          ].slice(0, 5);
+          writeRecentSearchesToStorage(updated, optedOut);
+          return updated;
+        });
+      }
+
+      let targetUrl = item.url;
+      if (item.type === 'LOCATION' && item.slug) {
+        if (activeMode === 'BUY') {
+          targetUrl = `/buy?inventoryType=RESALE&location=${encodeURIComponent(item.slug)}`;
+        } else if (activeMode === 'RENT') {
+          targetUrl = `/rent?location=${encodeURIComponent(item.slug)}`;
+        } else if (activeMode === 'ALL') {
+          targetUrl = `/locations/${encodeURIComponent(item.slug)}`;
+        }
+      }
+
+      if (!isPrivacyOptedOut) {
+        const { attributedFilterKey, event } = buildDirectSearchTelemetryPayload({
+          href: targetUrl,
+          mode: activeMode,
+          rawQuery: title,
+          matchedEntity: {
+            type: item.type,
+            id: item.id,
+            slug: item.slug,
+            title: item.title,
+          },
+          interaction: 'MODAL_SUGGESTION_SELECTED',
+        });
+        markSearchNavigationAttributed(attributedFilterKey);
+        void trackEvent(event);
+      }
+
+      router.push(targetUrl);
+    },
+    [activeMode, optedOut, router, trackEvent, markSearchNavigationAttributed]
+  );
 
   return (
     <SearchContext.Provider
@@ -391,8 +707,11 @@ export function SearchProvider({ children }: { children: ReactNode }) {
         setActiveMode,
         query,
         setQuery,
+        parsedIntent,
         selectedBhk,
         setSelectedBhk,
+        selectedPropertyType,
+        setSelectedPropertyType,
         selectedBudgetIndex,
         setSelectedBudgetIndex,
         currentBudgetOptions,
@@ -415,6 +734,7 @@ export function SearchProvider({ children }: { children: ReactNode }) {
         deleteRecentSearch,
         clearAllRecentSearches,
         executeSearch,
+        executeNearbySearch,
         selectSuggestion,
       }}
     >
@@ -441,7 +761,7 @@ export function HighlightMatch({ text, query }: { text?: string; query?: string 
     <>
       {parts.map((part, i) =>
         part.toLowerCase() === trimmed.toLowerCase() ? (
-          <span key={i} className="text-[#E85D3F] font-bold">
+          <span key={i} className="text-[#FF5A1F] font-bold">
             {part}
           </span>
         ) : (

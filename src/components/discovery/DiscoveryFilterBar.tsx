@@ -5,6 +5,8 @@ import { usePathname } from 'next/navigation';
 import { SlidersHorizontal, X, ChevronDown, Loader2 } from 'lucide-react';
 import { ActiveFilterChips } from './ActiveFilterChips';
 import { useDiscoveryNavigation } from './DiscoveryNavigationContext';
+import { UseCurrentLocationAction } from '@/src/components/search/UseCurrentLocationAction';
+import type { CurrentLocationOutcome } from '@/src/components/location/LocationIntelligenceContext';
 
 interface LocationOption {
   id: string;
@@ -93,6 +95,13 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
 
   // Active parameter values from optimistic URL state
   const activeLocation = activeSearchParams.get('location') || '';
+  const activeNearMeRaw = (activeSearchParams.get('nearMe') || '').toLowerCase();
+  const isNearMeActive =
+    activeNearMeRaw === 'true' ||
+    activeNearMeRaw === '1' ||
+    activeNearMeRaw === 'gps' ||
+    activeNearMeRaw === 'approx';
+  const activeSort = (activeSearchParams.get('sort') || '').toUpperCase();
   const activeBhk = activeSearchParams.get('bedroomCount') || activeSearchParams.get('bhk') || '';
   const activeType = activeSearchParams.get('propertyType') || activeSearchParams.get('typology') || '';
   const activeMinPrice = activeSearchParams.get('minPrice') || '';
@@ -110,6 +119,7 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
   const [draftInventory, setDraftInventory] = useState(activeInventory);
   const [draftFurnishing, setDraftFurnishing] = useState(activeFurnishing);
   const [draftStage, setDraftStage] = useState(activeStage);
+  const [draftSort, setDraftSort] = useState(activeSort);
 
   // Synchronize draft state when drawer opens or URL params change
   useEffect(() => {
@@ -121,7 +131,8 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
     setDraftInventory(activeInventory);
     setDraftFurnishing(activeFurnishing);
     setDraftStage(activeStage);
-  }, [activeLocation, activeBhk, activeType, activeMinPrice, activeMaxPrice, activeInventory, activeFurnishing, activeStage, mobileDrawerOpen]);
+    setDraftSort(activeSort);
+  }, [activeLocation, activeBhk, activeType, activeMinPrice, activeMaxPrice, activeInventory, activeFurnishing, activeStage, activeSort, mobileDrawerOpen]);
 
   const activeQuery = activeSearchParams.get('q') || activeSearchParams.get('query') || '';
 
@@ -129,6 +140,7 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
   let activeFilterCount = 0;
   if (activeQuery.trim()) activeFilterCount++;
   if (activeLocation) activeFilterCount++;
+  if (isNearMeActive) activeFilterCount++;
   if (activeBhk) activeFilterCount++;
   if (activeType) activeFilterCount++;
   if (activeMinPrice || activeMaxPrice) activeFilterCount++;
@@ -156,6 +168,17 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
     });
   };
 
+  // Explicit GPS / approximate nearby search handler — stays on current /buy, /rent, or /projects route
+  // and preserves all active BHK, budget, property type, furnishing, and stage filters.
+  const handleLocationResolved = (outcome: CurrentLocationOutcome) => {
+    setMobileDrawerOpen(false);
+    updateUrlParam({
+      nearMe: outcome.mode === 'APPROXIMATE' ? 'approx' : 'true',
+      sort: 'NEAREST',
+      location: null,
+    });
+  };
+
   // Helper to apply all draft mobile filters
   const applyMobileFilters = () => {
     const params = new URLSearchParams(activeSearch);
@@ -167,6 +190,13 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
     };
 
     setOrDelete('location', draftLocation);
+    if (draftLocation) {
+      params.delete('nearMe');
+      params.delete('radiusKm');
+      if ((params.get('sort') || '').toUpperCase() === 'NEAREST') {
+        params.delete('sort');
+      }
+    }
     setOrDelete('bedroomCount', draftBhk);
     params.delete('bhk'); // remove duplicate if any
     setOrDelete('propertyType', draftType);
@@ -177,6 +207,11 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
     setOrDelete('furnishing', draftFurnishing);
     setOrDelete('stage', draftStage);
     params.delete('status'); // clean legacy param
+    if (draftSort) {
+      params.set('sort', draftSort);
+    } else if (!params.get('nearMe')) {
+      params.delete('sort');
+    }
 
     setMobileDrawerOpen(false);
     const qs = params.toString();
@@ -196,6 +231,7 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
     setDraftInventory('');
     setDraftFurnishing('');
     setDraftStage('');
+    setDraftSort('');
   };
 
   // Escape key closes mobile modal
@@ -271,10 +307,17 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
             id="filter-location-select"
             aria-label="Location"
             value={activeLocation}
-            onChange={(e) => updateUrlParam({ location: e.target.value })}
+            onChange={(e) =>
+              updateUrlParam({
+                location: e.target.value,
+                nearMe: null,
+                radiusKm: null,
+                sort: activeSort === 'NEAREST' ? null : activeSort || null,
+              })
+            }
             className="w-full appearance-none bg-[#FAFAF8] border border-[rgba(17,17,17,0.1)] rounded-lg pl-3 pr-8 py-2 text-xs font-medium text-[#111111] focus:outline-hidden focus:ring-1 focus:ring-[#111111] cursor-pointer"
           >
-            <option value="">All Locations</option>
+            <option value="">{isNearMeActive ? 'Near current location (Switch…)' : 'All Locations'}</option>
             {availableLocations.map(loc => (
               <option key={loc.id} value={loc.slug}>
                 {loc.name}
@@ -385,6 +428,33 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
             <ChevronDown className="w-3.5 h-3.5 text-neutral-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
         )}
+        {/* Sort Dropdown */}
+        <div className="relative min-w-[140px]">
+          <select
+            id="filter-sort-select"
+            aria-label="Sort by"
+            value={activeSort || (isNearMeActive ? 'NEAREST' : '')}
+            onChange={(e) => updateUrlParam({ sort: e.target.value || null })}
+            className="w-full appearance-none bg-[#FAFAF8] border border-[rgba(17,17,17,0.1)] rounded-lg pl-3 pr-8 py-2 text-xs font-medium text-[#111111] focus:outline-hidden focus:ring-1 focus:ring-[#111111] cursor-pointer"
+          >
+            {isNearMeActive && <option value="NEAREST">Nearest first</option>}
+            <option value="">Recommended</option>
+            <option value="PRICE_ASC">Price: Low to High</option>
+            <option value="PRICE_DESC">Price: High to Low</option>
+            <option value="NEWEST">Newest</option>
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-neutral-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        </div>
+
+        {/* Explicit GPS Proximity Discovery */}
+        <div className="ml-auto">
+          <UseCurrentLocationAction
+            variant="filter-btn"
+            triggerContext="DISCOVERY_FILTER"
+            isNearMeActive={isNearMeActive}
+            onLocationResolved={handleLocationResolved}
+          />
+        </div>
       </div>
 
       {/* 3. Mobile Filter Trigger Button */}
@@ -413,6 +483,13 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
             </span>
           )}
         </button>
+        <UseCurrentLocationAction
+          variant="filter-btn"
+          triggerContext="DISCOVERY_FILTER"
+          isNearMeActive={isNearMeActive}
+          onLocationResolved={handleLocationResolved}
+          className="min-h-[44px] rounded-xl px-3.5"
+        />
       </div>
 
       {/* 4. Active Filter Chips Row */}
@@ -504,6 +581,14 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
                     ))}
                   </select>
                   <ChevronDown className="w-4 h-4 text-neutral-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+                <div className="mt-2.5">
+                  <UseCurrentLocationAction
+                    variant="mobile-row"
+                    triggerContext="DISCOVERY_FILTER"
+                    isNearMeActive={isNearMeActive}
+                    onLocationResolved={handleLocationResolved}
+                  />
                 </div>
               </div>
 
@@ -629,6 +714,27 @@ export function DiscoveryFilterBar({ mode, availableLocations = [] }: DiscoveryF
                   </div>
                 </div>
               )}
+
+              {/* Sort Order */}
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-neutral-500 mb-2">
+                  Sort Results
+                </label>
+                <div className="relative">
+                  <select
+                    value={draftSort}
+                    onChange={(e) => setDraftSort(e.target.value)}
+                    className="w-full min-h-[44px] appearance-none bg-[#FAFAF8] border border-[rgba(17,17,17,0.15)] rounded-lg pl-3 pr-8 py-2.5 text-sm font-medium text-[#111111]"
+                  >
+                    {isNearMeActive && <option value="NEAREST">Nearest first</option>}
+                    <option value="">Recommended</option>
+                    <option value="PRICE_ASC">Price: Low to High</option>
+                    <option value="PRICE_DESC">Price: High to Low</option>
+                    <option value="NEWEST">Newest</option>
+                  </select>
+                  <ChevronDown className="w-4 h-4 text-neutral-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+              </div>
             </div>
 
             {/* Footer Actions */}

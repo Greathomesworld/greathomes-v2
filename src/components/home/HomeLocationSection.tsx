@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
+import { FindPropertiesNearMeButton } from '@/src/components/location/FindPropertiesNearMeButton';
 
 export interface HomeLocationCardData {
   id: string;
@@ -91,6 +92,11 @@ export function HomeLocationSection({ locations = [] }: HomeLocationSectionProps
                 </button>
               </div>
             )}
+
+            <FindPropertiesNearMeButton
+              variant="outline"
+              triggerContext="FIND_NEAR_ME"
+            />
 
             <Link
               href="/locations"

@@ -55,6 +55,13 @@ export interface ProjectRepository {
   }): Promise<ProjectEnquiryContext | null>;
   findAll(): Promise<Project[]>;
   list(filter?: ProjectFilterOptions): Promise<Project[]>;
+  findPublishedForNearby?(params: {
+    minLat: number;
+    maxLat: number;
+    minLng: number;
+    maxLng: number;
+    fallbackLocationIds: string[];
+  }): Promise<Project[]>;
   findByDeveloperId(developerId: string): Promise<Project[]>;
   findByDeveloperIds(developerIds: string[]): Promise<Project[]>;
   findByLocationId(locationId: string): Promise<Project[]>;

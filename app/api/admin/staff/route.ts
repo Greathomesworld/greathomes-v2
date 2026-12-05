@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import {
+  verifyStaffCapability,
+  requireAnyCapability,
+  hasCapability,
+} from '@/src/domain/auth/capabilities';
 import {
   staffService,
   ValidationError,
@@ -10,8 +14,8 @@ import { ensureSeedData } from '@/src/infrastructure/seed';
 import { auditService } from '@/src/domain/audit/auditService';
 
 export async function GET(req: NextRequest) {
-  const auth = await verifyStaffCapability(req, 'staff.read');
-  if (!auth.authorized) {
+  const auth = await requireAnyCapability(req, ['staff.read', 'enquiry.assign']);
+  if (!auth.authorized || !auth.role) {
     return NextResponse.json(
       { error: 'FORBIDDEN', message: auth.error || 'Unauthorized' },
       { status: auth.statusCode || 401 }
@@ -20,19 +24,22 @@ export async function GET(req: NextRequest) {
 
   try {
     await ensureSeedData();
+    const canReadFullDirectory = hasCapability(auth.role, 'staff.read');
     const { searchParams } = req.nextUrl;
     const search = searchParams.get('search') || undefined;
     const role = (searchParams.get('role') as any) || undefined;
     const enabledParam = searchParams.get('enabled');
-    const enabled = enabledParam !== null && enabledParam !== undefined
-      ? enabledParam === 'true'
-        ? true
-        : enabledParam === 'false'
-        ? false
-        : 'ALL'
-      : undefined;
+    const enabled = canReadFullDirectory
+      ? enabledParam !== null && enabledParam !== undefined
+        ? enabledParam === 'true'
+          ? true
+          : enabledParam === 'false'
+          ? false
+          : 'ALL'
+        : undefined
+      : true;
     const page = parseInt(searchParams.get('page') || '1', 10);
-    const limit = parseInt(searchParams.get('limit') || '50', 10);
+    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50', 10)));
 
     const result = await staffService.listStaff({
       search,
@@ -41,6 +48,21 @@ export async function GET(req: NextRequest) {
       page,
       limit,
     });
+
+    if (!canReadFullDirectory) {
+      return NextResponse.json({
+        data: result.items.map((item) => ({
+          id: item.id,
+          name: item.name,
+          role: item.role,
+          enabled: item.enabled,
+        })),
+        total: result.total,
+        page,
+        limit,
+        totalPages: Math.ceil(result.total / limit),
+      });
+    }
 
     const activeSuperAdminCount = await staffService.countActiveSuperAdmins();
 

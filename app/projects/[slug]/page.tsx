@@ -290,7 +290,13 @@ export default async function ProjectDetailPage(
         </div>
       </div>
 
-      <RecentlyViewedTracker resourceType="PROJECT" resourceId={project.id} />
+      <RecentlyViewedTracker
+        resourceType="PROJECT"
+        resourceId={project.id}
+        resourceSlug={project.slug}
+        resourceTitle={project.name}
+        locationName={project.location?.name}
+      />
 
       {/* Flagship Desktop & Mobile Layout Container */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-2 pb-36 md:pb-24 lg:pb-16">

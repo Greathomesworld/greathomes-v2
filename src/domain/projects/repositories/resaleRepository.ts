@@ -17,6 +17,7 @@ export type ResaleSortOption = 'newest' | 'price_asc' | 'price_desc' | 'area_des
 
 export interface ResaleFilterOptions {
   projectId?: string;
+  locationIds?: string[];
   propertyType?: string;
   lifecycleStatus?: string;
   verificationStatus?: string;
@@ -58,6 +59,7 @@ function isEligibleResaleEntity(l: ResaleListing): boolean {
 
 export interface ResaleListingRepository {
   findById(id: string): Promise<ResaleListing | null>;
+  findByIds(ids: string[]): Promise<ResaleListing[]>;
   findBySlug(slug: string): Promise<ResaleListing | null>;
   findBySlugOrId(identifier: string): Promise<ResaleListing | null>;
   findByProjectId(projectId: string): Promise<ResaleListing[]>;
@@ -134,6 +136,12 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
     return this.listings.find(l => l.id === id) || null;
   }
 
+  async findByIds(ids: string[]): Promise<ResaleListing[]> {
+    const valid = new Set(ids.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean));
+    if (valid.size === 0) return [];
+    return this.listings.filter((l) => valid.has(l.id));
+  }
+
   async findBySlug(slug: string): Promise<ResaleListing | null> {
     return this.listings.find(l => l.slug === slug) || null;
   }
@@ -160,6 +168,11 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
     if (filter) {
       if (filter.projectId) {
         result = result.filter(l => l.projectId === filter.projectId);
+      }
+      if (filter.locationIds !== undefined) {
+        const locSet = new Set(filter.locationIds.filter(Boolean));
+        if (locSet.size === 0) return [];
+        result = result.filter(l => Boolean(l.locationId && locSet.has(l.locationId)));
       }
       if (filter.onlyEligiblePublic) {
         result = result.filter(isEligibleResaleEntity);
@@ -462,6 +475,9 @@ export class GuardedResaleListingRepository implements ResaleListingRepository {
 
   findById(id: string): Promise<ResaleListing | null> {
     return this.resolveDelegate().findById(id);
+  }
+  findByIds(ids: string[]): Promise<ResaleListing[]> {
+    return this.resolveDelegate().findByIds(ids);
   }
   findBySlug(slug: string): Promise<ResaleListing | null> {
     return this.resolveDelegate().findBySlug(slug);

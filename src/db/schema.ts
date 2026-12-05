@@ -1,4 +1,4 @@
-import { pgTable, serial, text, timestamp, uuid, pgEnum, decimal, boolean, integer, index, uniqueIndex, unique, foreignKey, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, serial, text, timestamp, uuid, pgEnum, decimal, boolean, integer, index, uniqueIndex, unique, foreignKey, check, jsonb } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 // Enums
@@ -480,6 +480,11 @@ export const enquiries = pgTable('enquiries', {
   index('idx_enquiries_project_id').on(table.projectId),
   index('idx_enquiries_listing_id').on(table.listingId),
   index('idx_enquiries_next_follow_up_at').on(table.nextFollowUpAt),
+  index('idx_enquiries_assigned_status_created').on(
+    table.assignedTo,
+    table.status,
+    table.createdAt.desc()
+  ),
   uniqueIndex('uq_enquiries_idempotency_key').on(table.idempotencyKey).where(sql`${table.idempotencyKey} IS NOT NULL`),
 ]);
 
@@ -836,6 +841,7 @@ export const siteVisits = pgTable('site_visits', {
   index('idx_site_visits_status').on(table.status),
   index('idx_site_visits_date').on(table.preferredDate),
   index('idx_site_visits_created').on(table.createdAt),
+  index('idx_site_visits_assigned_status').on(table.assignedTo, table.status),
   uniqueIndex('uq_site_visits_active_enquiry_slot')
     .on(table.enquiryId, table.preferredDate, table.preferredTimeWindow, table.visitType)
     .where(sql`${table.status} <> 'CANCELLED'`),
@@ -920,6 +926,16 @@ export const visitorEvents = pgTable('visitor_events', {
   index('idx_visitor_events_session_occurred').on(table.sessionId, table.occurredAt),
   index('idx_visitor_events_type_occurred').on(table.eventType, table.occurredAt),
   index('idx_visitor_events_entity').on(table.entityType, table.entityId),
+  index('idx_visitor_events_customer_type_occurred').on(
+    table.customerId,
+    table.eventType,
+    table.occurredAt.desc()
+  ),
+  index('idx_visitor_events_customer_occurred_id_desc').on(
+    table.customerId,
+    table.occurredAt.desc(),
+    table.id.desc()
+  ),
   uniqueIndex('uq_visitor_events_visitor_client_event').on(table.visitorId, table.clientEventId),
 ]);
 
@@ -1097,5 +1113,239 @@ export const rateLimitBuckets = pgTable('rate_limit_buckets', {
   index('idx_rate_limit_buckets_expires_at').on(table.expiresAt),
 ]);
 
+// ============================================================================
+// Phase 7 — Location Intelligence & Visitor Geolocation (Strictly Additive)
+// ============================================================================
 
+export const visitorLocations = pgTable('visitor_locations', {
+  id: text('id').primaryKey(),
+  visitorId: text('visitor_id').references(() => visitors.id, { onDelete: 'cascade' }).notNull(),
+  sessionId: text('session_id').references(() => visitorSessions.id, { onDelete: 'cascade' }),
+  customerId: text('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+  sourceType: text('source_type').notNull(), // 'IP_EDGE' | 'IP_FALLBACK' | 'BROWSER_GPS' | 'MANUAL_SELECTION'
+  sourceHeader: text('source_header'),
+  consentState: text('consent_state').default('NOT_ASKED').notNull(), // 'NOT_ASKED' | 'GRANTED' | 'DENIED' | 'REVOKED' | 'EXPIRED'
+  countryCode: text('country_code'),
+  countryName: text('country_name'),
+  regionCode: text('region_code'),
+  regionName: text('region_name'),
+  city: text('city'),
+  postalCode: text('postal_code'),
+  timezone: text('timezone'),
+  approxLatitude: decimal('approx_latitude', { precision: 9, scale: 6 }),
+  approxLongitude: decimal('approx_longitude', { precision: 9, scale: 6 }),
+  preciseLatitude: decimal('precise_latitude', { precision: 9, scale: 6 }),
+  preciseLongitude: decimal('precise_longitude', { precision: 9, scale: 6 }),
+  accuracyMeters: integer('accuracy_meters'),
+  nearestLocationId: uuid('nearest_location_id').references(() => locations.id, { onDelete: 'set null' }),
+  nearestLocationName: text('nearest_location_name'),
+  nearestDistanceKm: decimal('nearest_distance_km', { precision: 8, scale: 2 }),
+  movementDeltaKm: decimal('movement_delta_km', { precision: 8, scale: 2 }),
+  isSignificantMove: boolean('is_significant_move').default(false).notNull(),
+  ipHash: text('ip_hash'),
+  retentionExpiresAt: timestamp('retention_expires_at', { withTimezone: true }),
+  preciseExpiresAt: timestamp('precise_expires_at', { withTimezone: true }),
+  observedAt: timestamp('observed_at', { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index('idx_visitor_locations_visitor_observed').on(table.visitorId, table.observedAt),
+  index('idx_visitor_locations_customer_observed').on(table.customerId, table.observedAt),
+  index('idx_visitor_locations_session_observed').on(table.sessionId, table.observedAt),
+  index('idx_visitor_locations_source_observed').on(table.sourceType, table.observedAt),
+  index('idx_visitor_locations_city_region').on(table.countryCode, table.regionName, table.city),
+  index('idx_visitor_locations_nearest_location').on(table.nearestLocationId),
+  index('idx_visitor_locations_retention_expires').on(table.retentionExpiresAt),
+  index('idx_visitor_locations_precise_expires').on(table.preciseExpiresAt),
+]);
 
+export const visitorLocationConsents = pgTable('visitor_location_consents', {
+  id: text('id').primaryKey(),
+  visitorId: text('visitor_id').references(() => visitors.id, { onDelete: 'cascade' }).notNull(),
+  customerId: text('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+  consentStatus: text('consent_status').default('NOT_ASKED').notNull(), // 'NOT_ASKED' | 'GRANTED' | 'DENIED' | 'REVOKED' | 'EXPIRED'
+  triggerContext: text('trigger_context'), // 'FIND_NEAR_ME' | 'ACCOUNT_PREFERENCES' | 'DISCOVERY_FILTER'
+  policyVersion: text('policy_version').default('v1').notNull(),
+  grantedAt: timestamp('granted_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index('idx_visitor_loc_consents_visitor').on(table.visitorId, table.updatedAt),
+  index('idx_visitor_loc_consents_customer').on(table.customerId, table.updatedAt),
+  index('idx_visitor_loc_consents_status').on(table.consentStatus),
+  index('idx_visitor_loc_consents_expires').on(table.expiresAt),
+]);
+
+export const visitorLocationSessions = pgTable('visitor_location_sessions', {
+  sessionId: text('session_id').primaryKey().references(() => visitorSessions.id, { onDelete: 'cascade' }),
+  visitorId: text('visitor_id').references(() => visitors.id, { onDelete: 'cascade' }).notNull(),
+  customerId: text('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+  originCountryCode: text('origin_country_code'),
+  originCountryName: text('origin_country_name'),
+  originRegionName: text('origin_region_name'),
+  originCity: text('origin_city'),
+  originTimezone: text('origin_timezone'),
+  originSourceType: text('origin_source_type'),
+  originLatitude: decimal('origin_latitude', { precision: 9, scale: 6 }),
+  originLongitude: decimal('origin_longitude', { precision: 9, scale: 6 }),
+  gpsShared: boolean('gps_shared').default(false).notNull(),
+  latestGpsLatitude: decimal('latest_gps_latitude', { precision: 9, scale: 6 }),
+  latestGpsLongitude: decimal('latest_gps_longitude', { precision: 9, scale: 6 }),
+  latestGpsAccuracyMeters: integer('latest_gps_accuracy_meters'),
+  latestGpsObservedAt: timestamp('latest_gps_observed_at', { withTimezone: true }),
+  nearestLocationId: uuid('nearest_location_id').references(() => locations.id, { onDelete: 'set null' }),
+  nearestLocationName: text('nearest_location_name'),
+  nearestDistanceKm: decimal('nearest_distance_km', { precision: 8, scale: 2 }),
+  movementCount: integer('movement_count').default(0).notNull(),
+  significantMoveCount: integer('significant_move_count').default(0).notNull(),
+  maxMovementKm: decimal('max_movement_km', { precision: 8, scale: 2 }).default('0').notNull(),
+  lastObservedAt: timestamp('last_observed_at', { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index('idx_visitor_loc_sessions_visitor').on(table.visitorId, table.lastObservedAt),
+  index('idx_visitor_loc_sessions_customer').on(table.customerId, table.lastObservedAt),
+  index('idx_visitor_loc_sessions_gps_shared').on(table.gpsShared, table.lastObservedAt),
+  index('idx_visitor_loc_sessions_nearest_loc').on(table.nearestLocationId),
+]);
+
+export const locationRetentionRuns = pgTable('location_retention_runs', {
+  id: text('id').primaryKey(),
+  triggeredByStaffId: text('triggered_by_staff_id').references(() => staffUsers.id, { onDelete: 'set null' }),
+  dryRun: boolean('dry_run').default(false).notNull(),
+  anonymousTelemetryPurged: integer('anonymous_telemetry_purged').default(0).notNull(),
+  ipLocationsPurged: integer('ip_locations_purged').default(0).notNull(),
+  preciseGpsCleared: integer('precise_gps_cleared').default(0).notNull(),
+  consentsPurged: integer('consents_purged').default(0).notNull(),
+  executedAt: timestamp('executed_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index('idx_location_retention_runs_executed').on(table.executedAt),
+]);
+
+// ============================================================================
+// Phase 7.3 — Customer Interests & Performance Indexes (Migration 0016)
+// ============================================================================
+
+export const customerInterests = pgTable('customer_interests', {
+  id: text('id').primaryKey(),
+  customerId: text('customer_id').references(() => customers.id, { onDelete: 'cascade' }).notNull(),
+  visitorId: text('visitor_id').references(() => visitors.id, { onDelete: 'set null' }),
+  sourceEnquiryId: text('source_enquiry_id').references(() => enquiries.id, { onDelete: 'set null' }),
+  interestType: text('interest_type').notNull(), // 'PROJECT' | 'RESALE_LISTING' | 'RENTAL_LISTING' | 'CONFIGURATION' | 'LOCATION' | 'OTHER'
+  projectId: uuid('project_id').references(() => projects.id, { onDelete: 'cascade' }),
+  resaleListingId: text('resale_listing_id').references(() => resaleListings.id, { onDelete: 'cascade' }),
+  rentalListingId: text('rental_listing_id').references(() => rentalListings.id, { onDelete: 'cascade' }),
+  configurationId: uuid('configuration_id').references(() => projectConfigurations.id, { onDelete: 'cascade' }),
+  locationId: uuid('location_id').references(() => locations.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(),
+  preferredBhk: decimal('preferred_bhk', { precision: 4, scale: 1 }),
+  areaBasis: text('area_basis'), // 'CARPET' | 'BUILT_UP' | 'SUPER_BUILT_UP'
+  budgetMin: integer('budget_min'),
+  budgetMax: integer('budget_max'),
+  status: text('status').default('ACTIVE').notNull(), // 'ACTIVE' | 'PAUSED' | 'CONVERTED' | 'ARCHIVED'
+  priority: integer('priority').default(100).notNull(),
+  notes: text('notes'),
+  evidenceSummary: jsonb('evidence_summary'),
+  lastSignalAt: timestamp('last_signal_at', { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  foreignKey({
+    name: 'fk_customer_interests_project_config',
+    columns: [table.projectId, table.configurationId],
+    foreignColumns: [projectConfigurations.projectId, projectConfigurations.id],
+  }).onDelete('cascade').onUpdate('no action'),
+  check(
+    'chk_customer_interests_interest_type',
+    sql`${table.interestType} IN ('PROJECT', 'RESALE_LISTING', 'RENTAL_LISTING', 'CONFIGURATION', 'LOCATION', 'OTHER')`
+  ),
+  check(
+    'chk_customer_interests_target_integrity',
+    sql`(
+      (
+        ${table.interestType} = 'PROJECT'
+        AND ${table.projectId} IS NOT NULL
+        AND ${table.resaleListingId} IS NULL
+        AND ${table.rentalListingId} IS NULL
+        AND ${table.configurationId} IS NULL
+        AND ${table.locationId} IS NULL
+      )
+      OR (
+        ${table.interestType} = 'RESALE_LISTING'
+        AND ${table.projectId} IS NULL
+        AND ${table.resaleListingId} IS NOT NULL
+        AND ${table.rentalListingId} IS NULL
+        AND ${table.configurationId} IS NULL
+        AND ${table.locationId} IS NULL
+      )
+      OR (
+        ${table.interestType} = 'RENTAL_LISTING'
+        AND ${table.projectId} IS NULL
+        AND ${table.resaleListingId} IS NULL
+        AND ${table.rentalListingId} IS NOT NULL
+        AND ${table.configurationId} IS NULL
+        AND ${table.locationId} IS NULL
+      )
+      OR (
+        ${table.interestType} = 'CONFIGURATION'
+        AND ${table.projectId} IS NOT NULL
+        AND ${table.resaleListingId} IS NULL
+        AND ${table.rentalListingId} IS NULL
+        AND ${table.configurationId} IS NOT NULL
+        AND ${table.locationId} IS NULL
+      )
+      OR (
+        ${table.interestType} = 'LOCATION'
+        AND ${table.projectId} IS NULL
+        AND ${table.resaleListingId} IS NULL
+        AND ${table.rentalListingId} IS NULL
+        AND ${table.configurationId} IS NULL
+        AND ${table.locationId} IS NOT NULL
+      )
+      OR (
+        ${table.interestType} = 'OTHER'
+        AND ${table.projectId} IS NULL
+        AND ${table.resaleListingId} IS NULL
+        AND ${table.rentalListingId} IS NULL
+        AND ${table.configurationId} IS NULL
+        AND ${table.locationId} IS NULL
+      )
+    )`
+  ),
+  check(
+    'chk_customer_interests_preferred_bhk',
+    sql`${table.preferredBhk} IS NULL OR (${table.preferredBhk} >= 1.0 AND ${table.preferredBhk} <= 99.5 AND MOD((${table.preferredBhk} * 2), 1) = 0)`
+  ),
+  check(
+    'chk_customer_interests_area_basis',
+    sql`${table.areaBasis} IS NULL OR ${table.areaBasis} IN ('CARPET', 'BUILT_UP', 'SUPER_BUILT_UP')`
+  ),
+  check(
+    'chk_customer_interests_budget_min_nonneg',
+    sql`${table.budgetMin} IS NULL OR ${table.budgetMin} >= 0`
+  ),
+  check(
+    'chk_customer_interests_budget_max_nonneg',
+    sql`${table.budgetMax} IS NULL OR ${table.budgetMax} >= 0`
+  ),
+  check(
+    'chk_customer_interests_budget_range',
+    sql`${table.budgetMin} IS NULL OR ${table.budgetMax} IS NULL OR ${table.budgetMax} >= ${table.budgetMin}`
+  ),
+  check(
+    'chk_customer_interests_status',
+    sql`${table.status} IN ('ACTIVE', 'PAUSED', 'CONVERTED', 'ARCHIVED')`
+  ),
+  check(
+    'chk_customer_interests_priority_nonneg',
+    sql`${table.priority} >= 0`
+  ),
+  index('idx_customer_interests_customer_status_signal').on(
+    table.customerId,
+    table.status,
+    table.lastSignalAt.desc()
+  ),
+  index('idx_customer_interests_location').on(table.locationId),
+  index('idx_customer_interests_project').on(table.projectId),
+]);

@@ -19,27 +19,54 @@ export default function (phase) {
         },
       ];
 
+      const isProdRuntime =
+        process.env.VERCEL_ENV === 'production' ||
+        process.env.GH_RUNTIME_ENV === 'production';
+
+      const cspReportOnlyDirectives = [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.googletagmanager.com https://*.google-analytics.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https://images.unsplash.com https://media.greathomes.co.in https://*.r2.dev https://*.r2.cloudflarestorage.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.google-analytics.com https://*.googletagmanager.com",
+        "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.r2.dev https://*.r2.cloudflarestorage.com",
+        "worker-src 'self' blob:",
+        "frame-ancestors 'self'",
+        "base-uri 'self'",
+        "form-action 'self'",
+      ].join('; ');
+
+      const globalSecurityHeaders = [
+        {
+          key: 'X-Content-Type-Options',
+          value: 'nosniff',
+        },
+        {
+          key: 'Referrer-Policy',
+          value: 'strict-origin-when-cross-origin',
+        },
+        {
+          key: 'Permissions-Policy',
+          value: 'camera=(), microphone=(), geolocation=(self), payment=()',
+        },
+        {
+          key: 'Strict-Transport-Security',
+          value: 'max-age=31536000; includeSubDomains',
+        },
+        ...(isProdRuntime
+          ? []
+          : [
+              {
+                key: 'Content-Security-Policy-Report-Only',
+                value: cspReportOnlyDirectives,
+              },
+            ]),
+      ];
+
       return [
         {
           source: '/(.*)',
-          headers: [
-            {
-              key: 'X-Content-Type-Options',
-              value: 'nosniff',
-            },
-            {
-              key: 'Referrer-Policy',
-              value: 'strict-origin-when-cross-origin',
-            },
-            {
-              key: 'Permissions-Policy',
-              value: 'camera=(), microphone=(), geolocation=(), payment=()',
-            },
-            {
-              key: 'Strict-Transport-Security',
-              value: 'max-age=31536000; includeSubDomains',
-            },
-          ],
+          headers: globalSecurityHeaders,
         },
         { source: '/api/:path*', headers: noIndexHeader },
         { source: '/admin/:path*', headers: noIndexHeader },
@@ -88,6 +115,25 @@ export default function (phase) {
           permanent: true,
         },
       ];
+    },
+    async rewrites() {
+      return {
+        beforeFiles: [
+          {
+            source: '/admin/intelligence/customers/:id',
+            destination: '/admin/intelligence/customer-detail?id=:id',
+          },
+          {
+            source: '/api/admin/customer-intelligence/customers/:id/interests',
+            destination: '/api/admin/customer-intelligence/customer-interests?customerId=:id',
+          },
+          {
+            source: '/api/admin/customer-intelligence/customers/:id/interests/:interestId',
+            destination:
+              '/api/admin/customer-intelligence/customer-interests-item?customerId=:id&interestId=:interestId',
+          },
+        ],
+      };
     },
     images: {
       loader: 'custom',

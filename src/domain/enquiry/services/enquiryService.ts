@@ -5,6 +5,7 @@ import {
   AdminEnquiryFilterDto,
   UpdateEnquiryRequestDto,
   AdminEnquiryMetricsDto,
+  AdminEnquiryMetricsFilterDto,
   CustomerEnquiryDto,
   UpdateEnquiryRequirementsRequestDto,
   UpdateEnquiryRequirementsResponseDto,
@@ -1288,8 +1289,8 @@ export class EnquiryService {
   /**
    * Admin: Get aggregated KPI metrics
    */
-  async getMetrics(): Promise<AdminEnquiryMetricsDto> {
-    return this.repo.getMetrics();
+  async getMetrics(filter?: AdminEnquiryMetricsFilterDto): Promise<AdminEnquiryMetricsDto> {
+    return this.repo.getMetrics(filter);
   }
 }
 

@@ -4,6 +4,7 @@ import { ensureSeedData } from '@/src/infrastructure/seed';
 import { verifyCustomerAuth } from '@/src/domain/customer/customerAuth';
 import { customerIntelligenceService } from '@/src/domain/visitorIntelligence/services/customerIntelligenceService';
 import { visitorIntelligenceRepository } from '@/src/domain/visitorIntelligence/repositories/visitorIntelligenceRepository';
+import { locationIntelligenceRepository } from '@/src/domain/locationIntelligence/repositories/locationIntelligenceRepository';
 import {
   extractCookiesFromRequest,
   isOptedOutRequest,
@@ -95,6 +96,15 @@ export async function POST(req: NextRequest) {
       let anonymousRecordsPurged = false;
 
       if (optOut && cookies.visitorId) {
+        try {
+          await locationIntelligenceRepository.closeActiveGpsSessions(
+            cookies.visitorId,
+            cookies.sessionId
+          );
+          await locationIntelligenceRepository.purgeUnlinkedVisitorLocationData(cookies.visitorId);
+        } catch {
+          // Non-blocking location cleanup on opt-out
+        }
         try {
           const purgeResult = await visitorIntelligenceRepository.anonymizeOrDeleteUnlinkedVisitor(
             cookies.visitorId

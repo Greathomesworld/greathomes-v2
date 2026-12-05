@@ -121,6 +121,7 @@ export type StaffCapability =
   | 'enquiry.manageFollowUp'
   | 'enquiry.manageSiteVisit'
   | 'enquiry.delete'
+  | 'enquiry.intent_summary.read'
   | 'VIEW_ENQUIRIES'
   | 'MANAGE_ENQUIRIES'
 
@@ -138,7 +139,9 @@ export type StaffCapability =
 
   // Visitor & Customer 360 Intelligence
   | 'customer_intelligence.read'
+  | 'customer_intelligence.write'
   | 'customer_intelligence.pii'
+  | 'customer_intelligence.location_precise'
 
   // Property Submissions Verification & Publication
   | 'submission.read'
@@ -286,6 +289,7 @@ const ALL_CAPABILITIES_LIST: StaffCapability[] = [
   ...ALL_RENTAL_CAPS,
   ...ALL_LISTING_CAPS,
   ...ALL_ENQUIRY_CAPS,
+  'enquiry.intent_summary.read',
   'staff.read',
   'staff.create',
   'staff.update',
@@ -295,7 +299,9 @@ const ALL_CAPABILITIES_LIST: StaffCapability[] = [
   'MANAGE_STAFF',
   'audit.read',
   'customer_intelligence.read',
+  'customer_intelligence.write',
   'customer_intelligence.pii',
+  'customer_intelligence.location_precise',
   'submission.read',
   'submission.review',
   'submission.requestChanges',
@@ -369,10 +375,13 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     ...ALL_RENTAL_CAPS,
     ...ALL_LISTING_CAPS,
     ...ALL_ENQUIRY_CAPS,
+    'enquiry.intent_summary.read',
     'staff.read',
     'audit.read',
     'customer_intelligence.read',
+    'customer_intelligence.write',
     'customer_intelligence.pii',
+    'customer_intelligence.location_precise',
     'submission.read',
     'submission.review',
     'submission.requestChanges',
@@ -539,7 +548,9 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'enquiry.manageNotes',
     'enquiry.manageFollowUp',
     'enquiry.manageSiteVisit',
+    'enquiry.intent_summary.read',
     'customer_intelligence.read',
+    'customer_intelligence.write',
     'customer_intelligence.pii',
   ],
   SALES_EXECUTIVE: [
@@ -570,7 +581,9 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'enquiry.manageNotes',
     'enquiry.manageFollowUp',
     'enquiry.manageSiteVisit',
+    'enquiry.intent_summary.read',
     'customer_intelligence.read',
+    'customer_intelligence.write',
     'customer_intelligence.pii',
   ],
   TELECALLER: [
@@ -589,6 +602,7 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'enquiry.changeStatus',
     'enquiry.manageNotes',
     'enquiry.manageFollowUp',
+    'enquiry.intent_summary.read',
     // Telecaller has calling and follow-up permissions, but explicitly lacks enquiry.assign,
     // bulk export, site-visit reassignment, and customer_intelligence.pii full export.
   ],
@@ -613,16 +627,16 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'listing.update',
     'listing.submit',
     'VIEW_ENQUIRIES',
-    'MANAGE_ENQUIRIES',
     'enquiry.read',
     'enquiry.create',
     'enquiry.update',
-    'enquiry.assign',
     'enquiry.changeStatus',
     'enquiry.manageNotes',
     'enquiry.manageFollowUp',
     'enquiry.manageSiteVisit',
+    'enquiry.intent_summary.read',
     'customer_intelligence.read',
+    'customer_intelligence.write',
     'customer_intelligence.pii',
   ],
   ANALYST: [

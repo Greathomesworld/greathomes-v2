@@ -2,7 +2,7 @@ import { Developer, DeveloperStatus } from '@/src/domain/developers/entities';
 import { DeveloperRepository, DeveloperListFilter } from '@/src/domain/repositories/developerRepository';
 import { requirePostgresDb } from '@/src/lib/persistenceGuard';
 import { developers, projects } from '@/src/db/schema';
-import { eq, ne, and, or, ilike, asc, desc, notInArray, sql } from 'drizzle-orm';
+import { eq, ne, and, or, ilike, asc, desc, inArray, notInArray, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 
 export class DeveloperRepositoryPostgres implements DeveloperRepository {
@@ -95,6 +95,28 @@ export class DeveloperRepositoryPostgres implements DeveloperRepository {
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
+  }
+
+  async findByIds(ids: string[]): Promise<Developer[]> {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const validIds = Array.from(new Set(ids.filter((id) => typeof id === 'string' && uuidRegex.test(id))));
+    if (validIds.length === 0) return [];
+
+    const db = requirePostgresDb('Developer');
+    const rows = await db.select().from(developers).where(inArray(developers.id, validIds));
+
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      slug: row.slug,
+      shortDescription: row.shortDescription,
+      description: row.description,
+      websiteUrl: row.websiteUrl,
+      status: row.status as DeveloperStatus,
+      featured: row.featured,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    }));
   }
 
   async findBySlug(slug: string): Promise<Developer | null> {
