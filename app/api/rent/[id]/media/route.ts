@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { rentalListingService } from '@/src/domain/projects/services/rentalService';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { requireAnyCapability } from '@/src/domain/auth/capabilities';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { revalidateRentalPaths } from '@/src/lib/revalidateListingPaths';
 import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
+import { normalizeListingMediaCategory } from '@/src/domain/properties/canonicalContract';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -27,41 +28,61 @@ export async function GET(req: NextRequest, context: RouteContext) {
 }
 
 export async function POST(req: NextRequest, context: RouteContext) {
+  const auth = await requireAnyCapability(req, ['rental.manageMedia', 'MANAGE_RENTAL']);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { success: false, error: auth.error || 'Unauthorized to manage media' },
+      { status: auth.status || 401 }
+    );
+  }
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ success: false, error: 'Invalid JSON request body.' }, { status: 400 });
+  }
+
   try {
     await ensureSeedData();
-    const auth = await verifyStaffCapability(req, 'listing.manageMedia');
-    const authManage = await verifyStaffCapability(req, 'MANAGE_RENTAL');
-    if (!auth.authorized && !authManage.authorized) {
-      return NextResponse.json({ success: false, error: 'Unauthorized to manage media' }, { status: 403 });
+    const { id } = await context.params;
+    const listing = await rentalListingService.getAdminListingById(id);
+    if (!listing) {
+      return NextResponse.json({ success: false, error: 'Rental listing not found' }, { status: 404 });
     }
 
-    const { id } = await context.params;
-    const body = await req.json();
-
-    if (!body.url) {
+    if (!body || typeof body.url !== 'string' || !body.url.trim()) {
       return NextResponse.json({ success: false, error: 'Media URL is required' }, { status: 400 });
+    }
+    if (body.sortOrder !== undefined && (typeof body.sortOrder !== 'number' || !Number.isFinite(body.sortOrder))) {
+      return NextResponse.json({ success: false, error: 'sortOrder must be a finite number' }, { status: 400 });
     }
 
     const existingMedia = await rentalListingService.findMediaByListingId(id);
     const defaultSortOrder =
       typeof body.sortOrder === 'number' ? body.sortOrder : existingMedia.length;
 
+    const rawCategory = body.category !== undefined ? body.category : 'EXTERIOR';
+    const normalizedCategory = normalizeListingMediaCategory(rawCategory);
+    if (!normalizedCategory.valid) {
+      return NextResponse.json({ success: false, error: normalizedCategory.error }, { status: 400 });
+    }
+
     const media = await rentalListingService.addMedia(id, {
-      mediaType: body.mediaType || 'IMAGE',
-      category: body.category || 'EXTERIOR',
-      url: body.url,
-      altText: body.altText || null,
-      caption: body.caption || null,
+      mediaType: typeof body.mediaType === 'string' && body.mediaType.trim() ? body.mediaType : 'IMAGE',
+      category: normalizedCategory.value,
+      url: body.url.trim(),
+      altText: typeof body.altText === 'string' ? body.altText : null,
+      caption: typeof body.caption === 'string' ? body.caption : null,
       sortOrder: defaultSortOrder,
-      isFeatured: !!body.isFeatured,
+      isFeatured: Boolean(body.isFeatured),
     });
 
-    const listing = await rentalListingService.getAdminListingById(id);
     revalidateRentalPaths({
       id,
-      slug: listing?.slug,
-      projectSlug: listing?.project?.slug,
-      locationSlug: listing?.location?.slug ?? listing?.project?.location?.slug,
+      slug: listing.slug,
+      projectSlug: listing.project?.slug,
+      locationSlug: listing.location?.slug ?? listing.project?.location?.slug,
     });
 
     return NextResponse.json({ success: true, data: media }, { status: 201 });
@@ -77,18 +98,30 @@ export async function POST(req: NextRequest, context: RouteContext) {
 }
 
 export async function PATCH(req: NextRequest, context: RouteContext) {
+  const auth = await requireAnyCapability(req, ['rental.manageMedia', 'MANAGE_RENTAL']);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { success: false, error: auth.error || 'Unauthorized to reorder media' },
+      { status: auth.status || 401 }
+    );
+  }
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ success: false, error: 'Invalid JSON request body.' }, { status: 400 });
+  }
+
   try {
     await ensureSeedData();
-    const auth = await verifyStaffCapability(req, 'listing.manageMedia');
-    const authManage = await verifyStaffCapability(req, 'MANAGE_RENTAL');
-    if (!auth.authorized && !authManage.authorized) {
-      return NextResponse.json({ success: false, error: 'Unauthorized to reorder media' }, { status: 403 });
+    const { id } = await context.params;
+    const listing = await rentalListingService.getAdminListingById(id);
+    if (!listing) {
+      return NextResponse.json({ success: false, error: 'Rental listing not found' }, { status: 404 });
     }
 
-    const { id } = await context.params;
-    const body = await req.json();
-    const items = body.items as { id: string; sortOrder: number; isFeatured?: boolean }[];
-
+    const items = body?.items as { id: string; sortOrder: number; isFeatured?: boolean }[];
     if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
         { success: false, error: 'Expected items array with id and sortOrder' },
@@ -97,20 +130,37 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     }
 
     for (const item of items) {
-      if (!item?.id || typeof item.sortOrder !== 'number') continue;
+      if (!item || typeof item.id !== 'string' || !item.id.trim() || typeof item.sortOrder !== 'number' || !Number.isFinite(item.sortOrder)) {
+        return NextResponse.json(
+          { success: false, error: 'Each reorder item must include a valid id and finite sortOrder' },
+          { status: 400 }
+        );
+      }
+    }
+
+    const existingMedia = await rentalListingService.findMediaByListingId(id);
+    const ownedIds = new Set(existingMedia.map((m: any) => m.id));
+    const missingItem = items.find((item) => !ownedIds.has(item.id));
+    if (missingItem) {
+      return NextResponse.json(
+        { success: false, error: `Media item '${missingItem.id}' not found on this rental listing` },
+        { status: 404 }
+      );
+    }
+
+    for (const item of items) {
       await rentalListingService.updateMedia(item.id, {
         sortOrder: item.sortOrder,
-        ...(item.isFeatured !== undefined ? { isFeatured: item.isFeatured } : {}),
+        ...(item.isFeatured !== undefined ? { isFeatured: Boolean(item.isFeatured) } : {}),
       });
     }
 
     const updatedMedia = await rentalListingService.findMediaByListingId(id);
-    const listing = await rentalListingService.getAdminListingById(id);
     revalidateRentalPaths({
       id,
-      slug: listing?.slug,
-      projectSlug: listing?.project?.slug,
-      locationSlug: listing?.location?.slug ?? listing?.project?.location?.slug,
+      slug: listing.slug,
+      projectSlug: listing.project?.slug,
+      locationSlug: listing.location?.slug ?? listing.project?.location?.slug,
     });
 
     return NextResponse.json({ success: true, data: updatedMedia });

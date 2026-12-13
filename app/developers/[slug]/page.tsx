@@ -254,13 +254,11 @@ function buildDeveloperSeoDescription(
       .filter((name): name is string => Boolean(name && name.trim()));
     const locSnippet =
       locNames.length === 1
-        ? locNames[0].toLowerCase() === 'kolkata'
-          ? ' in Kolkata'
-          : ` in ${locNames[0]}, Kolkata`
+        ? ` in ${locNames[0]}`
         : locNames.length === 2
-        ? ` in ${locNames[0]} and ${locNames[1]}, Kolkata`
+        ? ` in ${locNames[0]} and ${locNames[1]}`
         : locNames.length > 2
-        ? ` across ${locNames[0]}, ${locNames[1]} and ${locNames.length - 2} more Kolkata locations`
+        ? ` across ${locNames[0]}, ${locNames[1]} and ${locNames.length - 2} more locations`
         : '';
 
     const factual = `Explore ${projects.length} published project${projects.length === 1 ? '' : 's'} (${categoryLabel}) by ${developer.name}${locSnippet} on Great Homes.`;
@@ -268,7 +266,7 @@ function buildDeveloperSeoDescription(
   }
 
   return formatDeveloperDescription(
-    `View the official developer profile and residential real estate portfolio for ${developer.name} in Kolkata on Great Homes.`,
+    `View the official developer profile and residential real estate portfolio for ${developer.name} on Great Homes.`,
     158
   );
 }
@@ -624,7 +622,7 @@ export default async function DeveloperDetailPage(props: DeveloperPageProps) {
                       {project.location && (
                         <div className="flex items-center gap-1.5 text-xs text-neutral-600 font-body">
                           <MapPin className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                          <span>{project.location.name}, Kolkata</span>
+                          <span>{project.location.name}</span>
                         </div>
                       )}
 

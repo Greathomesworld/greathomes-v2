@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resaleListingService } from '@/src/domain/projects/services/resaleService';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { scopeAdminResaleDtoForRole } from '@/src/domain/projects/adminListingPrivacy';
+import { requireAnyCapability } from '@/src/domain/auth/capabilities';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { revalidateResalePaths } from '@/src/lib/revalidateListingPaths';
 import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
@@ -15,19 +16,16 @@ export async function GET(req: NextRequest, context: RouteContext) {
     await ensureSeedData();
     const { id } = await context.params;
 
-    const authRead = await verifyStaffCapability(req, 'listing.read');
-    const authManage = await verifyStaffCapability(req, 'MANAGE_RESALE');
-    const isInternalStaff = authRead.authorized || authManage.authorized;
-
-    if (isInternalStaff) {
+    const auth = await requireAnyCapability(req, ['resale.read', 'MANAGE_RESALE']);
+    if (auth.authorized) {
       const adminListing = await resaleListingService.getAdminListingById(id);
       if (!adminListing) {
         return NextResponse.json({ success: false, error: 'Listing not found' }, { status: 404 });
       }
-      return NextResponse.json({ success: true, data: adminListing });
+      const scopedListing = scopeAdminResaleDtoForRole(adminListing, auth.role);
+      return NextResponse.json({ success: true, data: scopedListing });
     }
 
-    // Public request
     const publicListing = await resaleListingService.getPublicListingById(id);
     if (!publicListing) {
       return NextResponse.json({ success: false, error: 'Listing not found or not published' }, { status: 404 });
@@ -46,22 +44,31 @@ export async function GET(req: NextRequest, context: RouteContext) {
 }
 
 export async function PATCH(req: NextRequest, context: RouteContext) {
+  const auth = await requireAnyCapability(req, ['resale.update', 'MANAGE_RESALE']);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { success: false, error: auth.error || 'Unauthorized' },
+      { status: auth.status || 401 }
+    );
+  }
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ success: false, error: 'Invalid JSON request body.' }, { status: 400 });
+  }
+
   try {
     await ensureSeedData();
-    const authUpdate = await verifyStaffCapability(req, 'listing.update');
-    const authManage = await verifyStaffCapability(req, 'MANAGE_RESALE');
-    if (!authUpdate.authorized && !authManage.authorized) {
-      return NextResponse.json(
-        { success: false, error: authUpdate.error || 'Unauthorized' },
-        { status: authUpdate.status || 401 }
-      );
-    }
-
     const { id } = await context.params;
-    const body = await req.json();
 
     const existing = await resaleListingService.getAdminListingById(id);
-    const updated = await resaleListingService.updateListing(id, body);
+    const { customLocalityException, ...listingPatch } = body && typeof body === 'object' ? body : {};
+    const updated = await resaleListingService.updateListing(id, listingPatch, {
+      actor: auth.staff ? { id: auth.staff.id, role: auth.staff.role } : undefined,
+      customLocalityException,
+    });
     revalidateResalePaths({
       id: updated.id,
       slug: updated.slug,
@@ -70,13 +77,12 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       locationSlug: updated.location?.slug ?? updated.project?.location?.slug,
       previousLocationSlug: existing?.location?.slug ?? existing?.project?.location?.slug,
     });
-    const staffActor = authUpdate.authorized ? authUpdate.staff : authManage.staff;
-    await auditService.record(req, staffActor ? { id: staffActor.id, role: staffActor.role } : null, {
+    await auditService.record(req, auth.staff ? { id: auth.staff.id, role: auth.staff.role } : null, {
       action: 'UPDATE_RESALE_LISTING',
       resourceType: 'RESALE_LISTING',
       resourceId: updated.id,
       success: true,
-      metadata: { updatedFields: Object.keys(body || {}) },
+      metadata: { updatedFields: Object.keys(listingPatch || {}) },
     });
     return NextResponse.json({ success: true, data: updated });
   } catch (error: any) {
@@ -98,17 +104,16 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
 }
 
 export async function DELETE(req: NextRequest, context: RouteContext) {
+  const auth = await requireAnyCapability(req, ['resale.archive', 'MANAGE_RESALE']);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { success: false, error: auth.error || 'Unauthorized' },
+      { status: auth.status || 401 }
+    );
+  }
+
   try {
     await ensureSeedData();
-    const authArchive = await verifyStaffCapability(req, 'listing.archive');
-    const authManage = await verifyStaffCapability(req, 'MANAGE_RESALE');
-    if (!authArchive.authorized && !authManage.authorized) {
-      return NextResponse.json(
-        { success: false, error: authArchive.error || 'Unauthorized' },
-        { status: authArchive.status || 401 }
-      );
-    }
-
     const { id } = await context.params;
     const existing = await resaleListingService.getAdminListingById(id);
     const deleted = await resaleListingService.deleteListing(id);
@@ -121,8 +126,7 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
       projectSlug: existing?.project?.slug,
       locationSlug: existing?.location?.slug ?? existing?.project?.location?.slug,
     });
-    const staffActor = authArchive.authorized ? authArchive.staff : authManage.staff;
-    await auditService.record(req, staffActor ? { id: staffActor.id, role: staffActor.role } : null, {
+    await auditService.record(req, auth.staff ? { id: auth.staff.id, role: auth.staff.role } : null, {
       action: 'DELETE_RESALE_LISTING',
       resourceType: 'RESALE_LISTING',
       resourceId: id,

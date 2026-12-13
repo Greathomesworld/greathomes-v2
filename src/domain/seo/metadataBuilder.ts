@@ -9,6 +9,10 @@ import {
   normalizeBhk,
   parseConfigurationTypology,
 } from '@/src/domain/projects/typology';
+import {
+  ALL_INDIAN_STATE_AND_UT_NAMES,
+  NON_KOLKATA_CITY_OR_DISTRICT_NAMES,
+} from '@/src/domain/projects/reraAuthority';
 
 /**
  * Canonical Great Homes V2 SEO domain & branding constants.
@@ -160,7 +164,7 @@ export function formatBrandTitle(
   const core = stripBrandSuffix(cleanRaw);
 
   if (!core) {
-    return `${SITE_NAME} | Verified Residential Property Discovery in Kolkata`;
+    return `${SITE_NAME} | Verified Residential Property Discovery`;
   }
 
   const hasTrailingBrand = cleanRaw.length !== core.length;
@@ -180,43 +184,40 @@ export function formatBrandTitle(
 
 /**
  * Formats a locality name paired with a city without ever producing duplicates
- * like "Kolkata, Kolkata" or geographical errors like "West Bengal, Kolkata".
+ * like "Kolkata, Kolkata" or geographical errors like "West Bengal, Kolkata" or "Pune, Kolkata".
  */
 export function formatLocationWithCity(
   locationName?: string | null,
-  cityName = 'Kolkata'
+  cityName: string | null = 'Kolkata'
 ): string {
   const cleanLoc = stripHtmlAndNormalizeWhitespace(locationName);
-  const cleanCity = stripHtmlAndNormalizeWhitespace(cityName) || 'Kolkata';
+  const cleanCity = stripHtmlAndNormalizeWhitespace(cityName);
 
-  if (!cleanLoc) return cleanCity;
+  if (!cleanLoc) return cleanCity || '';
 
   const lower = cleanLoc.toLowerCase();
-  const lowerCity = cleanCity.toLowerCase();
+  const lowerCity = cleanCity ? cleanCity.toLowerCase() : '';
 
-  // Never output "Kolkata, Kolkata" or "Rajarhat, Kolkata, Kolkata"
   if (
-    lower === lowerCity ||
-    lower.endsWith(`, ${lowerCity}`) ||
-    lower.endsWith(` ${lowerCity}`)
+    lowerCity &&
+    (lower === lowerCity ||
+      lower.endsWith(`, ${lowerCity}`) ||
+      lower.endsWith(` ${lowerCity}`))
   ) {
     return cleanLoc;
   }
 
-  // Never output "West Bengal, Kolkata" for state-level pages or append Kolkata to separate districts/cities
+  // Never append a city to state/country names or standalone non-Kolkata cities/districts
   if (
-    lower === 'west bengal' ||
-    lower === 'west bengal, india' ||
-    lower === 'india' ||
-    lower === 'howrah' ||
-    lower === 'hooghly' ||
-    lower.endsWith(', hooghly') ||
-    lower.endsWith(', howrah') ||
-    lower.endsWith(', west bengal')
+    ALL_INDIAN_STATE_AND_UT_NAMES.has(lower) ||
+    NON_KOLKATA_CITY_OR_DISTRICT_NAMES.has(lower) ||
+    Array.from(ALL_INDIAN_STATE_AND_UT_NAMES).some((s) => lower.endsWith(`, ${s}`)) ||
+    Array.from(NON_KOLKATA_CITY_OR_DISTRICT_NAMES).some((c) => lower.endsWith(`, ${c}`))
   ) {
     return cleanLoc;
   }
 
+  if (!cleanCity) return cleanLoc;
   return `${cleanLoc}, ${cleanCity}`;
 }
 
@@ -325,7 +326,7 @@ export function sanitizeMetaDescription(
   const chosen = !isGarbageOrTooShortDescription(cleanRaw, minLength)
     ? cleanRaw
     : stripHtmlAndNormalizeWhitespace(fallbackDescription) ||
-      'Discover verified residential projects, resale homes, and rentals across Kolkata with pricing intelligence and RERA verification on Great Homes.';
+      'Discover verified residential projects, resale homes, and rentals across India with pricing intelligence and RERA verification on Great Homes.';
 
   if (chosen.length <= maxLength) {
     return chosen;
@@ -738,6 +739,7 @@ export interface ProjectDescriptionInput {
   propertyTypes?: string[] | null;
   startingPriceFormatted?: string | null;
   hasVerifiedRera?: boolean;
+  reraAuthority?: string | null;
   shortDescription?: string | null;
   overrideDescription?: string | null;
 }
@@ -753,7 +755,7 @@ export function buildProjectMetaDescription(input: ProjectDescriptionInput): str
   }
 
   const projectName = stripHtmlAndNormalizeWhitespace(input.name) || 'This project';
-  const locWithCity = formatLocationWithCity(input.locationName, input.cityName || 'Kolkata');
+  const locWithCity = formatLocationWithCity(input.locationName, input.cityName ?? null);
   const configSummary = formatVerifiedConfigurationSummary(
     input.configurations,
     input.propertyTypes
@@ -777,7 +779,8 @@ export function buildProjectMetaDescription(input: ProjectDescriptionInput): str
   const pricePhrase = input.startingPriceFormatted
     ? ` starting from ${input.startingPriceFormatted}`
     : '';
-  const reraPhrase = input.hasVerifiedRera ? ' WBRERA verified details.' : '';
+  const authorityLabel = stripHtmlAndNormalizeWhitespace(input.reraAuthority) || 'RERA';
+  const reraPhrase = input.hasVerifiedRera ? ` ${authorityLabel} verified details.` : '';
   const leadWithDev = `Explore ${projectName}${byDev} in ${locWithCity}${configPhrase}${pricePhrase}.`;
   const leadCompact = `Explore ${projectName} in ${locWithCity}${configPhrase}${pricePhrase}.`;
   const leadCore = `Explore ${projectName} in ${locWithCity}${configPhrase}.`;

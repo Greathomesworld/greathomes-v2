@@ -46,7 +46,7 @@ export function AdminPageHeader({
           )}
         </div>
         {(primaryAction || (secondaryActions && secondaryActions.length > 0)) && (
-          <div className="flex items-center gap-2.5 shrink-0 pt-1 sm:pt-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0 pt-1 sm:pt-0">
             {secondaryActions?.map((act, i) =>
               act.href ? (
                 <a

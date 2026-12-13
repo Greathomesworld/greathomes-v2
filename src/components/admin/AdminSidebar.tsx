@@ -30,6 +30,7 @@ import {
   GitCompareArrows,
   ClipboardList,
   Compass,
+  Briefcase,
 } from 'lucide-react';
 
 interface SidebarItem {
@@ -37,6 +38,7 @@ interface SidebarItem {
   href: string;
   icon: React.ReactNode;
   capability?: string;
+  anyCapabilities?: string[];
   superAdminOnly?: boolean;
   comingSoon?: boolean;
   phaseBadge?: string;
@@ -88,6 +90,15 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
           href: '/admin/locations',
           icon: <MapPin className="h-4 w-4" />,
           capability: 'MANAGE_LOCATIONS',
+          matchPath: (p) =>
+            Boolean(p && p.startsWith('/admin/locations') && !p.startsWith('/admin/locations/intelligence')),
+        },
+        {
+          title: 'Location & POI Hub',
+          href: '/admin/locations/intelligence',
+          icon: <Compass className="h-4 w-4" />,
+          capability: 'MANAGE_LOCATIONS',
+          phaseBadge: 'Geo',
         },
       ],
     },
@@ -98,13 +109,13 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
           title: 'Resale Listings',
           href: '/admin/listings/resale',
           icon: <Tag className="h-4 w-4" />,
-          capability: 'MANAGE_RESALE',
+          anyCapabilities: ['resale.read', 'MANAGE_RESALE'],
         },
         {
           title: 'Rental Listings',
           href: '/admin/listings/rent',
           icon: <KeyRound className="h-4 w-4" />,
-          capability: 'MANAGE_RENTAL',
+          anyCapabilities: ['rental.read', 'MANAGE_RENTAL'],
         },
       ],
     },
@@ -177,6 +188,13 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
           href: '/admin/site-visits',
           icon: <FileCheck2 className="h-4 w-4" />,
           capability: 'enquiry.manageSiteVisit',
+        },
+        {
+          title: 'Property Portfolios',
+          href: '/admin/portfolios',
+          icon: <Briefcase className="h-4 w-4" />,
+          capability: 'portfolio.read',
+          matchPath: (p) => Boolean(p && p.startsWith('/admin/portfolios')),
         },
       ],
     },
@@ -312,7 +330,9 @@ export function AdminSidebar({ onCloseMobile }: AdminSidebarProps) {
           const visibleItems = group.items.filter(
             (item) =>
               (!item.superAdminOnly || (authenticated && role === 'SUPER_ADMIN')) &&
-              (!item.capability || hasCapability(item.capability as any))
+              (!item.capability || hasCapability(item.capability as any)) &&
+              (!item.anyCapabilities ||
+                item.anyCapabilities.some((cap) => hasCapability(cap as any)))
           );
 
           if (visibleItems.length === 0) return null;

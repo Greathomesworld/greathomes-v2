@@ -14,7 +14,7 @@ import { ensureSeedData } from '@/src/infrastructure/seed';
 import { auditService } from '@/src/domain/audit/auditService';
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAnyCapability(req, ['staff.read', 'enquiry.assign']);
+  const auth = await requireAnyCapability(req, ['staff.read', 'enquiry.assign', 'portfolio.manageAll']);
   if (!auth.authorized || !auth.role) {
     return NextResponse.json(
       { error: 'FORBIDDEN', message: auth.error || 'Unauthorized' },

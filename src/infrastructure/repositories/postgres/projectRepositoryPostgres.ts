@@ -13,6 +13,8 @@ import {
   projectMedia,
   amenities,
   projectAmenities,
+  resaleListingAmenities,
+  rentalListingAmenities,
   projectFaqs,
   projectSeo,
   developerSeo,
@@ -87,6 +89,40 @@ function isMissingColumnError(err: unknown, columnName: string): boolean {
 
 function isMissingPriceOnRequestColumnError(err: unknown): boolean {
   return isMissingColumnError(err, 'price_on_request');
+}
+
+const PRE_0017_PROJECT_COLUMNS = [
+  'address',
+  'coordinate_source',
+  'coordinate_verification_status',
+  'coordinate_verified_at',
+  'coordinate_verified_by',
+  'coordinate_notes',
+  'coordinate_evidence_url',
+] as const;
+
+function isMissing0017ProjectColumnError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as any).code || (err as any).cause?.code;
+  const msg = `${String((err as any).message || '')} ${String((err as any).cause?.message || '')}`;
+  const mentionsColumn = PRE_0017_PROJECT_COLUMNS.some((col) => msg.includes(col));
+  if (mentionsColumn) return true;
+  // Also handle generic PostgreSQL undefined_column (42703) when schema lags behind Drizzle definitions
+  return code === '42703';
+}
+
+function isMissingProjectSchemaColumnError(err: unknown): boolean {
+  return isMissingPriceOnRequestColumnError(err) || isMissing0017ProjectColumnError(err);
+}
+
+function strip0017ProjectFields(payload: Record<string, any>): void {
+  delete payload.address;
+  delete payload.coordinateSource;
+  delete payload.coordinateVerificationStatus;
+  delete payload.coordinateVerifiedAt;
+  delete payload.coordinateVerifiedBy;
+  delete payload.coordinateNotes;
+  delete payload.coordinateEvidenceUrl;
 }
 
 function isMissingTypologyColumnError(err: unknown): boolean {
@@ -222,6 +258,11 @@ const legacyProjectSelect = {
   updatedAt: projects.updatedAt,
 };
 
+const projectSelectWithout0017 = {
+  ...legacyProjectSelect,
+  priceOnRequest: projects.priceOnRequest,
+};
+
 const legacyConfigurationSelectWithoutTypology = {
   id: projectConfigurations.id,
   projectId: projectConfigurations.projectId,
@@ -276,6 +317,12 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
       possession: data.possession ?? null,
       latitude: data.latitude !== undefined && data.latitude !== null ? data.latitude.toString() : null,
       longitude: data.longitude !== undefined && data.longitude !== null ? data.longitude.toString() : null,
+      address: data.address ?? null,
+      coordinateSource: data.coordinateSource ?? (data.latitude != null && data.longitude != null ? 'PROJECT' : 'NONE'),
+      coordinateVerificationStatus: data.coordinateVerificationStatus ?? 'LOCATION_PENDING',
+      coordinateVerifiedAt: data.coordinateVerifiedAt ? new Date(data.coordinateVerifiedAt) : null,
+      coordinateVerifiedBy: data.coordinateVerifiedBy ?? null,
+      coordinateNotes: data.coordinateNotes ?? null,
       featured: data.featured ?? false,
       isPublished: data.isPublished ?? true,
     };
@@ -287,13 +334,23 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
         .returning();
       return this.mapRowToEntity(row);
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      delete baseValues.priceOnRequest;
-      const [row] = await db
-        .insert(projects)
-        .values(baseValues as any)
-        .returning(legacyProjectSelect);
-      return this.mapRowToEntity({ ...row, priceOnRequest: Boolean(data.priceOnRequest) });
+      if (!isMissingProjectSchemaColumnError(err)) throw err;
+      strip0017ProjectFields(baseValues);
+      try {
+        const [row] = await db
+          .insert(projects)
+          .values(baseValues as any)
+          .returning(projectSelectWithout0017);
+        return this.mapRowToEntity(row);
+      } catch (innerErr) {
+        if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        delete baseValues.priceOnRequest;
+        const [row] = await db
+          .insert(projects)
+          .values(baseValues as any)
+          .returning(legacyProjectSelect);
+        return this.mapRowToEntity({ ...row, priceOnRequest: Boolean(data.priceOnRequest) });
+      }
     }
   }
 
@@ -307,10 +364,17 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
       if (rows.length === 0) return null;
       return this.mapRowToEntity(rows[0]);
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      const rows = await db.select(legacyProjectSelect).from(projects).where(eq(projects.id, id));
-      if (rows.length === 0) return null;
-      return this.mapRowToEntity(rows[0]);
+      if (!isMissingProjectSchemaColumnError(err)) throw err;
+      try {
+        const rows = await db.select(projectSelectWithout0017).from(projects).where(eq(projects.id, id));
+        if (rows.length === 0) return null;
+        return this.mapRowToEntity(rows[0]);
+      } catch (innerErr) {
+        if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        const rows = await db.select(legacyProjectSelect).from(projects).where(eq(projects.id, id));
+        if (rows.length === 0) return null;
+        return this.mapRowToEntity(rows[0]);
+      }
     }
   }
 
@@ -324,9 +388,15 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
       const rows = await db.select().from(projects).where(inArray(projects.id, validIds));
       return rows.map(r => this.mapRowToEntity(r));
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      const rows = await db.select(legacyProjectSelect).from(projects).where(inArray(projects.id, validIds));
-      return rows.map(r => this.mapRowToEntity(r));
+      if (!isMissingProjectSchemaColumnError(err)) throw err;
+      try {
+        const rows = await db.select(projectSelectWithout0017).from(projects).where(inArray(projects.id, validIds));
+        return rows.map(r => this.mapRowToEntity(r));
+      } catch (innerErr) {
+        if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        const rows = await db.select(legacyProjectSelect).from(projects).where(inArray(projects.id, validIds));
+        return rows.map(r => this.mapRowToEntity(r));
+      }
     }
   }
 
@@ -341,13 +411,23 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
       if (rows.length === 0) return null;
       return this.mapRowToEntity(rows[0]);
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      const rows = await db
-        .select(legacyProjectSelect)
-        .from(projects)
-        .where(sql`LOWER(${projects.slug}) = LOWER(${slug})`);
-      if (rows.length === 0) return null;
-      return this.mapRowToEntity(rows[0]);
+      if (!isMissingProjectSchemaColumnError(err)) throw err;
+      try {
+        const rows = await db
+          .select(projectSelectWithout0017)
+          .from(projects)
+          .where(sql`LOWER(${projects.slug}) = LOWER(${slug})`);
+        if (rows.length === 0) return null;
+        return this.mapRowToEntity(rows[0]);
+      } catch (innerErr) {
+        if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        const rows = await db
+          .select(legacyProjectSelect)
+          .from(projects)
+          .where(sql`LOWER(${projects.slug}) = LOWER(${slug})`);
+        if (rows.length === 0) return null;
+        return this.mapRowToEntity(rows[0]);
+      }
     }
   }
 
@@ -555,11 +635,19 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
         : await db.select().from(projects);
       return rows.map(r => this.mapRowToEntity(r));
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      const rows = conditions.length > 0
-        ? await db.select(legacyProjectSelect).from(projects).where(and(...conditions))
-        : await db.select(legacyProjectSelect).from(projects);
-      return rows.map(r => this.mapRowToEntity(r));
+      if (!isMissingProjectSchemaColumnError(err)) throw err;
+      try {
+        const rows = conditions.length > 0
+          ? await db.select(projectSelectWithout0017).from(projects).where(and(...conditions))
+          : await db.select(projectSelectWithout0017).from(projects);
+        return rows.map(r => this.mapRowToEntity(r));
+      } catch (innerErr) {
+        if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        const rows = conditions.length > 0
+          ? await db.select(legacyProjectSelect).from(projects).where(and(...conditions))
+          : await db.select(legacyProjectSelect).from(projects);
+        return rows.map(r => this.mapRowToEntity(r));
+      }
     }
   }
 
@@ -603,9 +691,15 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
       const rows = await db.select().from(projects).where(whereExpr);
       return rows.map((r) => this.mapRowToEntity(r));
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      const rows = await db.select(legacyProjectSelect).from(projects).where(whereExpr);
-      return rows.map((r) => this.mapRowToEntity(r));
+      if (!isMissingProjectSchemaColumnError(err)) throw err;
+      try {
+        const rows = await db.select(projectSelectWithout0017).from(projects).where(whereExpr);
+        return rows.map((r) => this.mapRowToEntity(r));
+      } catch (innerErr) {
+        if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        const rows = await db.select(legacyProjectSelect).from(projects).where(whereExpr);
+        return rows.map((r) => this.mapRowToEntity(r));
+      }
     }
   }
 
@@ -631,16 +725,29 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
         .leftJoin(projectRera, eq(projectRera.projectId, projects.id))
         .where(inArray(projects.developerId, validIds));
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      rows = await db
-        .select({
-          project: legacyProjectSelect,
-          reraStatus: projectRera.status,
-          reraRegistrationNumber: projectRera.registrationNumber,
-        })
-        .from(projects)
-        .leftJoin(projectRera, eq(projectRera.projectId, projects.id))
-        .where(inArray(projects.developerId, validIds));
+      if (!isMissingProjectSchemaColumnError(err)) throw err;
+      try {
+        rows = await db
+          .select({
+            project: projectSelectWithout0017,
+            reraStatus: projectRera.status,
+            reraRegistrationNumber: projectRera.registrationNumber,
+          })
+          .from(projects)
+          .leftJoin(projectRera, eq(projectRera.projectId, projects.id))
+          .where(inArray(projects.developerId, validIds));
+      } catch (innerErr) {
+        if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        rows = await db
+          .select({
+            project: legacyProjectSelect,
+            reraStatus: projectRera.status,
+            reraRegistrationNumber: projectRera.registrationNumber,
+          })
+          .from(projects)
+          .leftJoin(projectRera, eq(projectRera.projectId, projects.id))
+          .where(inArray(projects.developerId, validIds));
+      }
     }
 
     const byProjectId = new Map<string, Project>();
@@ -688,6 +795,17 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
     if (data.possession !== undefined) updatePayload.possession = data.possession;
     if (data.latitude !== undefined) updatePayload.latitude = data.latitude !== null ? data.latitude.toString() : null;
     if (data.longitude !== undefined) updatePayload.longitude = data.longitude !== null ? data.longitude.toString() : null;
+    if (data.address !== undefined) updatePayload.address = data.address;
+    if (data.coordinateSource !== undefined) updatePayload.coordinateSource = data.coordinateSource;
+    if (data.coordinateVerificationStatus !== undefined) {
+      updatePayload.coordinateVerificationStatus = data.coordinateVerificationStatus;
+    }
+    if (data.coordinateVerifiedAt !== undefined) {
+      updatePayload.coordinateVerifiedAt = data.coordinateVerifiedAt ? new Date(data.coordinateVerifiedAt) : null;
+    }
+    if (data.coordinateVerifiedBy !== undefined) updatePayload.coordinateVerifiedBy = data.coordinateVerifiedBy;
+    if (data.coordinateNotes !== undefined) updatePayload.coordinateNotes = data.coordinateNotes;
+    if (data.coordinateEvidenceUrl !== undefined) updatePayload.coordinateEvidenceUrl = data.coordinateEvidenceUrl;
     if (data.featured !== undefined) updatePayload.featured = data.featured;
     if (data.isPublished !== undefined) updatePayload.isPublished = data.isPublished;
 
@@ -701,16 +819,85 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
       if (!row) return null;
       return this.mapRowToEntity(row);
     } catch (err) {
-      if (!isMissingPriceOnRequestColumnError(err)) throw err;
-      delete updatePayload.priceOnRequest;
+      if (!isMissingProjectSchemaColumnError(err)) throw err;
+      strip0017ProjectFields(updatePayload);
+      try {
+        const [row] = await db
+          .update(projects)
+          .set(updatePayload)
+          .where(eq(projects.id, id))
+          .returning(projectSelectWithout0017);
+
+        if (!row) return null;
+        return this.mapRowToEntity(row);
+      } catch (innerErr) {
+        if (!isMissingPriceOnRequestColumnError(innerErr)) throw innerErr;
+        delete updatePayload.priceOnRequest;
+        const [row] = await db
+          .update(projects)
+          .set(updatePayload)
+          .where(eq(projects.id, id))
+          .returning(legacyProjectSelect);
+
+        if (!row) return null;
+        return this.mapRowToEntity({ ...row, priceOnRequest: Boolean(data.priceOnRequest) });
+      }
+    }
+  }
+
+  /**
+   * Strict writer for Admin Project Pin Verification.
+   * Unlike generic `update()`, this NEVER silently strips 0017 coordinate provenance columns.
+   * If the database has not yet applied migration 0017, it throws SchemaMigrationPendingError
+   * so admins receive an honest 409/503 error instead of a false "verified" confirmation.
+   */
+  async updateProjectPinStrict(id: string, data: Partial<Project>): Promise<Project | null> {
+    const db = requirePostgresDb('Project');
+
+    const updatePayload: Record<string, any> = {
+      updatedAt: new Date(),
+    };
+    if (data.latitude !== undefined) {
+      updatePayload.latitude = data.latitude !== null ? data.latitude.toString() : null;
+    }
+    if (data.longitude !== undefined) {
+      updatePayload.longitude = data.longitude !== null ? data.longitude.toString() : null;
+    }
+    if (data.address !== undefined) updatePayload.address = data.address;
+    if (data.coordinateSource !== undefined) updatePayload.coordinateSource = data.coordinateSource;
+    if (data.coordinateVerificationStatus !== undefined) {
+      updatePayload.coordinateVerificationStatus = data.coordinateVerificationStatus;
+    }
+    if (data.coordinateVerifiedAt !== undefined) {
+      updatePayload.coordinateVerifiedAt = data.coordinateVerifiedAt
+        ? new Date(data.coordinateVerifiedAt)
+        : null;
+    }
+    if (data.coordinateVerifiedBy !== undefined) {
+      updatePayload.coordinateVerifiedBy = data.coordinateVerifiedBy;
+    }
+    if (data.coordinateNotes !== undefined) updatePayload.coordinateNotes = data.coordinateNotes;
+    if (data.coordinateEvidenceUrl !== undefined) {
+      updatePayload.coordinateEvidenceUrl = data.coordinateEvidenceUrl;
+    }
+
+    try {
       const [row] = await db
         .update(projects)
         .set(updatePayload)
         .where(eq(projects.id, id))
-        .returning(legacyProjectSelect);
+        .returning();
 
       if (!row) return null;
-      return this.mapRowToEntity({ ...row, priceOnRequest: Boolean(data.priceOnRequest) });
+      return this.mapRowToEntity(row);
+    } catch (err) {
+      if (isMissing0017ProjectColumnError(err)) {
+        throw new SchemaMigrationPendingError(
+          'Project pin verification requires database migration 0017 (coordinate provenance columns are not yet present in this database). Save aborted to prevent silent provenance loss.',
+          '0017_location_connectivity_governance'
+        );
+      }
+      throw err;
     }
   }
 
@@ -742,6 +929,13 @@ export class ProjectRepositoryPostgres implements ProjectRepository {
       possession: row.possession ?? null,
       latitude: row.latitude !== null && row.latitude !== undefined ? parseFloat(row.latitude) : null,
       longitude: row.longitude !== null && row.longitude !== undefined ? parseFloat(row.longitude) : null,
+      address: row.address ?? null,
+      coordinateSource: row.coordinateSource ?? null,
+      coordinateVerificationStatus: row.coordinateVerificationStatus ?? null,
+      coordinateVerifiedAt: row.coordinateVerifiedAt ? new Date(row.coordinateVerifiedAt) : null,
+      coordinateVerifiedBy: row.coordinateVerifiedBy ?? null,
+      coordinateNotes: row.coordinateNotes ?? null,
+      coordinateEvidenceUrl: row.coordinateEvidenceUrl ?? null,
       featured: row.featured,
       isPublished: row.isPublished,
       createdAt: new Date(row.createdAt),
@@ -1638,6 +1832,47 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
     };
   }
 
+  async createManyIdempotent(
+    items: Omit<Amenity, 'id' | 'createdAt' | 'updatedAt'>[]
+  ): Promise<{ created: Amenity[]; skippedSlugs: string[] }> {
+    if (items.length === 0) {
+      return { created: [], skippedSlugs: [] };
+    }
+    const db = requirePostgresDb('Project');
+    return db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(amenities)
+        .values(
+          items.map((item) => ({
+            name: item.name,
+            slug: item.slug,
+            category: item.category || 'GENERAL',
+            icon: item.icon ?? null,
+          })) as any
+        )
+        .onConflictDoNothing({ target: amenities.slug })
+        .returning();
+
+      const insertedSlugSet = new Set(inserted.map((r) => r.slug.toLowerCase()));
+      const skippedSlugs = items
+        .map((item) => item.slug)
+        .filter((slug) => !insertedSlugSet.has(slug.toLowerCase()));
+
+      return {
+        created: inserted.map((row) => ({
+          id: row.id,
+          name: row.name,
+          slug: row.slug,
+          category: row.category as any,
+          icon: row.icon ?? undefined,
+          createdAt: new Date(row.createdAt),
+          updatedAt: new Date(row.updatedAt),
+        })),
+        skippedSlugs,
+      };
+    });
+  }
+
   async update(id: string, data: Partial<Amenity>): Promise<Amenity | null> {
     const db = requirePostgresDb('Project');
 
@@ -1667,7 +1902,6 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
 
   async delete(id: string): Promise<boolean> {
     const db = requirePostgresDb('Project');
-    await db.delete(projectAmenities).where(eq(projectAmenities.amenityId, id));
     const res = await db.delete(amenities).where(eq(amenities.id, id)).returning();
     return res.length > 0;
   }
@@ -1679,6 +1913,108 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
       .from(projectAmenities)
       .where(eq(projectAmenities.amenityId, amenityId));
     return Number(rows[0]?.count ?? 0);
+  }
+
+  async getAssociationCounts(amenityId: string): Promise<{
+    projectCount: number;
+    resaleCount: number;
+    rentalCount: number;
+    totalCount: number;
+  }> {
+    const map = await this.getAssociationCountsByAmenityIds([amenityId]);
+    return (
+      map.get(amenityId) || {
+        projectCount: 0,
+        resaleCount: 0,
+        rentalCount: 0,
+        totalCount: 0,
+      }
+    );
+  }
+
+  async getAssociationCountsByAmenityIds(
+    amenityIds?: string[]
+  ): Promise<
+    Map<
+      string,
+      {
+        projectCount: number;
+        resaleCount: number;
+        rentalCount: number;
+        totalCount: number;
+      }
+    >
+  > {
+    const db = requirePostgresDb('Project');
+    const counts = new Map<
+      string,
+      { projectCount: number; resaleCount: number; rentalCount: number; totalCount: number }
+    >();
+
+    const filterIds = amenityIds && amenityIds.length > 0 ? Array.from(new Set(amenityIds)) : null;
+    if (amenityIds && amenityIds.length === 0) {
+      return counts;
+    }
+
+    const ensureEntry = (id: string) => {
+      let entry = counts.get(id);
+      if (!entry) {
+        entry = { projectCount: 0, resaleCount: 0, rentalCount: 0, totalCount: 0 };
+        counts.set(id, entry);
+      }
+      return entry;
+    };
+
+    const [projRows, resaleRows, rentalRows] = await Promise.all([
+      filterIds
+        ? db
+            .select({ amenityId: projectAmenities.amenityId, count: sql<number>`count(*)` })
+            .from(projectAmenities)
+            .where(inArray(projectAmenities.amenityId, filterIds))
+            .groupBy(projectAmenities.amenityId)
+        : db
+            .select({ amenityId: projectAmenities.amenityId, count: sql<number>`count(*)` })
+            .from(projectAmenities)
+            .groupBy(projectAmenities.amenityId),
+      filterIds
+        ? db
+            .select({ amenityId: resaleListingAmenities.amenityId, count: sql<number>`count(*)` })
+            .from(resaleListingAmenities)
+            .where(inArray(resaleListingAmenities.amenityId, filterIds))
+            .groupBy(resaleListingAmenities.amenityId)
+        : db
+            .select({ amenityId: resaleListingAmenities.amenityId, count: sql<number>`count(*)` })
+            .from(resaleListingAmenities)
+            .groupBy(resaleListingAmenities.amenityId),
+      filterIds
+        ? db
+            .select({ amenityId: rentalListingAmenities.amenityId, count: sql<number>`count(*)` })
+            .from(rentalListingAmenities)
+            .where(inArray(rentalListingAmenities.amenityId, filterIds))
+            .groupBy(rentalListingAmenities.amenityId)
+        : db
+            .select({ amenityId: rentalListingAmenities.amenityId, count: sql<number>`count(*)` })
+            .from(rentalListingAmenities)
+            .groupBy(rentalListingAmenities.amenityId),
+    ]);
+
+    for (const r of projRows) {
+      const entry = ensureEntry(r.amenityId);
+      entry.projectCount = Number(r.count ?? 0);
+    }
+    for (const r of resaleRows) {
+      const entry = ensureEntry(r.amenityId);
+      entry.resaleCount = Number(r.count ?? 0);
+    }
+    for (const r of rentalRows) {
+      const entry = ensureEntry(r.amenityId);
+      entry.rentalCount = Number(r.count ?? 0);
+    }
+    for (const entry of counts.values()) {
+      entry.totalCount = entry.projectCount + entry.resaleCount + entry.rentalCount;
+    }
+
+    return counts;
   }
 
   async associateWithProject(projectId: string, amenityId: string, isFeatured = false, sortOrder = 0): Promise<void> {
@@ -1705,8 +2041,187 @@ export class AmenityRepositoryPostgres implements AmenityRepository {
     } as any);
   }
 
+  async associateManyWithProject(
+    projectId: string,
+    items: Array<{ amenityId: string; isFeatured?: boolean; sortOrder?: number }>
+  ): Promise<import('@/src/domain/amenities/amenityAssociationBatch').AmenityBatchAttachResult> {
+    const db = requirePostgresDb('Project');
+    if (items.length === 0) {
+      return {
+        attachedCount: 0,
+        skippedCount: 0,
+        failedCount: 0,
+        attachedIds: [],
+        skippedIds: [],
+        invalidIds: [],
+        results: [],
+      };
+    }
+
+    // Deduplicate incoming items by amenityId while preserving first-seen order
+    const uniqueItems: Array<{ amenityId: string; isFeatured?: boolean; sortOrder?: number }> = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      const trimmed = typeof item.amenityId === 'string' ? item.amenityId.trim() : '';
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      uniqueItems.push({ ...item, amenityId: trimmed });
+    }
+
+    const validFormatIds = uniqueItems
+      .map((i) => i.amenityId)
+      .filter((id) => isUuid(id));
+
+    return db.transaction(async (tx) => {
+      const masterRows =
+        validFormatIds.length > 0
+          ? await tx
+              .select({ id: amenities.id })
+              .from(amenities)
+              .where(inArray(amenities.id, validFormatIds))
+          : [];
+      const validMasterSet = new Set(masterRows.map((r) => r.id));
+
+      const invalidIds = uniqueItems
+        .map((i) => i.amenityId)
+        .filter((id) => !validMasterSet.has(id));
+
+      if (invalidIds.length > 0) {
+        return {
+          attachedCount: 0,
+          skippedCount: 0,
+          failedCount: invalidIds.length,
+          attachedIds: [],
+          skippedIds: [],
+          invalidIds,
+          results: uniqueItems.map((i) =>
+            validMasterSet.has(i.amenityId)
+              ? {
+                  amenityId: i.amenityId,
+                  status: 'INVALID' as const,
+                  message: 'Batch aborted because one or more amenity IDs were invalid.',
+                }
+              : {
+                  amenityId: i.amenityId,
+                  status: 'INVALID' as const,
+                  message: `Master amenity "${i.amenityId}" does not exist.`,
+                }
+          ),
+        };
+      }
+
+      const existingRows = await tx
+        .select({
+          amenityId: projectAmenities.amenityId,
+          sortOrder: projectAmenities.sortOrder,
+        })
+        .from(projectAmenities)
+        .where(eq(projectAmenities.projectId, projectId));
+
+      const existingSet = new Set(existingRows.map((r) => r.amenityId));
+      let nextSortOrder = existingRows.reduce(
+        (max, r) => (r.sortOrder > max ? r.sortOrder : max),
+        0
+      );
+
+      const toInsert: Array<{
+        projectId: string;
+        amenityId: string;
+        isFeatured: boolean;
+        sortOrder: number;
+      }> = [];
+      const attachedIds: string[] = [];
+      const skippedIds: string[] = [];
+      const results: import('@/src/domain/amenities/amenityAssociationBatch').AmenityBatchItemResult[] = [];
+
+      for (const item of uniqueItems) {
+        if (existingSet.has(item.amenityId)) {
+          skippedIds.push(item.amenityId);
+          results.push({
+            amenityId: item.amenityId,
+            status: 'ALREADY_ATTACHED',
+            message: 'Already attached to this project; preserved existing settings.',
+          });
+          continue;
+        }
+        nextSortOrder += 1;
+        const resolvedSortOrder =
+          typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder)
+            ? Math.max(0, Math.floor(item.sortOrder))
+            : nextSortOrder;
+
+        toInsert.push({
+          projectId,
+          amenityId: item.amenityId,
+          isFeatured: Boolean(item.isFeatured),
+          sortOrder: resolvedSortOrder,
+        });
+        attachedIds.push(item.amenityId);
+        results.push({
+          amenityId: item.amenityId,
+          status: 'ATTACHED',
+          message: 'Attached to project.',
+        });
+      }
+
+      if (toInsert.length > 0) {
+        await tx.insert(projectAmenities).values(toInsert as any);
+      }
+
+      return {
+        attachedCount: attachedIds.length,
+        skippedCount: skippedIds.length,
+        failedCount: 0,
+        attachedIds,
+        skippedIds,
+        invalidIds: [],
+        results,
+      };
+    });
+  }
+
+  async updateProjectAmenity(
+    projectId: string,
+    amenityId: string,
+    data: { isFeatured?: boolean; sortOrder?: number }
+  ): Promise<{ amenityId: string; isFeatured: boolean; sortOrder: number } | null> {
+    const db = requirePostgresDb('Project');
+    if (!isUuid(projectId) || !isUuid(amenityId)) return null;
+
+    const existing = await db
+      .select()
+      .from(projectAmenities)
+      .where(and(eq(projectAmenities.projectId, projectId), eq(projectAmenities.amenityId, amenityId)));
+
+    if (existing.length === 0) return null;
+
+    const current = existing[0];
+    const nextIsFeatured =
+      typeof data.isFeatured === 'boolean' ? data.isFeatured : current.isFeatured;
+    const nextSortOrder =
+      typeof data.sortOrder === 'number' && Number.isFinite(data.sortOrder)
+        ? Math.max(0, Math.floor(data.sortOrder))
+        : current.sortOrder;
+
+    await db
+      .update(projectAmenities)
+      .set({
+        isFeatured: nextIsFeatured,
+        sortOrder: nextSortOrder,
+        updatedAt: new Date(),
+      } as any)
+      .where(eq(projectAmenities.id, current.id));
+
+    return {
+      amenityId,
+      isFeatured: nextIsFeatured,
+      sortOrder: nextSortOrder,
+    };
+  }
+
   async dissociateFromProject(projectId: string, amenityId: string): Promise<boolean> {
     const db = requirePostgresDb('Project');
+    if (!isUuid(projectId) || !isUuid(amenityId)) return false;
 
     const res = await db
       .delete(projectAmenities)

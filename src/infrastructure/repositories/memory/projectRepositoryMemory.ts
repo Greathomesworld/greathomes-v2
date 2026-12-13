@@ -29,6 +29,13 @@ export class ProjectRepositoryMemory implements ProjectRepository {
       id: uuidv4(),
       priceOnRequest: Boolean(data.priceOnRequest),
       lifecycleStatus: data.lifecycleStatus ?? (data.isPublished === false ? 'DRAFT' : 'PUBLISHED'),
+      address: data.address ?? null,
+      coordinateSource: data.coordinateSource ?? (data.latitude != null && data.longitude != null ? 'PROJECT' : 'NONE'),
+      coordinateVerificationStatus: data.coordinateVerificationStatus ?? 'LOCATION_PENDING',
+      coordinateVerifiedAt: data.coordinateVerifiedAt ?? null,
+      coordinateVerifiedBy: data.coordinateVerifiedBy ?? null,
+      coordinateNotes: data.coordinateNotes ?? null,
+      coordinateEvidenceUrl: data.coordinateEvidenceUrl ?? null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -138,6 +145,10 @@ export class ProjectRepositoryMemory implements ProjectRepository {
       updatedAt: new Date(),
     };
     return this.projects[index];
+  }
+
+  async updateProjectPinStrict(id: string, data: Partial<Project>): Promise<Project | null> {
+    return this.update(id, data);
   }
 
   async delete(id: string): Promise<boolean> {
@@ -405,6 +416,8 @@ export class ProjectReraRepositoryMemory implements ProjectReraRepository {
 export class AmenityRepositoryMemory implements AmenityRepository {
   private amenities: Amenity[] = [];
   private projectAmenities: ProjectAmenity[] = [];
+  private resaleAmenities: { resaleListingId: string; amenityId: string }[] = [];
+  private rentalAmenities: { rentalListingId: string; amenityId: string }[] = [];
 
   async findAll(): Promise<Amenity[]> {
     return [...this.amenities];
@@ -478,6 +491,33 @@ export class AmenityRepositoryMemory implements AmenityRepository {
     return amenity;
   }
 
+  async createManyIdempotent(
+    items: Omit<Amenity, 'id' | 'createdAt' | 'updatedAt'>[]
+  ): Promise<{ created: Amenity[]; skippedSlugs: string[] }> {
+    const created: Amenity[] = [];
+    const skippedSlugs: string[] = [];
+    const existingSlugs = new Set(this.amenities.map((a) => a.slug.toLowerCase()));
+
+    for (const item of items) {
+      const slugLower = item.slug.toLowerCase();
+      if (existingSlugs.has(slugLower)) {
+        skippedSlugs.push(item.slug);
+        continue;
+      }
+      const record: Amenity = {
+        ...item,
+        id: uuidv4(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      this.amenities.push(record);
+      existingSlugs.add(slugLower);
+      created.push(record);
+    }
+
+    return { created, skippedSlugs };
+  }
+
   async update(id: string, data: Partial<Amenity>): Promise<Amenity | null> {
     const index = this.amenities.findIndex(a => a.id === id);
     if (index === -1) return null;
@@ -494,11 +534,54 @@ export class AmenityRepositoryMemory implements AmenityRepository {
     if (index === -1) return false;
     this.amenities.splice(index, 1);
     this.projectAmenities = this.projectAmenities.filter(pa => pa.amenityId !== id);
+    this.resaleAmenities = this.resaleAmenities.filter(ra => ra.amenityId !== id);
+    this.rentalAmenities = this.rentalAmenities.filter(ra => ra.amenityId !== id);
     return true;
   }
 
   async countProjectAssociations(amenityId: string): Promise<number> {
     return this.projectAmenities.filter(pa => pa.amenityId === amenityId).length;
+  }
+
+  async getAssociationCounts(amenityId: string): Promise<{
+    projectCount: number;
+    resaleCount: number;
+    rentalCount: number;
+    totalCount: number;
+  }> {
+    const projectCount = this.projectAmenities.filter((pa) => pa.amenityId === amenityId).length;
+    const resaleCount = this.resaleAmenities.filter((ra) => ra.amenityId === amenityId).length;
+    const rentalCount = this.rentalAmenities.filter((ra) => ra.amenityId === amenityId).length;
+    return {
+      projectCount,
+      resaleCount,
+      rentalCount,
+      totalCount: projectCount + resaleCount + rentalCount,
+    };
+  }
+
+  async getAssociationCountsByAmenityIds(
+    amenityIds?: string[]
+  ): Promise<
+    Map<
+      string,
+      {
+        projectCount: number;
+        resaleCount: number;
+        rentalCount: number;
+        totalCount: number;
+      }
+    >
+  > {
+    const ids = amenityIds ?? this.amenities.map((a) => a.id);
+    const map = new Map<
+      string,
+      { projectCount: number; resaleCount: number; rentalCount: number; totalCount: number }
+    >();
+    for (const id of ids) {
+      map.set(id, await this.getAssociationCounts(id));
+    }
+    return map;
   }
 
   async associateWithProject(
@@ -525,6 +608,130 @@ export class AmenityRepositoryMemory implements AmenityRepository {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+  }
+
+  async associateWithResale(resaleListingId: string, amenityId: string): Promise<void> {
+    if (!this.resaleAmenities.some((ra) => ra.resaleListingId === resaleListingId && ra.amenityId === amenityId)) {
+      this.resaleAmenities.push({ resaleListingId, amenityId });
+    }
+  }
+
+  async associateWithRental(rentalListingId: string, amenityId: string): Promise<void> {
+    if (!this.rentalAmenities.some((ra) => ra.rentalListingId === rentalListingId && ra.amenityId === amenityId)) {
+      this.rentalAmenities.push({ rentalListingId, amenityId });
+    }
+  }
+
+  async associateManyWithProject(
+    projectId: string,
+    items: Array<{ amenityId: string; isFeatured?: boolean; sortOrder?: number }>
+  ): Promise<import('@/src/domain/amenities/amenityAssociationBatch').AmenityBatchAttachResult> {
+    const uniqueItems: Array<{ amenityId: string; isFeatured?: boolean; sortOrder?: number }> = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      const trimmed = typeof item.amenityId === 'string' ? item.amenityId.trim() : '';
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      uniqueItems.push({ ...item, amenityId: trimmed });
+    }
+
+    const validMasterSet = new Set(this.amenities.map((a) => a.id));
+    const invalidIds = uniqueItems
+      .map((i) => i.amenityId)
+      .filter((id) => !validMasterSet.has(id));
+
+    if (invalidIds.length > 0) {
+      return {
+        attachedCount: 0,
+        skippedCount: 0,
+        failedCount: invalidIds.length,
+        attachedIds: [],
+        skippedIds: [],
+        invalidIds,
+        results: uniqueItems.map((i) => ({
+          amenityId: i.amenityId,
+          status: 'INVALID' as const,
+          message: validMasterSet.has(i.amenityId)
+            ? 'Batch aborted because one or more amenity IDs were invalid.'
+            : `Master amenity "${i.amenityId}" does not exist.`,
+        })),
+      };
+    }
+
+    const existingForProject = this.projectAmenities.filter((pa) => pa.projectId === projectId);
+    const existingSet = new Set(existingForProject.map((pa) => pa.amenityId));
+    let nextSortOrder = existingForProject.reduce(
+      (max, pa) => (pa.sortOrder > max ? pa.sortOrder : max),
+      0
+    );
+
+    const attachedIds: string[] = [];
+    const skippedIds: string[] = [];
+    const results: import('@/src/domain/amenities/amenityAssociationBatch').AmenityBatchItemResult[] = [];
+
+    for (const item of uniqueItems) {
+      if (existingSet.has(item.amenityId)) {
+        skippedIds.push(item.amenityId);
+        results.push({
+          amenityId: item.amenityId,
+          status: 'ALREADY_ATTACHED',
+          message: 'Already attached to this project; preserved existing settings.',
+        });
+        continue;
+      }
+      nextSortOrder += 1;
+      const resolvedSortOrder =
+        typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder)
+          ? Math.max(0, Math.floor(item.sortOrder))
+          : nextSortOrder;
+
+      this.projectAmenities.push({
+        id: uuidv4(),
+        projectId,
+        amenityId: item.amenityId,
+        isFeatured: Boolean(item.isFeatured),
+        sortOrder: resolvedSortOrder,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      attachedIds.push(item.amenityId);
+      results.push({
+        amenityId: item.amenityId,
+        status: 'ATTACHED',
+        message: 'Attached to project.',
+      });
+    }
+
+    return {
+      attachedCount: attachedIds.length,
+      skippedCount: skippedIds.length,
+      failedCount: 0,
+      attachedIds,
+      skippedIds,
+      invalidIds: [],
+      results,
+    };
+  }
+
+  async updateProjectAmenity(
+    projectId: string,
+    amenityId: string,
+    data: { isFeatured?: boolean; sortOrder?: number }
+  ): Promise<{ amenityId: string; isFeatured: boolean; sortOrder: number } | null> {
+    const existing = this.projectAmenities.find(
+      (pa) => pa.projectId === projectId && pa.amenityId === amenityId
+    );
+    if (!existing) return null;
+    if (typeof data.isFeatured === 'boolean') existing.isFeatured = data.isFeatured;
+    if (typeof data.sortOrder === 'number' && Number.isFinite(data.sortOrder)) {
+      existing.sortOrder = Math.max(0, Math.floor(data.sortOrder));
+    }
+    existing.updatedAt = new Date();
+    return {
+      amenityId,
+      isFeatured: existing.isFeatured,
+      sortOrder: existing.sortOrder,
+    };
   }
 
   async dissociateFromProject(projectId: string, amenityId: string): Promise<boolean> {

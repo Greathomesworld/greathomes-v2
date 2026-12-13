@@ -1,3 +1,5 @@
+import { formatBhkNumber, type ConfigurationTypology } from '../typology';
+
 export async function generateNewListingSlug(params: {
   projectName?: string | null;
   projectSlug?: string | null;
@@ -5,6 +7,7 @@ export async function generateNewListingSlug(params: {
   locationSlug?: string | null;
   bedroomCount?: number | null;
   propertyType?: string | null;
+  typology?: ConfigurationTypology | string | null;
   plotArea?: number | null;
   listingType: 'resale' | 'rental';
   checkExists: (slug: string) => Promise<boolean>;
@@ -17,14 +20,20 @@ export async function generateNewListingSlug(params: {
     'residence';
 
   const propTypeUpper = (params.propertyType || '').toUpperCase();
+  const typologyUpper = (params.typology || '').toUpperCase();
+  const formattedBhk = formatBhkNumber(params.bedroomCount);
+  const bhkSlugToken = formattedBhk ? formattedBhk.replace(/\./g, '-') : null;
+
   const unitPart =
     propTypeUpper === 'PLOT'
       ? params.plotArea && params.plotArea > 0
         ? `plot-${Math.round(params.plotArea)}sqft`
         : 'plot'
+      : typologyUpper === 'STUDIO'
+      ? 'studio'
       : propTypeUpper === 'INDEPENDENT_HOUSE'
-      ? `${params.bedroomCount && params.bedroomCount > 0 ? `${params.bedroomCount}bhk-` : ''}house`
-      : `${params.bedroomCount && params.bedroomCount > 0 ? params.bedroomCount : 1}bhk`;
+      ? `${bhkSlugToken ? `${bhkSlugToken}bhk-` : ''}house`
+      : `${bhkSlugToken || '1'}bhk`;
   const typePart = params.listingType === 'resale' ? 'resale' : 'rental';
 
   for (let attempt = 0; attempt < 5; attempt++) {

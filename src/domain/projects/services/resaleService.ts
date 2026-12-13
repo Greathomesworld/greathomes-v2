@@ -7,7 +7,13 @@ import {
   FacingDirection,
   FloorCategory,
   PossessionStatus,
+  ConfigurationTypology,
 } from '../entities/resaleEntities';
+import {
+  resolveAndValidateListingClassification,
+  resolveProjectConfigurationId,
+} from '../listingClassification';
+import { resolveConfigurationTypology } from '../typology';
 import {
   PublicResaleListingDto,
   AdminResaleListingDto,
@@ -25,7 +31,11 @@ import {
   ResaleListingDetailViewModel,
   toResaleListingDetailViewModel,
 } from '../viewModels/listingDetailViewModel';
-import { getEligibleResaleListings } from '../viewModels/projectSectionEligibility';
+import {
+  getEligibleAmenities,
+  getEligibleResaleListings,
+} from '../viewModels/projectSectionEligibility';
+import type { PublicProjectAmenityDto } from '../dto/projectDto';
 import { generateNewListingSlug } from './listingSlugGenerator';
 import { parseListingDate } from './listingDateNormalizer';
 import { isPostgresConfigured } from '@/src/db/client';
@@ -35,9 +45,37 @@ import {
   projectConfigurationRepository,
   projectMediaRepository,
   projectReraRepository,
+  amenityRepository,
 } from '../../../infrastructure/repositories/projectProvider';
 import { developerRepository } from '../../../infrastructure/repositories/developerProvider';
+import { furnishingService } from '../../furnishings/services/furnishingService';
+import type { PublicListingFurnishingDto } from '../../furnishings/dto';
 import { isKnownTestDeveloperSlug } from '../../developers/services/developerService';
+import { auditService } from '../../audit/auditService';
+import {
+  type AuditedStaffActor,
+  type SuperAdminExceptionInput,
+  MIN_EXCEPTION_REASON_LENGTH,
+  computeLegacyListingWarnings,
+  isValidUuid,
+  normalizeFacingDirection,
+  normalizeFloorCategory,
+  normalizeFurnishingStatus,
+  normalizePossessionStatus,
+  resolveStandaloneLocationCase,
+  validateCanonicalAreas,
+} from '../../properties/canonicalContract';
+import { validateListingStructuralSpecs } from '../../properties/structuralSpecsValidation';
+import type { StaffRole } from '../../auth/roles';
+import { canViewListingPrivateContacts } from '../adminListingPrivacy';
+import {
+  buildAdminResaleListItemDto,
+  matchesAdminListingSearch,
+  type AdminListingProjectSummaryDto,
+  type PaginatedAdminListingListResult,
+  type ParsedAdminListingListQuery,
+} from '../adminListingListContract';
+import { executeAtomicListingLifecycleTransition } from '../../propertySubmission/lifecycleSync';
 
 export const KNOWN_TEST_RESALE_LISTING_IDS = new Set([
   'resale-neon-1792051107365',
@@ -133,6 +171,170 @@ const VALID_LIFECYCLE_TRANSITIONS: Record<ResaleLifecycleStatus, ResaleLifecycle
   SOLD_RENTED: ['ARCHIVED'],
   ARCHIVED: ['DRAFT'],
 };
+
+const PROTECTED_LISTING_FIELDS = new Set([
+  'id',
+  'slug',
+  'lifecycleStatus',
+  'verificationStatus',
+  'verifiedAt',
+  'verifiedBy',
+  'createdAt',
+  'updatedAt',
+]);
+
+const ALLOWED_RESALE_MUTATION_FIELDS = new Set([
+  'projectId',
+  'projectConfigurationId',
+  'locationId',
+  'latitude',
+  'longitude',
+  'geometry',
+  'propertyType',
+  'typology',
+  'configuration',
+  'bedroomCount',
+  'carpetArea',
+  'builtUpArea',
+  'superBuiltUpArea',
+  'plotArea',
+  'askingPrice',
+  'furnishing',
+  'facing',
+  'floorCategory',
+  'possession',
+  'possessionDate',
+  'description',
+  'customLocalityDisplay',
+  'customProjectDisplay',
+  'bathroomCount',
+  'balconyCount',
+  'coveredParking',
+  'openParking',
+  'propertyAgeYears',
+  'totalFloors',
+  'isCornerPlot',
+  'headline',
+  'listingPartyType',
+  'listingPartyDisplayName',
+  'ownerName',
+  'ownerPhone',
+  'ownerEmail',
+  'brokerName',
+  'brokerPhone',
+  'brokerEmail',
+  'privatePhone',
+  'privateEmail',
+  'internalNotes',
+  'source',
+  'crmId',
+]);
+
+const ALLOWED_PROPERTY_TYPES = new Set([
+  'APARTMENT',
+  'FLAT',
+  'VILLA',
+  'INDEPENDENT_HOUSE',
+  'PLOT',
+  'DUPLEX',
+  'PENTHOUSE',
+]);
+const ALLOWED_LISTING_PARTY_TYPES = new Set(['OWNER', 'LISTING_PARTNER']);
+const ALLOWED_FURNISHING_STATUSES = new Set(['UNFURNISHED', 'SEMI_FURNISHED', 'FULLY_FURNISHED']);
+const ALLOWED_FACING_DIRECTIONS = new Set([
+  'NORTH',
+  'SOUTH',
+  'EAST',
+  'WEST',
+  'NORTH_EAST',
+  'NORTH_WEST',
+  'SOUTH_EAST',
+  'SOUTH_WEST',
+  'UNKNOWN',
+]);
+const ALLOWED_FLOOR_CATEGORIES = new Set([
+  'GROUND_FLOOR',
+  'LOWER_FLOOR',
+  'MID_FLOOR',
+  'HIGHER_FLOOR',
+  'HIGH_FLOOR',
+]);
+const ALLOWED_POSSESSION_STATUSES = new Set([
+  'READY',
+  'UNDER_CONSTRUCTION',
+  'OCCUPIED',
+  'AVAILABLE_FROM_DATE',
+]);
+const ALLOWED_VERIFICATION_STATUSES = new Set(['UNVERIFIED', 'PENDING', 'VERIFIED', 'REJECTED']);
+
+function assertValidMutationKeys(data: unknown, allowedKeys: Set<string>): asserts data is Record<string, any> {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new ValidationError('Invalid listing payload.');
+  }
+  for (const key of Object.keys(data)) {
+    if (PROTECTED_LISTING_FIELDS.has(key)) {
+      throw new ValidationError(`System-managed field '${key}' cannot be modified directly.`);
+    }
+    if (!allowedKeys.has(key)) {
+      throw new ValidationError(`Unexpected field '${key}' in resale listing payload.`);
+    }
+  }
+}
+
+function assertPositiveFiniteNumber(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new ValidationError(`${label} must be a positive number.`);
+  }
+  return value;
+}
+
+function assertValidSuperAdminException(
+  actor: AuditedStaffActor | undefined,
+  exception: SuperAdminExceptionInput | undefined,
+  code: string,
+  description: string
+): string {
+  if (actor?.role !== 'SUPER_ADMIN') {
+    throw new ValidationError(`${code}: ${description} Only SUPER_ADMIN may authorize an exception.`);
+  }
+  if (!exception || exception.authorized !== true) {
+    throw new ValidationError(`${code}: ${description}`);
+  }
+  const reason = typeof exception.reason === 'string' ? exception.reason.trim() : '';
+  if (reason.length < MIN_EXCEPTION_REASON_LENGTH) {
+    throw new ValidationError(
+      `${code}: SUPER_ADMIN exception requires a non-empty audit reason of at least ${MIN_EXCEPTION_REASON_LENGTH} characters.`
+    );
+  }
+  return reason;
+}
+
+async function recordListingExceptionAudit(
+  actor: AuditedStaffActor,
+  resourceId: string,
+  exceptionType: 'CUSTOM_LOCALITY_EXCEPTION' | 'LEGACY_CARPET_AREA_REACTIVATION_EXCEPTION',
+  reason: string,
+  metadata: Record<string, unknown>,
+  onAuditEvent?: (event: Record<string, unknown>) => void | Promise<void>
+): Promise<void> {
+  const payload = {
+    action: 'OVERRIDE' as const,
+    resourceType: 'RESALE_LISTING' as const,
+    resourceId,
+    success: true,
+    metadata: {
+      exceptionType,
+      reason,
+      ...metadata,
+    },
+  };
+  if (onAuditEvent) {
+    await onAuditEvent({ actor, ...payload });
+  }
+  if (isPostgresConfigured()) {
+    await auditService.record(null, { id: actor.id, role: actor.role }, payload);
+  }
+}
 
 export class ResaleListingService {
   constructor(
@@ -233,6 +435,21 @@ export class ResaleListingService {
       ).sort((a, b) => a - b);
       const startingPrice = proj.pricing?.startingPrice ?? proj.startingPrice ?? null;
 
+      const rawProjAmenities: PublicProjectAmenityDto[] = Array.isArray(proj.amenities)
+        ? proj.amenities
+            .filter((a: any) => a && a.id && a.name)
+            .map((a: any, idx: number) => ({
+              id: String(a.id),
+              name: String(a.name),
+              slug: String(a.slug || ''),
+              category: String(a.category || 'GENERAL'),
+              icon: a.icon ?? null,
+              isFeatured: Boolean(a.isFeatured),
+              sortOrder: typeof a.sortOrder === 'number' ? a.sortOrder : idx,
+            }))
+        : [];
+      const projectAmenities = getEligibleAmenities(rawProjAmenities);
+
       return {
         id: proj.id,
         name: proj.name,
@@ -248,6 +465,7 @@ export class ResaleListingService {
         featuredImageUrl: normalizeMediaPublicUrl(featuredMedia?.url ?? proj.featuredImageUrl ?? null),
         bhkSummary: bhks,
         startingPrice: typeof startingPrice === 'number' ? startingPrice : null,
+        amenities: projectAmenities,
       };
     }
 
@@ -255,12 +473,13 @@ export class ResaleListingService {
     if (!proj) return null;
     if (!includeUnpublished && !this.isProjectPublished(proj)) return null;
 
-    const [location, dev, mediaList, configs, rera] = await Promise.all([
+    const [location, dev, mediaList, configs, rera, rawProjectAmenities] = await Promise.all([
       proj.locationId ? locationRepository.findById(proj.locationId) : Promise.resolve(null),
       proj.developerId ? developerRepository.findById(proj.developerId) : Promise.resolve(null),
       projectMediaRepository.findByProjectId(projectId),
       projectConfigurationRepository.findByProjectId(projectId),
       projectReraRepository.findByProjectId(projectId),
+      amenityRepository.findByProjectId(projectId),
     ]);
 
     if (!includeUnpublished && dev && (dev.status !== 'PUBLISHED' || isKnownTestDeveloperSlug(dev.slug))) {
@@ -291,6 +510,18 @@ export class ResaleListingService {
           ? proj.startingPrice
           : null;
 
+    const projectAmenities = getEligibleAmenities(
+      (Array.isArray(rawProjectAmenities) ? rawProjectAmenities : []).map((entry) => ({
+        id: entry.amenity.id,
+        name: entry.amenity.name,
+        slug: entry.amenity.slug,
+        category: entry.amenity.category,
+        icon: entry.amenity.icon ?? null,
+        isFeatured: Boolean(entry.isFeatured),
+        sortOrder: entry.sortOrder ?? 0,
+      }))
+    );
+
     return {
       id: proj.id,
       name: proj.name,
@@ -306,6 +537,7 @@ export class ResaleListingService {
       featuredImageUrl: normalizeMediaPublicUrl(featuredMedia?.url ?? null),
       bhkSummary: bhks,
       startingPrice,
+      amenities: projectAmenities,
     };
   }
 
@@ -324,12 +556,15 @@ export class ResaleListingService {
       featuredImageUrl?: string | null;
       bhkSummary?: number[];
       startingPrice?: number | null;
+      amenities?: PublicProjectAmenityDto[];
     } | null,
     preloadedOptions?: {
       locationDto?: { id: string; name: string; slug: string; type: any } | null;
       mediaList?: any[];
       amenitiesList?: any[];
       skipAmenities?: boolean;
+      furnishingsList?: PublicListingFurnishingDto[];
+      skipFurnishings?: boolean;
     }
   ): Promise<PublicResaleListingDto> {
     let projectDto = null;
@@ -351,7 +586,7 @@ export class ResaleListingService {
       locationDto = projectDto.location;
     }
 
-    const [mediaList, amenitiesList] = await Promise.all([
+    const [mediaList, amenitiesList, furnishingsList] = await Promise.all([
       preloadedOptions?.mediaList
         ? Promise.resolve(preloadedOptions.mediaList)
         : this.repo.findMediaByListingId(listing.id),
@@ -360,6 +595,11 @@ export class ResaleListingService {
         : preloadedOptions?.skipAmenities
           ? Promise.resolve([])
           : this.repo.findAmenitiesByListingId(listing.id),
+      preloadedOptions?.furnishingsList
+        ? Promise.resolve(preloadedOptions.furnishingsList)
+        : preloadedOptions?.skipFurnishings
+          ? Promise.resolve([])
+          : furnishingService.getPublicResaleFurnishings(listing.id),
     ]);
 
     const listingPartyLabel = listing.listingPartyType === 'OWNER' ? 'Owner Listed' : 'Listing Partner';
@@ -370,6 +610,8 @@ export class ResaleListingService {
       project: projectDto,
       location: locationDto,
       propertyType: listing.propertyType,
+      typology: resolveConfigurationTypology(listing.typology, listing.propertyType),
+      projectConfigurationId: listing.projectConfigurationId ?? null,
       configuration: listing.configuration ?? null,
       bedroomCount: listing.bedroomCount ?? null,
       carpetArea: listing.carpetArea ?? null,
@@ -378,11 +620,19 @@ export class ResaleListingService {
       plotArea: listing.plotArea ?? null,
       askingPrice: listing.askingPrice,
       furnishing: listing.furnishing ?? null,
-      facing: listing.facing,
+      facing: listing.facing ?? null,
       floorCategory: listing.floorCategory ?? null,
-      possession: listing.possession,
+      possession: listing.possession ?? null,
       possessionDate: listing.possessionDate ? listing.possessionDate.toISOString() : null,
       description: listing.description ?? null,
+      headline: listing.headline ?? null,
+      bathroomCount: listing.bathroomCount ?? null,
+      balconyCount: listing.balconyCount ?? null,
+      coveredParking: listing.coveredParking ?? null,
+      openParking: listing.openParking ?? null,
+      propertyAgeYears: listing.propertyAgeYears ?? null,
+      totalFloors: listing.totalFloors ?? null,
+      isCornerPlot: listing.isCornerPlot ?? null,
       customLocalityDisplay: listing.customLocalityDisplay ?? null,
       customProjectDisplay: listing.customProjectDisplay ?? null,
       listingParty: {
@@ -410,16 +660,55 @@ export class ResaleListingService {
         category: a.category,
         icon: a.icon ?? null,
       })),
+      furnishings: furnishingsList,
       createdAt: listing.createdAt.toISOString(),
       updatedAt: listing.updatedAt.toISOString(),
     };
   }
 
   private async buildAdminDto(listing: ResaleListing): Promise<AdminResaleListingDto> {
-    const publicDto = await this.buildPublicDto(listing);
+    const [publicDto, adminFurnishings, rawMediaList, linkedProjectConfigs] = await Promise.all([
+      this.buildPublicDto(listing, undefined, { skipFurnishings: true }),
+      furnishingService.getAdminResaleFurnishings(listing.id),
+      this.repo.findMediaByListingId(listing.id),
+      listing.projectId && listing.projectConfigurationId
+        ? projectConfigurationRepository.findByProjectId(listing.projectId).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const matchedProjectConfig =
+      listing.projectConfigurationId && Array.isArray(linkedProjectConfigs)
+        ? linkedProjectConfigs.find((c: any) => c.id === listing.projectConfigurationId) ?? null
+        : null;
+
+    const adminMedia = (Array.isArray(rawMediaList) ? rawMediaList : [])
+      .filter((m: any) => m && typeof m.url === 'string' && m.url.trim().length > 0)
+      .slice()
+      .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+      .map((m: any) => ({
+        id: m.id,
+        mediaType: m.mediaType || 'IMAGE',
+        category: m.category,
+        url: normalizeMediaPublicUrl(m.url) || m.url,
+        altText: m.altText ?? null,
+        caption: m.caption ?? null,
+        sortOrder: m.sortOrder ?? 0,
+        isFeatured: Boolean(m.isFeatured),
+      }));
+
     return {
       ...publicDto,
+      media: adminMedia,
+      furnishings: adminFurnishings,
       projectId: listing.projectId,
+      projectConfiguration: matchedProjectConfig
+        ? {
+            id: matchedProjectConfig.id,
+            name: matchedProjectConfig.name ?? null,
+            bhk: matchedProjectConfig.bhk ?? null,
+            typology: resolveConfigurationTypology(matchedProjectConfig.typology, listing.propertyType),
+          }
+        : null,
       locationId: listing.locationId ?? null,
       latitude: listing.latitude ?? null,
       longitude: listing.longitude ?? null,
@@ -442,16 +731,27 @@ export class ResaleListingService {
       verificationStatus: listing.verificationStatus,
       verifiedAt: listing.verifiedAt ? listing.verifiedAt.toISOString() : null,
       verifiedBy: listing.verifiedBy ?? null,
+      legacyWarnings: computeLegacyListingWarnings(listing),
+      bathroomCount: listing.bathroomCount ?? null,
+      balconyCount: listing.balconyCount ?? null,
+      coveredParking: listing.coveredParking ?? null,
+      openParking: listing.openParking ?? null,
+      propertyAgeYears: listing.propertyAgeYears ?? null,
+      totalFloors: listing.totalFloors ?? null,
+      isCornerPlot: listing.isCornerPlot ?? null,
+      headline: listing.headline ?? null,
     };
   }
 
   async createListing(data: {
     projectId?: string | null;
+    projectConfigurationId?: string | null;
     locationId?: string | null;
     latitude?: number | null;
     longitude?: number | null;
     geometry?: string | null;
     propertyType: any;
+    typology?: ConfigurationTypology | null;
     configuration?: string | null;
     bedroomCount?: number | null;
     carpetArea?: number | null;
@@ -460,13 +760,21 @@ export class ResaleListingService {
     plotArea?: number | null;
     askingPrice: number;
     furnishing?: FurnishingStatus | null;
-    facing: FacingDirection;
+    facing?: FacingDirection;
     floorCategory?: FloorCategory | null;
-    possession: PossessionStatus;
+    possession?: PossessionStatus;
     possessionDate?: Date | null;
     description?: string | null;
     customLocalityDisplay?: string | null;
     customProjectDisplay?: string | null;
+    bathroomCount?: number | null;
+    balconyCount?: number | null;
+    coveredParking?: number | null;
+    openParking?: number | null;
+    propertyAgeYears?: number | null;
+    totalFloors?: number | null;
+    isCornerPlot?: boolean | null;
+    headline?: string | null;
     listingPartyType: ListingPartyType;
     listingPartyDisplayName?: string | null;
     ownerName?: string | null;
@@ -480,7 +788,52 @@ export class ResaleListingService {
     internalNotes?: string | null;
     source?: string | null;
     crmId?: string | null;
+  }, options?: {
+    actor?: AuditedStaffActor;
+    customLocalityException?: SuperAdminExceptionInput;
+    onAuditEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   }): Promise<AdminResaleListingDto> {
+    assertValidMutationKeys(data, ALLOWED_RESALE_MUTATION_FIELDS);
+
+    if (!data.propertyType || !ALLOWED_PROPERTY_TYPES.has(data.propertyType)) {
+      throw new ValidationError('Invalid property type.');
+    }
+
+    const furnishingRes = normalizeFurnishingStatus(data.furnishing);
+    if (!furnishingRes.valid) {
+      throw new ValidationError(furnishingRes.error);
+    }
+    const facingRes = normalizeFacingDirection(data.facing, {
+      allowLegacyCornerPlot: false,
+      defaultFacing: 'UNKNOWN',
+    });
+    if (!facingRes.valid) {
+      throw new ValidationError(facingRes.error);
+    }
+    const floorRes = normalizeFloorCategory(data.floorCategory);
+    if (!floorRes.valid) {
+      throw new ValidationError(floorRes.error);
+    }
+    const possessionRes = normalizePossessionStatus(data.possession, 'READY');
+    if (!possessionRes.valid) {
+      throw new ValidationError(possessionRes.error);
+    }
+
+    const normalizedProjectId =
+      typeof data.projectId === 'string' && data.projectId.trim().length > 0
+        ? data.projectId.trim()
+        : null;
+    const hasExplicitLocationId =
+      data.locationId !== undefined &&
+      data.locationId !== null &&
+      String(data.locationId).trim().length > 0;
+
+    if (normalizedProjectId && hasExplicitLocationId) {
+      throw new ValidationError(
+        'A listing cannot simultaneously reference both projectId and locationId. Link either a project or a standalone canonical locality.'
+      );
+    }
+
     let locationIdToSave: string | null = null;
     let latToSave: number | null = null;
     let lngToSave: number | null = null;
@@ -489,14 +842,31 @@ export class ResaleListingService {
     let projectSlug: string | null = null;
     let locationName: string | null = null;
     let locationSlug: string | null = null;
+    let projectConfigurations: Array<{ id: string }> | null = null;
+    let customLocalityExceptionReason: string | null = null;
 
-    if (data.projectId) {
-      const project = await this.projService.getProjectById(data.projectId, true);
+    if (normalizedProjectId) {
+      if (this.projService === projectIntelligenceService && !isValidUuid(normalizedProjectId, false)) {
+        throw new ValidationError(
+          `Invalid projectId '${normalizedProjectId}'. Expected a valid UUID.`
+        );
+      }
+      const project = await this.projService.getProjectById(normalizedProjectId, true);
       if (!project) {
-        throw new ValidationError(`Project with id '${data.projectId}' does not exist.`);
+        throw new ValidationError(`Project with id '${normalizedProjectId}' does not exist.`);
       }
       projectName = project.name;
       projectSlug = project.slug;
+      if (Array.isArray(project.configurations)) {
+        projectConfigurations = project.configurations;
+      } else if (
+        data.projectConfigurationId !== undefined &&
+        data.projectConfigurationId !== null &&
+        data.projectConfigurationId !== '' &&
+        this.projService === projectIntelligenceService
+      ) {
+        projectConfigurations = await projectConfigurationRepository.findByProjectId(normalizedProjectId);
+      }
       if (project.locationId) {
         const loc = await locationRepository.findById(project.locationId);
         if (loc) {
@@ -509,16 +879,41 @@ export class ResaleListingService {
       lngToSave = null;
       geomToSave = null;
     } else {
-      if (!data.locationId) {
-        throw new ValidationError('Standalone listings require a valid canonical location.');
+      const locationResolution = await resolveStandaloneLocationCase(
+        data.locationId,
+        async (locId) => {
+          const loc = await locationRepository.findById(locId);
+          return loc ? { id: loc.id, name: loc.name, slug: loc.slug, type: loc.type } : null;
+        }
+      );
+
+      if (locationResolution.case === 'CASE_B_INVALID_UUID') {
+        throw new ValidationError(locationResolution.message);
       }
-      const loc = await locationRepository.findById(data.locationId);
-      if (!loc) {
-        throw new ValidationError(`Canonical location with id '${data.locationId}' does not exist.`);
+      if (locationResolution.case === 'CASE_C_NOT_FOUND') {
+        throw new ValidationError(locationResolution.message);
       }
-      locationIdToSave = data.locationId;
-      locationName = loc.name;
-      locationSlug = loc.slug;
+      if (locationResolution.case === 'CASE_A_CUSTOM_LOCALITY') {
+        const display =
+          typeof data.customLocalityDisplay === 'string' ? data.customLocalityDisplay.trim() : '';
+        customLocalityExceptionReason = assertValidSuperAdminException(
+          options?.actor,
+          options?.customLocalityException,
+          'CANONICAL_LOCALITY_REQUIRED',
+          'Standalone listings require a verified canonical locationId.'
+        );
+        if (!display) {
+          throw new ValidationError(
+            'CANONICAL_LOCALITY_REQUIRED: SUPER_ADMIN custom locality exception requires a non-empty public customLocalityDisplay.'
+          );
+        }
+        locationIdToSave = null;
+        locationName = display;
+      } else {
+        locationIdToSave = locationResolution.locationId;
+        locationName = locationResolution.location.name;
+        locationSlug = locationResolution.location.slug;
+      }
 
       const hasLat = data.latitude !== undefined && data.latitude !== null;
       const hasLng = data.longitude !== undefined && data.longitude !== null;
@@ -528,83 +923,122 @@ export class ResaleListingService {
       }
 
       if (hasLat && hasLng) {
-        const numLat = Number(data.latitude);
-        const numLng = Number(data.longitude);
-        if (!isValidCoordinate(numLat, numLng)) {
+        if (typeof data.latitude !== 'number' || typeof data.longitude !== 'number') {
+          throw new ValidationError('Latitude and longitude must be valid numbers.');
+        }
+        if (!isValidCoordinate(data.latitude, data.longitude)) {
           throw new ValidationError('Latitude must be between -90 and 90, and longitude between -180 and 180.');
         }
-        latToSave = numLat;
-        lngToSave = numLng;
-        geomToSave = `POINT(${numLng} ${numLat})`;
+        latToSave = data.latitude;
+        lngToSave = data.longitude;
+        geomToSave = `POINT(${data.longitude} ${data.latitude})`;
       }
     }
 
     // 2. Validate asking price
-    if (!data.askingPrice || typeof data.askingPrice !== 'number' || data.askingPrice <= 0) {
-      throw new ValidationError('Asking price must be a positive number.');
+    assertPositiveFiniteNumber(data.askingPrice, 'Asking price');
+
+    // 3. Validate classification (typology, pair compatibility, fractional BHK, optional non-auto-generated configuration) & projectConfigurationId
+    const resolvedProjectConfigId = resolveProjectConfigurationId(
+      {
+        effectiveProjectId: normalizedProjectId,
+        rawProjectConfigurationId: data.projectConfigurationId,
+        projectConfigurations,
+      },
+      ValidationError
+    );
+
+    const classification = resolveAndValidateListingClassification(
+      {
+        propertyType: data.propertyType,
+        rawTypology: data.typology,
+        rawBedroomCount: data.bedroomCount,
+        rawConfiguration: data.configuration,
+      },
+      ValidationError
+    );
+    const isPlot = classification.isPlot;
+
+    // 4. Validate canonical Area Policy (Decision 2: mandatory Carpet Area > 0 on new non-Plot creates; plotArea applicability)
+    const areaCheck = validateCanonicalAreas({
+      propertyType: data.propertyType,
+      typology: classification.typology,
+      carpetArea: data.carpetArea,
+      builtUpArea: data.builtUpArea,
+      superBuiltUpArea: data.superBuiltUpArea,
+      plotArea: data.plotArea,
+      allowLegacyNullCarpetArea: false,
+    });
+    if (!areaCheck.valid) {
+      throw new ValidationError(areaCheck.errors[0]);
     }
 
-    const isPlot = data.propertyType === 'PLOT';
-    const isIndependentHouse = data.propertyType === 'INDEPENDENT_HOUSE';
-
-    // 3. Validate bedroom count & configuration / plotArea
-    if (isPlot) {
-      if (!data.plotArea || typeof data.plotArea !== 'number' || data.plotArea <= 0) {
-        throw new ValidationError('Plot area must be a positive number for Plot listings.');
-      }
-    } else {
-      if (data.bedroomCount === undefined || data.bedroomCount === null || data.bedroomCount < 0) {
-        throw new ValidationError('Bedroom count must be a non-negative number.');
-      }
-      if (!data.configuration || data.configuration.trim().length === 0) {
-        throw new ValidationError('Configuration is required.');
-      }
-    }
-
-    // 4. Validate listing party type
-    if (!['OWNER', 'LISTING_PARTNER'].includes(data.listingPartyType)) {
+    // 5. Validate listing party type
+    if (!data.listingPartyType || !ALLOWED_LISTING_PARTY_TYPES.has(data.listingPartyType)) {
       throw new ValidationError('Invalid listing party type. Must be OWNER or LISTING_PARTNER.');
     }
 
-    // 5. Generate unique slug for newly created listing
+    // 6. Generate unique slug for newly created listing
     const generatedSlug = await generateNewListingSlug({
       projectName,
       projectSlug,
       locationName,
       locationSlug,
       propertyType: data.propertyType,
-      bedroomCount: isPlot ? null : data.bedroomCount ?? null,
-      plotArea: data.plotArea ?? null,
+      typology: classification.typology,
+      bedroomCount: classification.bedroomCount,
+      plotArea: areaCheck.plotArea,
       listingType: 'resale',
       checkExists: async (s) => Boolean(await this.repo.findBySlug(s)),
     });
 
+    const structuralSpecsCheck = validateListingStructuralSpecs({
+      propertyType: data.propertyType,
+      input: data,
+      mode: 'CREATE',
+    });
+    if (!structuralSpecsCheck.valid) {
+      throw new ValidationError(structuralSpecsCheck.errors[0]);
+    }
+
     const createPayload = {
-      projectId: data.projectId ?? null,
+      projectId: normalizedProjectId,
+      projectConfigurationId: resolvedProjectConfigId,
       locationId: locationIdToSave,
       latitude: latToSave,
       longitude: lngToSave,
       geometry: geomToSave,
       propertyType: data.propertyType,
-      configuration: isPlot ? (data.configuration?.trim() || null) : data.configuration!.trim(),
-      bedroomCount: isPlot ? null : (data.bedroomCount ?? null),
-      carpetArea: isPlot ? null : (data.carpetArea ?? null),
-      builtUpArea: isPlot ? null : (data.builtUpArea ?? null),
-      superBuiltUpArea: isPlot ? null : (data.superBuiltUpArea ?? null),
-      plotArea: data.plotArea ?? null,
+      typology: classification.typology,
+      configuration: classification.configuration,
+      bedroomCount: classification.bedroomCount,
+      carpetArea: areaCheck.carpetArea,
+      builtUpArea: areaCheck.builtUpArea,
+      superBuiltUpArea: areaCheck.superBuiltUpArea,
+      plotArea: areaCheck.plotArea,
       askingPrice: data.askingPrice,
-      furnishing: isPlot ? (data.furnishing ?? null) : (data.furnishing || 'SEMI_FURNISHED'),
-      facing: data.facing || 'NORTH',
-      floorCategory: isPlot
-        ? null
-        : isIndependentHouse
-        ? (data.floorCategory ?? null)
-        : (data.floorCategory || 'MID_FLOOR'),
-      possession: data.possession || 'READY',
+      furnishing: isPlot ? null : furnishingRes.value,
+      facing: facingRes.value,
+      floorCategory: isPlot ? null : floorRes.value,
+      possession: possessionRes.value,
       possessionDate: parseListingDate(data.possessionDate, 'Possession date', ValidationError),
       description: data.description ?? null,
-      customLocalityDisplay: data.customLocalityDisplay ?? null,
-      customProjectDisplay: data.customProjectDisplay ?? null,
+      customLocalityDisplay:
+        typeof data.customLocalityDisplay === 'string' && data.customLocalityDisplay.trim()
+          ? data.customLocalityDisplay.trim()
+          : null,
+      customProjectDisplay:
+        typeof data.customProjectDisplay === 'string' && data.customProjectDisplay.trim()
+          ? data.customProjectDisplay.trim()
+          : null,
+      bathroomCount: structuralSpecsCheck.values.bathroomCount,
+      balconyCount: structuralSpecsCheck.values.balconyCount,
+      coveredParking: structuralSpecsCheck.values.coveredParking,
+      openParking: structuralSpecsCheck.values.openParking,
+      propertyAgeYears: structuralSpecsCheck.values.propertyAgeYears,
+      totalFloors: structuralSpecsCheck.values.totalFloors,
+      isCornerPlot: structuralSpecsCheck.values.isCornerPlot,
+      headline: structuralSpecsCheck.values.headline,
       listingPartyType: data.listingPartyType,
       listingPartyDisplayName: data.listingPartyDisplayName ?? null,
       ownerName: data.ownerName ?? null,
@@ -640,8 +1074,9 @@ export class ResaleListingService {
           locationName,
           locationSlug,
           propertyType: data.propertyType,
-          bedroomCount: isPlot ? null : data.bedroomCount ?? null,
-          plotArea: data.plotArea ?? null,
+          typology: classification.typology,
+          bedroomCount: classification.bedroomCount,
+          plotArea: areaCheck.plotArea,
           listingType: 'resale',
           checkExists: async (s) => Boolean(await this.repo.findBySlug(s)),
         });
@@ -654,42 +1089,195 @@ export class ResaleListingService {
       }
     }
 
+    if (customLocalityExceptionReason && options?.actor) {
+      await recordListingExceptionAudit(
+        options.actor,
+        listing.id,
+        'CUSTOM_LOCALITY_EXCEPTION',
+        customLocalityExceptionReason,
+        { customLocalityDisplay: createPayload.customLocalityDisplay, operation: 'CREATE' },
+        options.onAuditEvent
+      );
+    }
+
+    this.invalidatePublishedCache();
     return await this.buildAdminDto(listing);
   }
 
-  async updateListing(id: string, data: Partial<ResaleListing>): Promise<AdminResaleListingDto> {
+  async updateListing(
+    id: string,
+    data: Partial<ResaleListing>,
+    options?: {
+      actor?: AuditedStaffActor;
+      customLocalityException?: SuperAdminExceptionInput;
+      onAuditEvent?: (event: Record<string, unknown>) => void | Promise<void>;
+    }
+  ): Promise<AdminResaleListingDto> {
+    assertValidMutationKeys(data, ALLOWED_RESALE_MUTATION_FIELDS);
+
     const existing = await this.repo.findById(id);
     if (!existing) {
       throw new NotFoundError(`Resale listing ${id} not found.`);
     }
 
-    const effectiveProjectId = data.projectId !== undefined ? data.projectId : existing.projectId;
+    if (data.propertyType !== undefined && !ALLOWED_PROPERTY_TYPES.has(data.propertyType)) {
+      throw new ValidationError('Invalid property type.');
+    }
+    if (data.listingPartyType !== undefined && !ALLOWED_LISTING_PARTY_TYPES.has(data.listingPartyType)) {
+      throw new ValidationError('Invalid listing party type. Must be OWNER or LISTING_PARTNER.');
+    }
+
+    let normalizedFacing: FacingDirection | undefined;
+    if (data.facing !== undefined) {
+      const facingRes = normalizeFacingDirection(data.facing, {
+        allowLegacyCornerPlot: false,
+        defaultFacing: existing.facing || 'UNKNOWN',
+      });
+      if (!facingRes.valid) throw new ValidationError(facingRes.error);
+      normalizedFacing = facingRes.value;
+    }
+
+    let normalizedPossession: PossessionStatus | undefined;
+    if (data.possession !== undefined) {
+      const possessionRes = normalizePossessionStatus(data.possession, existing.possession || 'READY');
+      if (!possessionRes.valid) throw new ValidationError(possessionRes.error);
+      normalizedPossession = possessionRes.value;
+    }
+
+    let normalizedFloor: FloorCategory | null | undefined;
+    if (data.floorCategory !== undefined) {
+      const floorRes = normalizeFloorCategory(data.floorCategory);
+      if (!floorRes.valid) throw new ValidationError(floorRes.error);
+      normalizedFloor = floorRes.value;
+    }
+
+    let normalizedFurnishing: FurnishingStatus | null | undefined;
+    if (data.furnishing !== undefined) {
+      const furnishingRes = normalizeFurnishingStatus(data.furnishing);
+      if (!furnishingRes.valid) throw new ValidationError(furnishingRes.error);
+      normalizedFurnishing = furnishingRes.value;
+    }
+
+    const touchesGeography =
+      data.projectId !== undefined ||
+      data.locationId !== undefined ||
+      data.projectConfigurationId !== undefined ||
+      data.latitude !== undefined ||
+      data.longitude !== undefined ||
+      data.geometry !== undefined;
+
+    const existingHasLegacyGeoConflict = Boolean(existing.projectId && existing.locationId);
+
+    const rawNextProjectId = data.projectId !== undefined ? data.projectId : existing.projectId;
+    const effectiveProjectId =
+      typeof rawNextProjectId === 'string' && rawNextProjectId.trim().length > 0
+        ? rawNextProjectId.trim()
+        : null;
+
     let locationIdToSave = existing.locationId ?? null;
     let latToSave = existing.latitude ?? null;
     let lngToSave = existing.longitude ?? null;
     let geomToSave = existing.geometry ?? null;
+    let projectConfigurations: Array<{ id: string }> | null = null;
+    let customLocalityExceptionReason: string | null = null;
 
-    if (effectiveProjectId) {
+    if (existingHasLegacyGeoConflict && !touchesGeography) {
+      // Correction 4: Non-destructive preservation of legacy project_id + location_id conflict
+      // when an Admin PATCH edits unrelated fields (price, description, etc.).
+      locationIdToSave = existing.locationId ?? null;
+      latToSave = existing.latitude ?? null;
+      lngToSave = existing.longitude ?? null;
+      geomToSave = existing.geometry ?? null;
+    } else if (effectiveProjectId) {
+      const explicitNonNullLocationId =
+        data.locationId !== undefined &&
+        data.locationId !== null &&
+        String(data.locationId).trim().length > 0;
+      if (explicitNonNullLocationId) {
+        throw new ValidationError(
+          'A listing cannot simultaneously reference both projectId and locationId. Clear projectId or locationId explicitly.'
+        );
+      }
+      if (
+        data.projectId !== undefined &&
+        this.projService === projectIntelligenceService &&
+        !isValidUuid(effectiveProjectId, false)
+      ) {
+        throw new ValidationError(
+          `Invalid projectId '${effectiveProjectId}'. Expected a valid UUID.`
+        );
+      }
       const project = await this.projService.getProjectById(effectiveProjectId, true);
       if (!project) {
         throw new ValidationError(`Project with id '${effectiveProjectId}' does not exist.`);
+      }
+      if (Array.isArray(project.configurations)) {
+        projectConfigurations = project.configurations;
+      } else if (
+        data.projectConfigurationId !== undefined &&
+        data.projectConfigurationId !== null &&
+        data.projectConfigurationId !== '' &&
+        this.projService === projectIntelligenceService
+      ) {
+        projectConfigurations = await projectConfigurationRepository.findByProjectId(effectiveProjectId);
       }
       locationIdToSave = null;
       latToSave = null;
       lngToSave = null;
       geomToSave = null;
     } else {
-      if (data.locationId !== undefined) {
-        if (!data.locationId) {
-          throw new ValidationError('Standalone listings require a valid canonical location.');
+      // Standalone listing
+      const switchingFromProjectToStandalone = Boolean(existing.projectId) && data.projectId === null;
+      if (data.locationId !== undefined || switchingFromProjectToStandalone) {
+        const candidateLocationId =
+          data.locationId !== undefined ? data.locationId : existing.locationId;
+        const locationResolution = await resolveStandaloneLocationCase(
+          candidateLocationId,
+          async (locId) => {
+            const loc = await locationRepository.findById(locId);
+            return loc ? { id: loc.id, name: loc.name, slug: loc.slug, type: loc.type } : null;
+          }
+        );
+
+        if (locationResolution.case === 'CASE_B_INVALID_UUID') {
+          throw new ValidationError(locationResolution.message);
         }
-        const loc = await locationRepository.findById(data.locationId);
-        if (!loc) {
-          throw new ValidationError(`Canonical location with id '${data.locationId}' does not exist.`);
+        if (locationResolution.case === 'CASE_C_NOT_FOUND') {
+          throw new ValidationError(locationResolution.message);
         }
-        locationIdToSave = data.locationId;
-      } else if (!existing.locationId && !existing.projectId) {
-        throw new ValidationError('Standalone listings require a valid canonical location.');
+        if (locationResolution.case === 'CASE_A_CUSTOM_LOCALITY') {
+          const effectiveCustomDisplay =
+            data.customLocalityDisplay !== undefined
+              ? data.customLocalityDisplay
+              : existing.customLocalityDisplay;
+          customLocalityExceptionReason = assertValidSuperAdminException(
+            options?.actor,
+            options?.customLocalityException,
+            'CANONICAL_LOCALITY_REQUIRED',
+            'Standalone listings require a verified canonical locationId.'
+          );
+          if (typeof effectiveCustomDisplay !== 'string' || !effectiveCustomDisplay.trim()) {
+            throw new ValidationError(
+              'CANONICAL_LOCALITY_REQUIRED: SUPER_ADMIN custom locality exception requires a non-empty public customLocalityDisplay.'
+            );
+          }
+          locationIdToSave = null;
+        } else {
+          locationIdToSave = locationResolution.locationId;
+        }
+      } else if (!existing.locationId) {
+        // Existing Case A standalone listing being edited on unrelated fields:
+        // preserve locationId = null if it already has a public customLocalityDisplay; otherwise require canonical location.
+        const effectiveCustomDisplay =
+          data.customLocalityDisplay !== undefined
+            ? data.customLocalityDisplay
+            : existing.customLocalityDisplay;
+        if (!effectiveCustomDisplay || !String(effectiveCustomDisplay).trim()) {
+          throw new ValidationError(
+            'CANONICAL_LOCALITY_REQUIRED: Standalone listings require a verified canonical locationId.'
+          );
+        }
+        locationIdToSave = null;
       }
 
       const latProvided = data.latitude !== undefined;
@@ -706,20 +1294,77 @@ export class ResaleListingService {
         } else if (nextLat === null || nextLat === undefined || nextLng === null || nextLng === undefined) {
           throw new ValidationError('Both latitude and longitude must be provided together.');
         } else {
-          const numLat = Number(nextLat);
-          const numLng = Number(nextLng);
-          if (!isValidCoordinate(numLat, numLng)) {
+          if (typeof nextLat !== 'number' || typeof nextLng !== 'number') {
+            throw new ValidationError('Latitude and longitude must be valid numbers.');
+          }
+          if (!isValidCoordinate(nextLat, nextLng)) {
             throw new ValidationError('Latitude must be between -90 and 90, and longitude between -180 and 180.');
           }
-          latToSave = numLat;
-          lngToSave = numLng;
-          geomToSave = `POINT(${numLng} ${numLat})`;
+          latToSave = nextLat;
+          lngToSave = nextLng;
+          geomToSave = `POINT(${nextLng} ${nextLat})`;
         }
       }
     }
 
-    if (data.askingPrice !== undefined && (typeof data.askingPrice !== 'number' || data.askingPrice <= 0)) {
-      throw new ValidationError('Asking price must be a positive number.');
+    if (data.askingPrice !== undefined) {
+      assertPositiveFiniteNumber(data.askingPrice, 'Asking price');
+    }
+
+    const effectivePropertyType = data.propertyType ?? existing.propertyType;
+
+    const resolvedProjectConfigId = resolveProjectConfigurationId(
+      {
+        effectiveProjectId: effectiveProjectId ?? null,
+        rawProjectConfigurationId: data.projectConfigurationId,
+        existingProjectId: existing.projectId,
+        existingProjectConfigurationId: existing.projectConfigurationId ?? null,
+        projectConfigurations,
+      },
+      ValidationError
+    );
+
+    const classification = resolveAndValidateListingClassification(
+      {
+        propertyType: effectivePropertyType,
+        rawTypology: data.typology,
+        rawBedroomCount: data.bedroomCount,
+        rawConfiguration: data.configuration,
+        existing: {
+          propertyType: existing.propertyType,
+          typology: resolveConfigurationTypology(existing.typology, existing.propertyType),
+          bedroomCount: existing.bedroomCount,
+          configuration: existing.configuration,
+        },
+      },
+      ValidationError
+    );
+    const isPlot = classification.isPlot;
+
+    const effectiveCarpet = data.carpetArea !== undefined ? data.carpetArea : existing.carpetArea;
+    const effectiveBuiltUp = data.builtUpArea !== undefined ? data.builtUpArea : existing.builtUpArea;
+    const effectiveSuperBuiltUp =
+      data.superBuiltUpArea !== undefined ? data.superBuiltUpArea : existing.superBuiltUpArea;
+    const effectivePlotArea = data.plotArea !== undefined ? data.plotArea : existing.plotArea;
+
+    // Decision 2: Legacy non-Plot rows with carpetArea === null remain editable for unrelated changes;
+    // once populated, carpetArea cannot be cleared back to null; changing PLOT -> non-Plot requires carpetArea > 0.
+    const allowLegacyNullCarpetArea =
+      existing.propertyType !== 'PLOT' &&
+      (existing.carpetArea === null || existing.carpetArea === undefined);
+
+    const areaCheck = validateCanonicalAreas({
+      propertyType: effectivePropertyType,
+      typology: classification.typology,
+      carpetArea: isPlot && data.carpetArea === undefined ? null : effectiveCarpet,
+      builtUpArea: isPlot && data.builtUpArea === undefined ? null : effectiveBuiltUp,
+      superBuiltUpArea: isPlot && data.superBuiltUpArea === undefined ? null : effectiveSuperBuiltUp,
+      plotArea: effectivePlotArea,
+      allowLegacyNullCarpetArea,
+      existingCarpetArea: existing.carpetArea ?? null,
+    });
+    if (!areaCheck.valid) {
+      throw new ValidationError(areaCheck.errors[0]);
     }
 
     const normalizedPossessionDate =
@@ -727,18 +1372,108 @@ export class ResaleListingService {
         ? parseListingDate(data.possessionDate, 'Possession date', ValidationError)
         : existing.possessionDate;
 
-    const updated = await this.repo.update(id, {
-      ...data,
+    const updatePayload: Partial<ResaleListing> = {
       possessionDate: normalizedPossessionDate,
-      locationId: locationIdToSave,
-      latitude: latToSave,
-      longitude: lngToSave,
-      geometry: geomToSave,
+      typology: classification.typology,
+      bedroomCount: classification.bedroomCount,
+      configuration: classification.configuration,
+      projectConfigurationId: resolvedProjectConfigId,
+    };
+
+    if (!(existingHasLegacyGeoConflict && !touchesGeography)) {
+      updatePayload.locationId = locationIdToSave;
+      updatePayload.latitude = latToSave;
+      updatePayload.longitude = lngToSave;
+      updatePayload.geometry = geomToSave;
+    }
+
+    if (data.projectId !== undefined) updatePayload.projectId = effectiveProjectId;
+    if (data.propertyType !== undefined) updatePayload.propertyType = data.propertyType;
+    if (data.askingPrice !== undefined) updatePayload.askingPrice = data.askingPrice;
+    if (data.plotArea !== undefined) updatePayload.plotArea = areaCheck.plotArea;
+    if (normalizedFurnishing !== undefined) {
+      updatePayload.furnishing = isPlot ? null : normalizedFurnishing;
+    } else if (isPlot) {
+      updatePayload.furnishing = null;
+    }
+    if (normalizedFacing !== undefined) updatePayload.facing = normalizedFacing;
+    if (normalizedPossession !== undefined) updatePayload.possession = normalizedPossession;
+    if (data.description !== undefined) updatePayload.description = data.description;
+    if (data.customLocalityDisplay !== undefined) {
+      updatePayload.customLocalityDisplay =
+        typeof data.customLocalityDisplay === 'string' && data.customLocalityDisplay.trim()
+          ? data.customLocalityDisplay.trim()
+          : null;
+    }
+    if (data.customProjectDisplay !== undefined) {
+      updatePayload.customProjectDisplay =
+        typeof data.customProjectDisplay === 'string' && data.customProjectDisplay.trim()
+          ? data.customProjectDisplay.trim()
+          : null;
+    }
+    if (data.listingPartyType !== undefined) updatePayload.listingPartyType = data.listingPartyType;
+    if (data.listingPartyDisplayName !== undefined) updatePayload.listingPartyDisplayName = data.listingPartyDisplayName;
+    if (data.ownerName !== undefined) updatePayload.ownerName = data.ownerName;
+    if (data.ownerPhone !== undefined) updatePayload.ownerPhone = data.ownerPhone;
+    if (data.ownerEmail !== undefined) updatePayload.ownerEmail = data.ownerEmail;
+    if (data.brokerName !== undefined) updatePayload.brokerName = data.brokerName;
+    if (data.brokerPhone !== undefined) updatePayload.brokerPhone = data.brokerPhone;
+    if (data.brokerEmail !== undefined) updatePayload.brokerEmail = data.brokerEmail;
+    if (data.privatePhone !== undefined) updatePayload.privatePhone = data.privatePhone;
+    if (data.privateEmail !== undefined) updatePayload.privateEmail = data.privateEmail;
+    if (data.internalNotes !== undefined) updatePayload.internalNotes = data.internalNotes;
+    if (data.source !== undefined) updatePayload.source = data.source;
+    if (data.crmId !== undefined) updatePayload.crmId = data.crmId;
+
+    if (isPlot) {
+      updatePayload.carpetArea = null;
+      updatePayload.builtUpArea = null;
+      updatePayload.superBuiltUpArea = null;
+      updatePayload.floorCategory = null;
+    } else {
+      if (data.carpetArea !== undefined) updatePayload.carpetArea = areaCheck.carpetArea;
+      if (data.builtUpArea !== undefined) updatePayload.builtUpArea = areaCheck.builtUpArea;
+      if (data.superBuiltUpArea !== undefined) updatePayload.superBuiltUpArea = areaCheck.superBuiltUpArea;
+      if (normalizedFloor !== undefined) updatePayload.floorCategory = normalizedFloor;
+    }
+
+    const structuralSpecsCheck = validateListingStructuralSpecs({
+      propertyType: effectivePropertyType,
+      input: data,
+      existing,
+      mode: 'UPDATE',
     });
+    if (!structuralSpecsCheck.valid) {
+      throw new ValidationError(structuralSpecsCheck.errors[0]);
+    }
+    Object.assign(updatePayload, structuralSpecsCheck.patch);
+
+    const updated = await this.repo.update(id, updatePayload);
+    if (customLocalityExceptionReason && options?.actor) {
+      await recordListingExceptionAudit(
+        options.actor,
+        updated.id,
+        'CUSTOM_LOCALITY_EXCEPTION',
+        customLocalityExceptionReason,
+        { customLocalityDisplay: updated.customLocalityDisplay ?? null, operation: 'UPDATE' },
+        options.onAuditEvent
+      );
+    }
+
+    this.invalidatePublishedCache();
     return await this.buildAdminDto(updated);
   }
 
-  async transitionLifecycle(id: string, newStatus: ResaleLifecycleStatus): Promise<AdminResaleListingDto> {
+  async transitionLifecycle(
+    id: string,
+    newStatus: ResaleLifecycleStatus,
+    options?: {
+      actor?: AuditedStaffActor;
+      legacyCarpetAreaException?: SuperAdminExceptionInput;
+      onAuditEvent?: (event: Record<string, unknown>) => void | Promise<void>;
+      beforeSyncCommitHook?: () => Promise<void> | void;
+    }
+  ): Promise<AdminResaleListingDto> {
     const listing = await this.repo.findById(id);
     if (!listing) {
       throw new NotFoundError(`Resale listing ${id} not found.`);
@@ -752,7 +1487,54 @@ export class ResaleListingService {
       );
     }
 
-    const updated = await this.repo.update(id, { lifecycleStatus: newStatus });
+    let legacyCarpetExceptionReason: string | null = null;
+    if (
+      newStatus === 'PUBLISHED' &&
+      listing.propertyType !== 'PLOT' &&
+      (listing.carpetArea === null ||
+        listing.carpetArea === undefined ||
+        !Number.isFinite(listing.carpetArea) ||
+        listing.carpetArea <= 0)
+    ) {
+      legacyCarpetExceptionReason = assertValidSuperAdminException(
+        options?.actor,
+        options?.legacyCarpetAreaException,
+        'MISSING_CARPET_AREA_REQUIRES_REMEDIATION',
+        'Non-Plot residential listings require a valid Carpet Area (> 0) before publishing or reactivating.'
+      );
+    }
+
+    const activePgDb =
+      typeof this.repo.getActivePostgresDb === 'function' ? this.repo.getActivePostgresDb() : null;
+
+    const { listing: updated } = await executeAtomicListingLifecycleTransition({
+      listingCategory: 'RESALE',
+      listingId: id,
+      expectedCurrentStatus: currentStatus,
+      newStatus,
+      actor: options?.actor,
+      usePostgresTransaction: Boolean(activePgDb),
+      dbOverride: activePgDb,
+      memoryUpdateListing: () => this.repo.update(id, { lifecycleStatus: newStatus }),
+      memoryRollbackListing: async (prevStatus) => {
+        await this.repo.update(id, { lifecycleStatus: prevStatus as ResaleLifecycleStatus });
+      },
+      reloadListingAfterPgTx: () => this.repo.findById(id),
+      beforeSyncCommitHook: options?.beforeSyncCommitHook,
+    });
+
+    if (legacyCarpetExceptionReason && options?.actor) {
+      await recordListingExceptionAudit(
+        options.actor,
+        updated.id,
+        'LEGACY_CARPET_AREA_REACTIVATION_EXCEPTION',
+        legacyCarpetExceptionReason,
+        { previousStatus: currentStatus, newStatus },
+        options.onAuditEvent
+      );
+    }
+
+    this.invalidatePublishedCache();
     return await this.buildAdminDto(updated);
   }
 
@@ -761,6 +1543,13 @@ export class ResaleListingService {
     status: ResaleVerificationStatus,
     verifiedBy: string
   ): Promise<AdminResaleListingDto> {
+    if (!status || !ALLOWED_VERIFICATION_STATUSES.has(status)) {
+      throw new ValidationError('Invalid verification status.');
+    }
+    if (status === 'VERIFIED' && (!verifiedBy || typeof verifiedBy !== 'string' || verifiedBy.trim().length === 0)) {
+      throw new ValidationError('Verifier identity is required when marking a listing as VERIFIED.');
+    }
+
     const listing = await this.repo.findById(id);
     if (!listing) {
       throw new NotFoundError(`Resale listing ${id} not found.`);
@@ -769,8 +1558,9 @@ export class ResaleListingService {
     const updated = await this.repo.update(id, {
       verificationStatus: status,
       verifiedAt: status === 'VERIFIED' ? new Date() : null,
-      verifiedBy: status === 'VERIFIED' ? verifiedBy : null,
+      verifiedBy: status === 'VERIFIED' ? verifiedBy.trim() : null,
     });
+    this.invalidatePublishedCache();
     return await this.buildAdminDto(updated);
   }
 
@@ -867,6 +1657,179 @@ export class ResaleListingService {
     return result;
   }
 
+  /**
+   * High-performance server-paginated, privacy-safe Admin Resale list query.
+   * Uses SQL count + LIMIT/OFFSET whenever no cross-table search/locationId
+   * filter is active, and batches project/location/media lookups strictly for
+   * the active page's rows (no N+1, no amenities/furnishings/description bloat).
+   */
+  async listAdminListingsPaginated(options: {
+    query: ParsedAdminListingListQuery;
+    role?: StaffRole | null;
+  }): Promise<PaginatedAdminListingListResult> {
+    const { query, role } = options;
+    const baseFilter: ResaleFilterOptions = {
+      projectId: query.projectId,
+      projectLink: query.projectLink,
+      propertyType: query.propertyType,
+      typology: query.typology,
+      bedroomCount: query.bedroomCount,
+      minBedrooms: query.minBedrooms,
+      lifecycleStatus: query.lifecycleStatus,
+      verificationStatus: query.verificationStatus,
+      listingPartyType: query.listingPartyType,
+      furnishing: query.furnishing,
+      minPrice: query.minPrice,
+      maxPrice: query.maxPrice,
+      sortBy: query.sortBy as ResaleFilterOptions['sortBy'],
+    };
+
+    const needsCrossTableFilter = Boolean(query.search || query.locationId);
+    const allowOwnerSearch = canViewListingPrivateContacts(role);
+
+    let pageEntities: ResaleListing[] = [];
+    let total = 0;
+    let totalPages = 1;
+    let safePage = Math.max(1, query.page);
+    const pageSize = query.pageSize;
+
+    // Lookup caches reused for both cross-table filtering and page DTO construction
+    let allLocationsMap: Map<string, { id: string; name: string }> | null = null;
+    let projectMap = new Map<string, { id: string; name: string; slug: string | null; locationId: string | null }>();
+
+    const ensureLocationsMap = async () => {
+      if (allLocationsMap) return allLocationsMap;
+      const locs = await locationRepository.findAll();
+      allLocationsMap = new Map(locs.map((l) => [l.id, { id: l.id, name: l.name }]));
+      return allLocationsMap;
+    };
+
+    const loadProjectsForListings = async (rows: ResaleListing[]) => {
+      const missingIds = Array.from(
+        new Set(
+          rows
+            .map((r) => r.projectId)
+            .filter((id): id is string => Boolean(id) && !projectMap.has(id!))
+        )
+      );
+      if (missingIds.length === 0) return;
+      const found = await projectRepository.findByIds(missingIds);
+      for (const p of found) {
+        projectMap.set(p.id, {
+          id: p.id,
+          name: p.name,
+          slug: p.slug ?? null,
+          locationId: p.locationId ?? null,
+        });
+      }
+    };
+
+    if (!needsCrossTableFilter) {
+      total =
+        typeof this.repo.count === 'function'
+          ? await this.repo.count(baseFilter)
+          : (await this.repo.findAll(baseFilter)).length;
+
+      totalPages = Math.max(1, Math.ceil(total / pageSize));
+      safePage = Math.min(safePage, totalPages);
+      const offset = (safePage - 1) * pageSize;
+
+      pageEntities =
+        total > 0
+          ? await this.repo.findAll({ ...baseFilter, limit: pageSize, offset })
+          : [];
+    } else {
+      const candidates = await this.repo.findAll(baseFilter);
+      const [locsMap] = await Promise.all([
+        ensureLocationsMap(),
+        loadProjectsForListings(candidates),
+      ]);
+
+      const filtered = candidates.filter((listing) => {
+        const linkedProject = listing.projectId ? projectMap.get(listing.projectId) : undefined;
+        const effectiveLocationId = listing.locationId ?? linkedProject?.locationId ?? null;
+
+        if (query.locationId && effectiveLocationId !== query.locationId) {
+          return false;
+        }
+
+        if (query.search) {
+          const directLocName = listing.locationId ? locsMap.get(listing.locationId)?.name ?? null : null;
+          const projLocName = linkedProject?.locationId
+            ? locsMap.get(linkedProject.locationId)?.name ?? null
+            : null;
+          const matched = matchesAdminListingSearch(listing, query.search, {
+            projectName: linkedProject?.name ?? null,
+            locationName: directLocName,
+            projectLocationName: projLocName,
+            allowOwnerSearch,
+          });
+          if (!matched) return false;
+        }
+
+        return true;
+      });
+
+      total = filtered.length;
+      totalPages = Math.max(1, Math.ceil(total / pageSize));
+      safePage = Math.min(safePage, totalPages);
+      const offset = (safePage - 1) * pageSize;
+      pageEntities = filtered.slice(offset, offset + pageSize);
+    }
+
+    // Hydrate only the active page's rows using batched lookups
+    const pageIds = pageEntities.map((l) => l.id);
+    const [locsMap, pageMedia] = await Promise.all([
+      ensureLocationsMap(),
+      pageIds.length > 0 ? this.repo.findMediaByListingIds(pageIds) : Promise.resolve([]),
+      loadProjectsForListings(pageEntities),
+    ]);
+
+    const mediaByListingId = new Map<string, typeof pageMedia>();
+    for (const m of pageMedia) {
+      const arr = mediaByListingId.get(m.listingId);
+      if (arr) arr.push(m);
+      else mediaByListingId.set(m.listingId, [m]);
+    }
+
+    const items = pageEntities.map((listing) => {
+      const linkedProj = listing.projectId ? projectMap.get(listing.projectId) : undefined;
+      const projLocName = linkedProj?.locationId
+        ? locsMap.get(linkedProj.locationId)?.name ?? null
+        : null;
+      const projectSummary: AdminListingProjectSummaryDto | null = linkedProj
+        ? {
+            id: linkedProj.id,
+            name: linkedProj.name,
+            slug: linkedProj.slug,
+            locationName: projLocName,
+          }
+        : null;
+      const directLocName = listing.locationId
+        ? locsMap.get(listing.locationId)?.name ?? null
+        : null;
+
+      return buildAdminResaleListItemDto(listing, {
+        role,
+        project: projectSummary,
+        locationName: directLocName,
+        media: mediaByListingId.get(listing.id) ?? [],
+      });
+    });
+
+    return {
+      items,
+      pagination: {
+        page: safePage,
+        pageSize,
+        total,
+        totalPages,
+        hasNextPage: safePage < totalPages,
+        hasPreviousPage: safePage > 1,
+      },
+    };
+  }
+
   private pgPublishedCache: { data: any[]; expiresAt: number } | null = null;
   private inflightPublished: Promise<any[]> | null = null;
 
@@ -905,23 +1868,41 @@ export class ResaleListingService {
   /**
    * Fast, PII-free batched loader for public discovery cards & nearby/similar resale bundles.
    * Executes at most 2 queries total (published listings + batch media) instead of N+1 per listing.
+   * Strictly returns an allowlisted public projection (never spreads raw entity fields).
    */
   public async getPublishedListingsWithMedia(): Promise<
-    Array<
-      ResaleListing & {
-        listingParty: { type: ListingPartyType; label: string };
-        media: Array<{
-          id: string;
-          mediaType: string;
-          category: string;
-          url: string;
-          altText: string | null;
-          caption: string | null;
-          sortOrder: number;
-          isFeatured: boolean;
-        }>;
-      }
-    >
+    Array<{
+      id: string;
+      slug: string;
+      lifecycleStatus: ResaleLifecycleStatus;
+      verificationStatus: ResaleVerificationStatus;
+      projectId: string | null;
+      locationId: string | null;
+      propertyType: string;
+      typology: ConfigurationTypology | null;
+      configuration: string | null;
+      bedroomCount: number | null;
+      carpetArea: number | null;
+      builtUpArea: number | null;
+      superBuiltUpArea: number | null;
+      plotArea: number | null;
+      askingPrice: number;
+      furnishing: FurnishingStatus | null;
+      floorCategory: FloorCategory | null;
+      customLocalityDisplay: string | null;
+      customProjectDisplay: string | null;
+      listingParty: { type: ListingPartyType; label: string };
+      media: Array<{
+        id: string;
+        mediaType: string;
+        category: string;
+        url: string;
+        altText: string | null;
+        caption: string | null;
+        sortOrder: number;
+        isFeatured: boolean;
+      }>;
+    }>
   > {
     const rawList = await this.getPublishedListingsRaw();
     const eligible = rawList.filter(
@@ -965,7 +1946,25 @@ export class ResaleListingService {
         }));
 
       return {
-        ...l,
+        id: l.id,
+        slug: l.slug,
+        lifecycleStatus: l.lifecycleStatus,
+        verificationStatus: l.verificationStatus,
+        projectId: l.projectId ?? null,
+        locationId: l.locationId ?? null,
+        propertyType: l.propertyType,
+        typology: l.typology ?? null,
+        configuration: l.configuration ?? null,
+        bedroomCount: l.bedroomCount ?? null,
+        carpetArea: l.carpetArea ?? null,
+        builtUpArea: l.builtUpArea ?? null,
+        superBuiltUpArea: l.superBuiltUpArea ?? null,
+        plotArea: l.plotArea ?? null,
+        askingPrice: l.askingPrice,
+        furnishing: l.furnishing ?? null,
+        floorCategory: l.floorCategory ?? null,
+        customLocalityDisplay: l.customLocalityDisplay ?? null,
+        customProjectDisplay: l.customProjectDisplay ?? null,
         listingParty: {
           type: l.listingPartyType,
           label: l.listingPartyType === 'OWNER' ? 'Owner Listed' : 'Listing Partner',
@@ -976,8 +1975,11 @@ export class ResaleListingService {
   }
 
   async deleteListing(id: string): Promise<boolean> {
-    this.invalidatePublishedCache();
-    return await this.repo.delete(id);
+    const deleted = await this.repo.delete(id);
+    if (deleted) {
+      this.invalidatePublishedCache();
+    }
+    return deleted;
   }
 
   async listPublicListings(
@@ -1160,6 +2162,14 @@ export class ResaleListingService {
       return true;
     });
 
+    const furnishingsByListing =
+      eligibleListings.length > 0
+        ? await furnishingService.getPublicListingFurnishingsMap(
+            'RESALE',
+            eligibleListings.map(l => l.id)
+          )
+        : new Map<string, PublicListingFurnishingDto[]>();
+
     return Promise.all(
       eligibleListings.map(l => {
         const preloadedProj = l.projectId ? projectDtoCache.get(l.projectId) : null;
@@ -1171,6 +2181,7 @@ export class ResaleListingService {
           locationDto,
           mediaList: mediaByListing.get(l.id) || [],
           skipAmenities: Boolean(skipAmenities),
+          furnishingsList: furnishingsByListing.get(l.id) || [],
         });
       })
     );
@@ -1182,6 +2193,13 @@ export class ResaleListingService {
       ...m,
       url: normalizeMediaPublicUrl(m.url) || m.url,
     }));
+  }
+
+  async findMediaById(mediaId: string) {
+    if (typeof this.repo.findMediaById === 'function') {
+      return await this.repo.findMediaById(mediaId);
+    }
+    return null;
   }
 
   async addMedia(listingId: string, mediaData: any) {
@@ -1202,6 +2220,28 @@ export class ResaleListingService {
 
   async associateAmenity(listingId: string, amenityId: string) {
     return await this.repo.associateAmenity(listingId, amenityId);
+  }
+
+  async associateAmenitiesBatch(listingId: string, amenityIds: string[]) {
+    if (typeof this.repo.associateAmenitiesBatch === 'function') {
+      return await this.repo.associateAmenitiesBatch(listingId, amenityIds);
+    }
+    const uniqueIds = Array.from(new Set(amenityIds));
+    for (const amenityId of uniqueIds) {
+      await this.repo.associateAmenity(listingId, amenityId);
+    }
+    return {
+      attachedCount: uniqueIds.length,
+      skippedCount: 0,
+      failedCount: 0,
+      attachedIds: uniqueIds,
+      skippedIds: [],
+      invalidIds: [],
+      results: uniqueIds.map((amenityId) => ({
+        amenityId,
+        status: 'ATTACHED' as const,
+      })),
+    };
   }
 
   async removeAmenity(listingId: string, amenityId: string) {

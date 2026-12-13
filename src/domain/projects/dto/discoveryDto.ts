@@ -81,9 +81,12 @@ export interface ResaleDiscoveryCardDto extends BaseDiscoveryCard {
   customLocalityDisplay?: string | null;
   customProjectDisplay?: string | null;
   propertyType: PropertyType;
+  typology?: ConfigurationTypology;
   configuration?: string | null;
   bedroomCount?: number | null;
   carpetArea?: number | null;
+  builtUpArea?: number | null;
+  superBuiltUpArea?: number | null;
   plotArea?: number | null;
   askingPrice: number;
   furnishing?: string | null;
@@ -102,9 +105,12 @@ export interface RentDiscoveryCardDto extends BaseDiscoveryCard {
   customLocalityDisplay?: string | null;
   customProjectDisplay?: string | null;
   propertyType: PropertyType;
+  typology?: ConfigurationTypology;
   configuration?: string | null;
   bedroomCount?: number | null;
   carpetArea?: number | null;
+  builtUpArea?: number | null;
+  superBuiltUpArea?: number | null;
   plotArea?: number | null;
   monthlyRent: number;
   maintenance?: number | null;

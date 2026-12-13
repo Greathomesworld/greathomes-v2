@@ -257,6 +257,93 @@ export async function verifySchemaIntegrity(client: QueryableClient): Promise<vo
   }
 }
 
+export const MIGRATION_0018_TAG = '0018_poi_coordinate_precision_governance';
+export const MIGRATION_0018_WHEN = 1800500000000;
+
+/**
+ * Explicit post-Migration-0018 schema & ledger verification (Stage 1.2.2 L6):
+ * 1. Verifies places.coordinate_precision_status column exists, is NOT NULL,
+ *    and defaults to 'UNVERIFIED_LEGACY_COORDINATE'.
+ * 2. Verifies CHECK constraint chk_places_coordinate_precision_status exists on public.places.
+ * 3. Verifies drizzle.__drizzle_migrations ledger records Migration 0018 (when=1800500000000)
+ *    with the expected SHA-256 hash when provided.
+ */
+export async function verifyMigration0018Integrity(
+  client: QueryableClient,
+  expectedHash?: string
+): Promise<void> {
+  const colRes = await client.query<{
+    column_name: string;
+    data_type: string;
+    character_maximum_length: number | null;
+    is_nullable: string;
+    column_default: string | null;
+  }>(
+    `
+    SELECT column_name, data_type, character_maximum_length, is_nullable, column_default
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'places'
+      AND column_name = 'coordinate_precision_status'
+    `
+  );
+
+  const col = colRes.rows[0];
+  if (!col) {
+    throw new Error(
+      'Post-Migration-0018 verification failed: missing column public.places.coordinate_precision_status.'
+    );
+  }
+  if (col.is_nullable !== 'NO') {
+    throw new Error(
+      `Post-Migration-0018 verification failed: public.places.coordinate_precision_status must be NOT NULL (found nullable=${col.is_nullable}).`
+    );
+  }
+  if (!col.column_default || !col.column_default.includes('UNVERIFIED_LEGACY_COORDINATE')) {
+    throw new Error(
+      `Post-Migration-0018 verification failed: public.places.coordinate_precision_status must default to 'UNVERIFIED_LEGACY_COORDINATE' (found ${col.column_default ?? 'NONE'}).`
+    );
+  }
+
+  const checkRes = await client.query<{ conname: string }>(
+    `
+    SELECT c.conname
+    FROM pg_constraint c
+    JOIN pg_class cls ON cls.oid = c.conrelid
+    JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+    WHERE ns.nspname = 'public'
+      AND cls.relname = 'places'
+      AND c.contype = 'c'
+      AND c.conname = 'chk_places_coordinate_precision_status'
+    `
+  );
+  if (checkRes.rows.length === 0) {
+    throw new Error(
+      'Post-Migration-0018 verification failed: missing CHECK constraint chk_places_coordinate_precision_status on public.places.'
+    );
+  }
+
+  const ledgerRes = await client.query<{ id: number; hash: string; created_at: string }>(
+    `
+    SELECT id, hash, created_at::text AS created_at
+    FROM "drizzle"."__drizzle_migrations"
+    WHERE created_at = $1
+    `,
+    [MIGRATION_0018_WHEN]
+  );
+  const ledgerRow = ledgerRes.rows[0];
+  if (!ledgerRow) {
+    throw new Error(
+      `Post-Migration-0018 verification failed: Migration 0018 (created_at=${MIGRATION_0018_WHEN}) is missing from drizzle.__drizzle_migrations.`
+    );
+  }
+  if (expectedHash && ledgerRow.hash !== expectedHash) {
+    throw new Error(
+      `Post-Migration-0018 verification failed: Migration 0018 ledger hash mismatch (expected ${expectedHash}, found ${ledgerRow.hash}).`
+    );
+  }
+}
+
 export function parseMigrationCliArgs(argv: string[]): RunMigrationsOptions {
   const opts: RunMigrationsOptions = {};
   for (const arg of argv) {
@@ -592,6 +679,10 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
     );
     if (maxAppliedIdx >= 14) {
       await verifySchemaIntegrity(client);
+      if (maxAppliedIdx >= 18) {
+        const mig0018 = migrations.find((m) => m.idx === 18);
+        await verifyMigration0018Integrity(client, mig0018?.hash);
+      }
       console.log(
         `[db:migrate] All ${appliedCount} selected migration(s) applied and full post-migration verification passed.`
       );

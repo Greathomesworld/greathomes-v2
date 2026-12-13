@@ -8,22 +8,45 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
+const VALID_VERIFICATION_STATUSES = new Set([
+  'UNVERIFIED',
+  'PENDING',
+  'VERIFIED',
+  'REJECTED',
+]);
+
 export async function PATCH(req: NextRequest, context: RouteContext) {
+  const auth = await verifyStaffCapability(req, 'rental.manageVerification');
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { success: false, error: auth.error || 'Unauthorized' },
+      { status: auth.status || 401 }
+    );
+  }
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ success: false, error: 'Invalid JSON request body.' }, { status: 400 });
+  }
+
   try {
     await ensureSeedData();
-    const auth = await verifyStaffCapability(req, 'listing.manageVerification');
-    const authManage = await verifyStaffCapability(req, 'MANAGE_RENTAL');
-    if (!auth.authorized && !authManage.authorized) {
-      return NextResponse.json({ success: false, error: auth.error || 'Unauthorized' }, { status: auth.status || 403 });
-    }
-
     const { id } = await context.params;
-    const { verificationStatus, verifiedBy } = await req.json();
+    const { verificationStatus, verifiedBy } = body || {};
+
+    if (typeof verificationStatus !== 'string' || !VALID_VERIFICATION_STATUSES.has(verificationStatus)) {
+      return NextResponse.json({ success: false, error: 'Invalid verificationStatus.' }, { status: 400 });
+    }
 
     const listing = await rentalListingService.updateVerification(
       id,
-      verificationStatus,
-      verifiedBy || auth.role || 'Internal Staff'
+      verificationStatus as any,
+      (typeof verifiedBy === 'string' && verifiedBy.trim()) ||
+        auth.staff?.id ||
+        auth.role ||
+        'Internal Staff'
     );
     const { revalidateRentalPaths } = await import('@/src/lib/revalidateListingPaths');
     revalidateRentalPaths({
@@ -40,7 +63,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
         { status: 503 }
       );
     }
-    const status = err.name === 'NotFoundError' ? 404 : 500;
+    const status = err.name === 'NotFoundError' ? 404 : err.name === 'ValidationError' ? 400 : 500;
     return NextResponse.json({ success: false, error: err.message }, { status });
   }
 }

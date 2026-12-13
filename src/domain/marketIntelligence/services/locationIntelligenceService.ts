@@ -180,6 +180,22 @@ export class LocationIntelligenceService {
   private intelCache = new Map<string, { data: LocationIntelligenceDTO | null; expiresAt: number }>();
   private inflightIntel = new Map<string, Promise<LocationIntelligenceDTO | null>>();
 
+  /**
+   * Invalidates cached location intelligence payloads after project or POI mutations.
+   */
+  invalidateLocationIntelligenceCache(locationSlug?: string): void {
+    if (!locationSlug) {
+      this.intelCache.clear();
+      return;
+    }
+    const prefix = `${locationSlug.toLowerCase().trim()}::`;
+    for (const key of this.intelCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.intelCache.delete(key);
+      }
+    }
+  }
+
   async getLocationIntelligence(
     locationSlug: string,
     options?: { scope?: MetricScope }
@@ -612,6 +628,9 @@ export class LocationIntelligenceService {
         status: 'NOT_AVAILABLE',
         placesByCategory: {},
         totalNearbyPlaces: 0,
+        isApproximateOrigin: true,
+        distanceMetric: 'UNAVAILABLE',
+        disclosureMessage: null,
       };
     }
 
@@ -621,6 +640,11 @@ export class LocationIntelligenceService {
         status: 'NOT_AVAILABLE',
         placesByCategory: {},
         totalNearbyPlaces: 0,
+        isApproximateOrigin: true,
+        distanceMetric: 'UNAVAILABLE',
+        disclosureMessage: location.name
+          ? `No operational landmarks are currently catalogued within the local catchment of ${location.name}.`
+          : 'No operational landmarks are currently catalogued in this locality.',
       };
     }
 
@@ -642,6 +666,11 @@ export class LocationIntelligenceService {
           distanceDisplay: `${p.distanceKm} km`,
           latitude: p.latitude !== undefined && p.latitude !== null ? Number(p.latitude) : null,
           longitude: p.longitude !== undefined && p.longitude !== null ? Number(p.longitude) : null,
+          locality: p.locality ?? null,
+          distanceMetric: p.distanceMetric ?? 'GEODESIC_STRAIGHT_LINE',
+          isApproximateOrigin: true,
+          operationalStatus: p.operationalStatus ?? 'OPERATIONAL',
+          coordinatePrecisionStatus: p.coordinatePrecisionStatus,
         });
         totalNearbyPlaces++;
       }
@@ -651,6 +680,11 @@ export class LocationIntelligenceService {
       status: 'AVAILABLE',
       placesByCategory,
       totalNearbyPlaces,
+      isApproximateOrigin: true,
+      distanceMetric: 'GEODESIC_STRAIGHT_LINE',
+      disclosureMessage: location.name
+        ? `Approximate straight-line distances measured from ${location.name} locality centre.`
+        : 'Approximate straight-line distances measured from locality centre.',
     };
   }
 

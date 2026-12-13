@@ -63,7 +63,55 @@ export async function PATCH(
     const body = await request.json();
 
     const existing = await projectIntelligenceService.getProjectById(id, true);
-    const updated = await projectIntelligenceService.updateProject(id, body, true);
+
+    // Governance guard: Generic project edit must NEVER silently auto-verify coordinates.
+    // Coordinate verification requires explicit evidence, confirmation, and audit logging via
+    // PATCH /api/admin/location-intelligence/projects/[id]/pin.
+    const sanitizedBody = { ...(body && typeof body === 'object' ? body : {}) };
+    if (
+      String(sanitizedBody.coordinateVerificationStatus || '').toUpperCase() === 'VERIFIED'
+    ) {
+      delete sanitizedBody.coordinateVerificationStatus;
+      delete sanitizedBody.coordinateVerifiedAt;
+      delete sanitizedBody.coordinateVerifiedBy;
+    }
+
+    // If coordinates changed through generic edit form without dedicated pin verification,
+    // reset verification status to UNVERIFIED so moved pins are never falsely shown as verified.
+    const latChanged =
+      sanitizedBody.latitude !== undefined &&
+      Number(sanitizedBody.latitude) !== Number(existing?.latitude);
+    const lngChanged =
+      sanitizedBody.longitude !== undefined &&
+      Number(sanitizedBody.longitude) !== Number(existing?.longitude);
+    if ((latChanged || lngChanged) && sanitizedBody.latitude != null && sanitizedBody.longitude != null) {
+      sanitizedBody.coordinateVerificationStatus = 'UNVERIFIED';
+      sanitizedBody.coordinateVerifiedAt = null;
+      sanitizedBody.coordinateVerifiedBy = null;
+    }
+
+    const updated = await projectIntelligenceService.updateProject(id, sanitizedBody, true);
+
+    // Workstream 5: Invalidate route summary + route geometry caches and location intelligence caches
+    try {
+      const { roadRoutingService } = await import('@/src/domain/places/routing/roadRoutingService');
+      const { locationIntelligenceService } = await import(
+        '@/src/domain/marketIntelligence/services/locationIntelligenceService'
+      );
+      const { marketIntelligenceService } = await import(
+        '@/src/domain/marketIntelligence/services/marketIntelligenceService'
+      );
+
+      await roadRoutingService.invalidateProjectRoutesAsync(id);
+      if (updated.slug) roadRoutingService.invalidateProjectRoutes(updated.slug);
+      if (existing?.slug && existing.slug !== updated.slug) {
+        roadRoutingService.invalidateProjectRoutes(existing.slug);
+      }
+      locationIntelligenceService.invalidateLocationIntelligenceCache(existing?.location?.slug);
+      marketIntelligenceService.invalidatePlacesCache();
+    } catch (cacheErr) {
+      console.warn('[PATCH /api/projects/[id]] Cache invalidation warning:', cacheErr);
+    }
 
     const { revalidateProjectAndDeveloperPaths } = await import('@/src/lib/revalidateListingPaths');
     await revalidateProjectAndDeveloperPaths({

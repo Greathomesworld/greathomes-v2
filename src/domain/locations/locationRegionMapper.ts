@@ -12,7 +12,9 @@ export type KolkataCorridorId =
   | 'NORTH_KOLKATA'
   | 'CENTRAL_KOLKATA'
   | 'EAST_KOLKATA_BYPASS'
-  | 'SOUTH_WEST_KOLKATA';
+  | 'SOUTH_WEST_KOLKATA'
+  | 'HOWRAH_CORRIDOR'
+  | 'HOOGHLY_CORRIDOR';
 
 export interface KolkataCorridorDefinition {
   id: Exclude<KolkataCorridorId, 'ALL'>;
@@ -114,6 +116,54 @@ export const KOLKATA_CORRIDORS: KolkataCorridorDefinition[] = [
       'kidderpore',
       'maheshtala',
       'southern-bypass',
+    ],
+  },
+  {
+    id: 'HOWRAH_CORRIDOR',
+    label: 'Howrah & Kona Expressway',
+    shortLabel: 'Howrah',
+    description:
+      'Twin metropolitan city across the Hooghly River spanning Shibpur, Botanical Garden, Santragachi, Liluah, Bally, Belur, Salkia, Dasnagar, Kona Expressway, and Uluberia.',
+    center: { latitude: 22.585, longitude: 88.315, zoom: 12 },
+    areaSlugs: [
+      'howrah',
+      'shibpur',
+      'botanical-garden',
+      'b-garden',
+      'santragachi',
+      'liluah',
+      'bally',
+      'belur',
+      'kona-expressway',
+      'salap',
+      'salkia',
+      'dasnagar',
+      'uluberia',
+    ],
+  },
+  {
+    id: 'HOOGHLY_CORRIDOR',
+    label: 'Hooghly Riverfront & Rail Belt',
+    shortLabel: 'Hooghly',
+    description:
+      'Historic riverfront residential belt along GT Road and Eastern Railway spanning Uttarpara, Hindmotor, Konnagar, Rishra, Serampore, Sheoraphuli, Baidyabati, Bhadreswar, Champdani, Chandannagar, Chinsurah, Bandel, Dankuni, and Mogra.',
+    center: { latitude: 22.745, longitude: 88.342, zoom: 11 },
+    areaSlugs: [
+      'hooghly',
+      'uttarpara',
+      'hindmotor',
+      'konnagar',
+      'rishra',
+      'serampore',
+      'sheoraphuli',
+      'baidyabati',
+      'bhadreswar',
+      'champdani',
+      'chandannagar',
+      'chinsurah',
+      'bandel',
+      'dankuni',
+      'mogra',
     ],
   },
 ];
@@ -224,7 +274,11 @@ export function resolveLocationCorridor(
  * or falls back to a clean first sentence of the location description.
  */
 export function getLocationEditorialTagline(
-  loc: Pick<Location, 'slug' | 'name' | 'shortDescription' | 'description' | 'type'>
+  loc: Pick<Location, 'slug' | 'name' | 'shortDescription' | 'description' | 'type'> & {
+    city?: string | null;
+    district?: string | null;
+    state?: string | null;
+  }
 ): string {
   const cleanSlug = (loc.slug || '').toLowerCase().trim();
 
@@ -242,7 +296,7 @@ export function getLocationEditorialTagline(
     return 'Major twin metropolitan city across the Hooghly River with rail, industrial, and residential corridors connected to Kolkata.';
   }
   if (cleanSlug === 'hooghly') {
-    return 'Historic metropolitan district along the western bank of the Hooghly River featuring suburban rail-connected residential towns including Konnagar.';
+    return 'Historic metropolitan district along the western bank of the Hooghly River featuring suburban rail-connected residential towns including Konnagar, Uttarpara, Serampore, and Chandannagar.';
   }
   if (cleanSlug === 'kolkata') {
     return 'A mature metropolitan housing market spanning established neighbourhoods and fast-growing eastern corridors.';
@@ -253,7 +307,18 @@ export function getLocationEditorialTagline(
     return firstSentence || loc.description.trim();
   }
 
-  return `Established residential ${loc.type === 'NEIGHBOURHOOD' ? 'neighbourhood' : 'locality'} in the Kolkata metropolitan region.`;
+  const regionLabel =
+    loc.city?.trim() || loc.district?.trim() || loc.state?.trim() || 'India';
+  const unitLabel =
+    loc.type === 'NEIGHBOURHOOD'
+      ? 'neighbourhood'
+      : loc.type === 'CITY'
+        ? 'residential city'
+        : loc.type === 'DISTRICT'
+          ? 'metropolitan district'
+          : 'locality';
+
+  return `Established residential ${unitLabel} in ${regionLabel}.`;
 }
 
 /**

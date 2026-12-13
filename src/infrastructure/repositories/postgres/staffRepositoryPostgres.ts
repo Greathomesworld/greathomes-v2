@@ -1,4 +1,4 @@
-import { eq, desc, asc, and, or, sql, ilike } from 'drizzle-orm';
+import { eq, desc, asc, and, or, sql, ilike, inArray } from 'drizzle-orm';
 import { getDb } from '@/src/db/client';
 import { staffUsers } from '@/src/db/schema';
 import { StaffUserEntity } from '@/src/domain/auth/entities/staffUserEntity';
@@ -19,6 +19,20 @@ export class StaffRepositoryPostgres implements StaffRepository {
 
     if (!row) return null;
     return this.mapToEntity(row);
+  }
+
+  async findByIds(ids: string[]): Promise<StaffUserEntity[]> {
+    const cleanIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+    if (cleanIds.length === 0) return [];
+    const db = getDb();
+    if (!db) throw new Error('PostgreSQL database instance is unavailable.');
+
+    const rows = await db
+      .select()
+      .from(staffUsers)
+      .where(inArray(staffUsers.id, cleanIds));
+
+    return rows.map(this.mapToEntity);
   }
 
   async findByEmail(email: string): Promise<StaffUserEntity | null> {

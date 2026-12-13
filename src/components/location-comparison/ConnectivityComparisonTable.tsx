@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { ConnectivityRow } from '@/src/domain/locationComparison';
+import { getPlaceCoordinatePrecisionMeta } from '@/src/domain/places/poiGovernance';
 
 interface ConnectivityComparisonTableProps {
   rows: ConnectivityRow[];
@@ -45,6 +46,10 @@ export function ConnectivityComparisonTable({ rows, slugs }: ConnectivityCompari
                 const name = row.closestPlaceName[slug];
                 const km = row.closestDistanceKm[slug];
                 const count = row.placeCount[slug] ?? 0;
+                const rawPrecision = row.closestPrecisionStatus?.[slug] ?? null;
+                const precisionMeta = rawPrecision
+                  ? getPlaceCoordinatePrecisionMeta(rawPrecision)
+                  : null;
 
                 if (!name && km === null) {
                   return (
@@ -67,6 +72,14 @@ export function ConnectivityComparisonTable({ rows, slugs }: ConnectivityCompari
                       {km !== null ? `${km.toFixed(1)} km away` : '—'}
                       {count > 1 ? ` · ${count} mapped hubs` : ''}
                     </div>
+                    {precisionMeta && (
+                      <div
+                        data-precision-badge={precisionMeta.status}
+                        className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 text-[10px] font-display font-medium text-stone-600 dark:text-stone-300"
+                      >
+                        {precisionMeta.badgeLabel}
+                      </div>
+                    )}
                   </td>
                 );
               })}
@@ -75,7 +88,7 @@ export function ConnectivityComparisonTable({ rows, slugs }: ConnectivityCompari
         </tbody>
       </table>
       <div className="p-3 bg-stone-50/60 dark:bg-stone-900/40 border-t border-[#E5E5E0] dark:border-stone-800 text-[11px] text-stone-500 dark:text-stone-400">
-        Distances are straight-line geodesic or recorded road distances measured in kilometres to the nearest registered node.
+        Distances are straight-line geodesic distances measured in kilometres from each locality centre to the nearest catalogued reference point (verified entrance, facility reference, or approximate reference as indicated).
       </div>
     </div>
   );

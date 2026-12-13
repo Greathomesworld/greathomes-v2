@@ -14,6 +14,7 @@ import { propertyDiscoveryService } from '@/src/domain/projects/services/propert
 import { developerService } from '@/src/domain/developers/services/developerService';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { formatProjectLocationShortLabel } from '@/src/domain/projects/viewModels/projectLocationViewModel';
+import { resolveLocationHierarchyContext } from '@/src/domain/projects/reraAuthority';
 import { formatIndianPrice } from '@/src/components/discovery/formatters';
 import {
   buildLockedProjectTitle,
@@ -117,15 +118,21 @@ export async function generateMetadata(
     overrideTitle: seoOverride?.metaTitle,
   });
 
+  const locCtx = resolveLocationHierarchyContext(project.location);
+  const resolvedCity =
+    locCtx.cityName ||
+    (locCtx.stateName && locCtx.stateName.toLowerCase() !== 'west bengal' ? locCtx.stateName : 'Kolkata');
+
   const description = buildProjectMetaDescription({
     name: project.name,
     locationName: locationLabel,
-    cityName: 'Kolkata',
+    cityName: resolvedCity,
     developerName: project.developer?.name,
     configurations: project.configurations,
     propertyTypes: projectPropertyTypes,
     startingPriceFormatted,
     hasVerifiedRera: Boolean(project.hasVerifiedReraBadge || project.rera?.registrationNumber),
+    reraAuthority: project.rera?.authority,
     shortDescription: project.shortDescription,
     overrideDescription: seoOverride?.metaDescription,
   });
@@ -167,7 +174,6 @@ export default async function ProjectDetailPage(
     rentalListings,
     developerDto,
     rawDiscoveryBundle,
-    fallbackGeodesicConnectivity,
   ] = await Promise.all([
     newBookingService.getProjectConfigurationAvailabilityRecords(project.id),
     resaleListingService.getPublicListingsForProject(project.id),
@@ -177,24 +183,6 @@ export default async function ProjectDetailPage(
       maxDistanceKm: 15,
       limit: 6,
     }),
-    // Resolve instant local straight-line geodesic places (0 external network calls)
-    // so the Suspense fallback renders the complete map and verified geodesic places immediately
-    nearbyPlaceService.getProjectNearbyConnectivity(
-      {
-        projectId: project.id,
-        projectSlug: project.slug,
-        projectName: project.name,
-        projectLatitude: project.projectLatitude,
-        projectLongitude: project.projectLongitude,
-        latitude: project.latitude,
-        longitude: project.longitude,
-        locationStatus: locationVm.locationStatus,
-        coordinateSource: locationVm.coordinateSource,
-        hasVerifiedProjectCoordinates: locationVm.hasVerifiedProjectCoordinates,
-        location: project.location,
-      },
-      { radiusKm: 15, limit: 20, allowRoadRouting: false }
-    ),
   ]);
 
   const mergedConfigurations = mergeConfigurationAvailabilityOverrides(
@@ -389,23 +377,22 @@ export default async function ProjectDetailPage(
               {/* Curated Amenities Section */}
               <ProjectAmenities amenities={eligibleAmenities} />
 
-              {/* Location & Connectivity Section (Isolated in Suspense with instant geodesic fallback so slow routing never blocks critical project rendering) */}
+              {/* Location & Connectivity Section (Single unified SSR boundary inside Suspense — zero duplicate DB/discovery calls) */}
               <Suspense
                 fallback={
                   <ProjectLocationSection
                     location={locationVm}
                     projectName={project.name}
-                    nearbyPlaces={fallbackGeodesicConnectivity.places}
+                    projectSlug={project.slug}
+                    nearbyPlaces={[]}
                     routingAttribution={null}
-                    connectivityDisclosure={fallbackGeodesicConnectivity.disclosureMessage}
+                    connectivityDisclosure="Loading verified nearby landmarks and road connectivity…"
                   />
                 }
               >
                 <ProjectLocationConnectivityBoundary
                   project={project}
                   locationVm={locationVm}
-                  fallbackPlaces={fallbackGeodesicConnectivity.places}
-                  fallbackDisclosure={fallbackGeodesicConnectivity.disclosureMessage}
                 />
               </Suspense>
 
@@ -478,34 +465,33 @@ export default async function ProjectDetailPage(
 async function ProjectLocationConnectivityBoundary({
   project,
   locationVm,
-  fallbackPlaces,
-  fallbackDisclosure,
 }: {
   project: PublicProjectDto;
   locationVm: ProjectLocationViewModel;
-  fallbackPlaces: NearbyPlaceDto[];
-  fallbackDisclosure: string | null;
 }) {
+  const originInput = {
+    projectId: project.id,
+    projectSlug: project.slug,
+    projectName: project.name,
+    projectLatitude: project.projectLatitude,
+    projectLongitude: project.projectLongitude,
+    latitude: project.latitude,
+    longitude: project.longitude,
+    locationStatus: locationVm.locationStatus,
+    coordinateSource: locationVm.coordinateSource,
+    hasVerifiedProjectCoordinates: locationVm.hasVerifiedProjectCoordinates,
+    location: project.location,
+  };
+
   try {
     const nearbyConnectivity = await nearbyPlaceService.getProjectNearbyConnectivity(
+      originInput,
       {
-        projectId: project.id,
-        projectSlug: project.slug,
-        projectName: project.name,
-        projectLatitude: project.projectLatitude,
-        projectLongitude: project.projectLongitude,
-        latitude: project.latitude,
-        longitude: project.longitude,
-        locationStatus: locationVm.locationStatus,
-        coordinateSource: locationVm.coordinateSource,
-        hasVerifiedProjectCoordinates: locationVm.hasVerifiedProjectCoordinates,
-        location: project.location,
-      },
-      {
-        radiusKm: 15,
-        limit: 20,
-        maxRoutedPlaces: 9,
-        overallDeadlineMs: 2500,
+        radiusKm: 35,
+        limit: 18,
+        useMatrixApi: true,
+        allowRoadRouting: true,
+        overallDeadlineMs: 3000,
       }
     );
 
@@ -513,19 +499,30 @@ async function ProjectLocationConnectivityBoundary({
       <ProjectLocationSection
         location={locationVm}
         projectName={project.name}
+        projectSlug={project.slug}
         nearbyPlaces={nearbyConnectivity.places}
         routingAttribution={nearbyConnectivity.attribution}
         connectivityDisclosure={nearbyConnectivity.disclosureMessage}
       />
     );
   } catch {
+    // Graceful geodesic fallback without failing SSR
+    const geodesicFallback = await nearbyPlaceService
+      .getProjectNearbyConnectivity(originInput, {
+        radiusKm: 35,
+        limit: 18,
+        allowRoadRouting: false,
+      })
+      .catch(() => ({ places: [] as NearbyPlaceDto[], disclosureMessage: null }));
+
     return (
       <ProjectLocationSection
         location={locationVm}
         projectName={project.name}
-        nearbyPlaces={fallbackPlaces}
+        projectSlug={project.slug}
+        nearbyPlaces={geodesicFallback.places}
         routingAttribution={null}
-        connectivityDisclosure={fallbackDisclosure}
+        connectivityDisclosure={geodesicFallback.disclosureMessage}
       />
     );
   }

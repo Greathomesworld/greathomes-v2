@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { verifyScopedMediaCapability } from '@/src/domain/auth/capabilities';
 import { mediaRepository } from '@/src/domain/media/repositories/mediaRepository';
 import { projectRepository, projectMediaRepository } from '@/src/infrastructure/repositories/projectProvider';
 import { developerRepository, developerMediaRepository } from '@/src/infrastructure/repositories/developerProvider';
@@ -15,10 +15,10 @@ export async function GET(req: NextRequest) {
     const { isTestIsolationActive } = await import('@/src/lib/testIsolationContext');
     const testIsolated = isTestIsolationActive(req);
 
-    if (!testIsolated) {
-      await ensureSeedData();
-    }
-    const auth = await verifyStaffCapability(req, 'MANAGE_MEDIA');
+    const { searchParams } = new URL(req.url);
+    const entityType = searchParams.get('entityType')?.toUpperCase() || '';
+
+    const auth = await verifyScopedMediaCapability(req, entityType);
     if (!auth.authorized) {
       return withCorrelationHeaders(
         NextResponse.json(
@@ -29,8 +29,10 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const { searchParams } = new URL(req.url);
-    const entityType = searchParams.get('entityType')?.toUpperCase() || '';
+    if (!testIsolated) {
+      await ensureSeedData();
+    }
+
     const entityId = searchParams.get('entityId')?.trim() || '';
     const category = searchParams.get('category')?.toUpperCase() || '';
     const featuredOnly = searchParams.get('featured') === 'true';

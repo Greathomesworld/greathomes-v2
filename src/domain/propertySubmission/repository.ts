@@ -8,22 +8,39 @@ import {
   resaleListings,
   resaleListingMedia,
   resaleListingAmenities,
+  resaleListingFurnishings,
   rentalListings,
   rentalListingMedia,
   rentalListingAmenities,
+  rentalListingFurnishings,
+  furnishingItems,
   customers,
   amenities,
   projects,
+  projectConfigurations,
   locations,
   propertySubmissionDuplicateFlags,
   propertySubmissionChangeRequests,
 } from '../../db/schema.ts';
 import { resaleListingRepository } from '../projects/repositories/resaleRepository.ts';
 import { rentalListingRepository } from '../projects/repositories/rentalRepository.ts';
+import { furnishingRepository } from '../../infrastructure/repositories/furnishingProvider.ts';
+import type { FurnishingItem } from '../furnishings/entities.ts';
+import type { FurnishingCategory, FurnishingUnit } from '../furnishings/furnishingTaxonomy.ts';
 import { resaleListingService } from '../projects/services/resaleService.ts';
 import { rentalListingService } from '../projects/services/rentalService.ts';
 import { generateNewListingSlug } from '../projects/services/listingSlugGenerator.ts';
-import { amenityRepository } from '../../infrastructure/repositories/projectProvider.ts';
+import {
+  formatBhkLabel,
+  mapProjectPropertyTypeToDefaultTypology,
+  serializeBhkForDb,
+} from '../projects/typology.ts';
+import {
+  amenityRepository,
+  projectConfigurationRepository,
+  projectRepository,
+} from '../../infrastructure/repositories/projectProvider.ts';
+import { locationRepository } from '../../infrastructure/repositories/locationProvider.ts';
 import { auditService } from '../audit/auditService.ts';
 import type { AuditAction } from '../audit/auditActions.ts';
 import { notificationService } from '../customer/services/notificationService.ts';
@@ -34,8 +51,15 @@ import {
   type DuplicateFlagRecord,
   type DuplicateResolutionStatus,
 } from './duplicateDetection.ts';
+import {
+  registerMemorySubmissionSyncBridge,
+  planSubmissionSyncFromListingLifecycle,
+  detectSubmissionListingStatusMismatch,
+  describeListingStatusForSubmitter,
+  type StatusConsistencyCheck,
+} from './lifecycleSync.ts';
 import { revalidatePath } from 'next/cache';
-import { eq, and, asc, desc, inArray, sql } from 'drizzle-orm';
+import { eq, and, or, asc, desc, inArray, isNull, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import { normalizeMediaPublicUrl } from '../../lib/mediaUtils.ts';
 import {
@@ -43,6 +67,7 @@ import {
   isPersistenceUnavailableError,
 } from '../../lib/persistenceGuard.ts';
 import {
+  CANONICAL_RESIDENTIAL_AMENITIES,
   getCanonicalDeclarationForSource,
   ListingSource,
   ListingType,
@@ -50,6 +75,27 @@ import {
   mergeSubmissionPayloads,
   SubmissionPhotoItem,
 } from './validation.ts';
+import {
+  getEquivalentAmenitySlugs,
+  normalizeAmenityCategory,
+  normalizeAmenitySlug,
+  resolveCanonicalAmenitySlug,
+} from '../amenities/amenityTaxonomy.ts';
+import {
+  mapSubmissionToListingInput,
+  SubmissionMappingError,
+} from './mapSubmissionToListingInput.ts';
+import {
+  computePayloadFieldDiff,
+  reconcileCuratedPayloadOnResubmission,
+  resolveEffectiveSubmissionPayload,
+} from './payloadPrecedence.ts';
+import {
+  type SuperAdminExceptionInput,
+  MIN_EXCEPTION_REASON_LENGTH,
+  isValidUuid,
+  validateCanonicalBathroomCount,
+} from '../properties/canonicalContract.ts';
 import { hasCapability, type StaffCapability } from '../auth/capabilityModel.ts';
 import type { StaffRole } from '../auth/roles.ts';
 
@@ -247,9 +293,53 @@ export interface CustomerSubmissionPermissions {
   canEdit: boolean;
   canResubmit: boolean;
   canWithdraw: boolean;
+  canDeleteDraft: boolean;
   canRequestCorrection: boolean;
   canRequestRemoval: boolean;
   isReadOnly: boolean;
+}
+
+export interface DeleteDraftResult {
+  deleted: true;
+  submissionId: string;
+  deletedMediaCount: number;
+  deletedDuplicateFlagsCount: number;
+  deletedChangeRequestsCount: number;
+  unreferencedMediaAssets: Array<{
+    id: string;
+    storageProvider: 'local' | 's3';
+    storageKey: string;
+  }>;
+  preservedSharedMediaCount: number;
+}
+
+export interface LiveLinkedListingSnapshot {
+  listingId: string;
+  listingType: 'RESALE' | 'RENTAL';
+  slug?: string | null;
+  lifecycleStatus?: string | null;
+  verificationStatus?: string | null;
+  propertyType?: string | null;
+  typology?: string | null;
+  bedroomCount?: number | null;
+  configuration?: string | null;
+  carpetArea?: number | null;
+  builtUpArea?: number | null;
+  superBuiltUpArea?: number | null;
+  plotArea?: number | null;
+  askingPrice?: number | null;
+  monthlyRent?: number | null;
+  maintenance?: number | null;
+  securityDeposit?: number | null;
+  projectId?: string | null;
+  projectName?: string | null;
+  locationId?: string | null;
+  locationName?: string | null;
+  customLocalityDisplay?: string | null;
+  customProjectDisplay?: string | null;
+  coverPhotoUrl?: string | null;
+  photoCount?: number | null;
+  description?: string | null;
 }
 
 export interface CustomerSubmissionSummary {
@@ -268,6 +358,10 @@ export interface CustomerSubmissionSummary {
   projectId: string | null;
   projectName: string | null;
   configuration: string | null;
+  bedroomCount?: number | null;
+  typology?: string | null;
+  carpetArea?: number | null;
+  plotArea?: number | null;
   priceLabel: string | null;
   coverPhotoUrl: string | null;
   photoCount: number;
@@ -275,6 +369,10 @@ export interface CustomerSubmissionSummary {
   resaleListingId: string | null;
   rentalListingId: string | null;
   publishedListingSlug?: string | null;
+  linkedListingStatus?: {
+    lifecycleStatus: string | null;
+    verificationStatus: string | null;
+  } | null;
   createdAt: string;
   updatedAt: string;
   submittedAt: string | null;
@@ -398,7 +496,7 @@ type ChangeRequestInsertRow = typeof propertySubmissionChangeRequests.$inferInse
 type ChangeRequestUpdateRow = Partial<typeof propertySubmissionChangeRequests.$inferSelect>;
 
 const SUBMITTABLE_STATUSES: readonly string[] = ['DRAFT', 'CHANGES_REQUESTED'];
-const WITHDRAWABLE_STATUSES: readonly string[] = ['DRAFT', 'SUBMITTED', 'CHANGES_REQUESTED'];
+const WITHDRAWABLE_STATUSES: readonly string[] = ['SUBMITTED', 'UNDER_REVIEW', 'CHANGES_REQUESTED'];
 
 export interface PropertySubmissionRepositoryOptions {
   allowTestMemoryPersistence?: boolean;
@@ -545,6 +643,7 @@ function deepMergeCuratedPayload(
   base: Record<string, unknown>,
   patch: {
     title?: string | null;
+    headline?: string | null;
     description?: string | null;
     customLocalityDisplay?: string | null;
     customProjectDisplay?: string | null;
@@ -564,6 +663,21 @@ function deepMergeCuratedPayload(
 
   if (patch.title !== undefined) {
     nextDetails.title = patch.title;
+    if (patch.headline === undefined && patch.details?.headline === undefined && nextDetails.headline !== undefined) {
+      nextDetails.headline = patch.title;
+    }
+  }
+  if (patch.headline !== undefined) {
+    nextDetails.headline = patch.headline;
+    if (patch.title === undefined && patch.details?.title === undefined && nextDetails.title !== undefined) {
+      nextDetails.title = patch.headline;
+    }
+  }
+  if (patch.details?.headline !== undefined && patch.title === undefined && patch.details?.title === undefined && nextDetails.title !== undefined) {
+    nextDetails.title = patch.details.headline;
+  }
+  if (patch.details?.title !== undefined && patch.headline === undefined && patch.details?.headline === undefined && nextDetails.headline !== undefined) {
+    nextDetails.headline = patch.details.title;
   }
   if (patch.description !== undefined) {
     nextDetails.description = patch.description;
@@ -604,6 +718,126 @@ async function withMemorySubmissionLock<T>(submissionId: string, fn: () => Promi
     }
   }
 }
+
+// Register in-memory bidirectional sync bridge so Resale/Rental lifecycle changes
+// atomically update linked in-memory property submissions and roll back cleanly on failure.
+registerMemorySubmissionSyncBridge({
+  async syncFromListingTransition(params) {
+    let targetSubId: string | null = null;
+    for (const sub of memorySubmissions.values()) {
+      if (
+        (params.listingCategory === 'RESALE' && sub.resaleListingId === params.listingId) ||
+        (params.listingCategory === 'RENTAL' && sub.rentalListingId === params.listingId)
+      ) {
+        targetSubId = sub.id;
+        break;
+      }
+    }
+
+    if (!targetSubId) {
+      return {
+        synced: false,
+        submissionId: null,
+        previousSubmissionStatus: null,
+        newSubmissionStatus: null,
+        reviewId: null,
+      };
+    }
+
+    return await withMemorySubmissionLock(targetSubId, async () => {
+      const currentSub = memorySubmissions.get(targetSubId!);
+      if (!currentSub) {
+        return {
+          synced: false,
+          submissionId: null,
+          previousSubmissionStatus: null,
+          newSubmissionStatus: null,
+          reviewId: null,
+        };
+      }
+
+      const plan = planSubmissionSyncFromListingLifecycle({
+        listingCategory: params.listingCategory,
+        currentSubmissionStatus: currentSub.submissionStatus,
+        previousListingStatus: params.previousListingStatus,
+        newListingStatus: params.newListingStatus,
+      });
+
+      if (!plan) {
+        return {
+          synced: false,
+          submissionId: currentSub.id,
+          previousSubmissionStatus: currentSub.submissionStatus,
+          newSubmissionStatus: currentSub.submissionStatus,
+          reviewId: null,
+        };
+      }
+
+      const previousSubSnapshot: SubmissionRecord = { ...currentSub };
+      const previousReviewsSnapshot = [...(memoryReviews.get(currentSub.id) || [])];
+      const now = new Date();
+      const reviewId = `rev_${uuidv4()}`;
+
+      try {
+        if (params.beforeCommitHook) {
+          await params.beforeCommitHook();
+        }
+
+        const updatedSub: SubmissionRecord = {
+          ...currentSub,
+          submissionStatus: plan.targetSubmissionStatus,
+          version: (typeof currentSub.version === 'number' ? currentSub.version : 1) + 1,
+          updatedAt: now,
+          ...(plan.targetSubmissionStatus === 'DEACTIVATED'
+            ? {
+                deactivatedAt: now,
+                deactivatedByStaffId: params.actorStaffId ?? currentSub.deactivatedByStaffId ?? null,
+              }
+            : {}),
+          ...(plan.targetSubmissionStatus === 'PUBLISHED'
+            ? {
+                publishedAt: now,
+                publishedByStaffId: params.actorStaffId ?? currentSub.publishedByStaffId ?? null,
+              }
+            : {}),
+        };
+        memorySubmissions.set(currentSub.id, updatedSub);
+
+        const revs = [...previousReviewsSnapshot];
+        revs.push({
+          id: reviewId,
+          submissionId: currentSub.id,
+          staffUserId: params.actorStaffId ?? null,
+          eventType: plan.reviewEventType,
+          previousStatus: currentSub.submissionStatus,
+          newStatus: plan.targetSubmissionStatus,
+          submitterFeedback: plan.submitterFeedback,
+          internalNote: plan.internalNote,
+          metadata: {
+            syncedFromListingLifecycle: params.newListingStatus,
+            previousListingLifecycle: params.previousListingStatus,
+            listingCategory: params.listingCategory,
+            listingId: params.listingId,
+          },
+          createdAt: now,
+        });
+        memoryReviews.set(currentSub.id, revs);
+
+        return {
+          synced: true,
+          submissionId: currentSub.id,
+          previousSubmissionStatus: currentSub.submissionStatus,
+          newSubmissionStatus: plan.targetSubmissionStatus,
+          reviewId,
+        };
+      } catch (err) {
+        memorySubmissions.set(currentSub.id, previousSubSnapshot);
+        memoryReviews.set(currentSub.id, previousReviewsSnapshot);
+        throw err;
+      }
+    });
+  },
+});
 
 export function mapMediaAssetToSubmissionPhoto(asset: SubmissionMediaAssetRecord): SubmissionPhotoItem {
   const normalizedUrl = normalizeMediaPublicUrl(asset.url) || asset.url;
@@ -757,6 +991,7 @@ export function sanitizeReviewForCustomer(
 export function getSubmissionPermissions(status: string): CustomerSubmissionPermissions {
   const canEdit = SUBMITTABLE_STATUSES.includes(status);
   const canResubmit = status === 'CHANGES_REQUESTED';
+  const canDeleteDraft = status === 'DRAFT';
   const canWithdraw = WITHDRAWABLE_STATUSES.includes(status);
   const canRequestCorrection = status === 'PUBLISHED' || status === 'DEACTIVATED';
   const canRequestRemoval = status === 'PUBLISHED';
@@ -764,6 +999,7 @@ export function getSubmissionPermissions(status: string): CustomerSubmissionPerm
     canEdit,
     canResubmit,
     canWithdraw,
+    canDeleteDraft,
     canRequestCorrection,
     canRequestRemoval,
     isReadOnly: !canEdit,
@@ -1079,7 +1315,8 @@ export function computeSubmissionSummary(
   submission: SubmissionRecord,
   mediaList: SubmissionMediaAssetRecord[],
   reviewList: SubmissionReviewRecord[],
-  publishedListingSlug?: string | null
+  publishedListingSlug?: string | null,
+  linkedListing?: LiveLinkedListingSnapshot | null
 ): CustomerSubmissionSummary {
   const effectiveSourcePayload =
     (submission.submissionStatus === 'PUBLISHED' || submission.submissionStatus === 'DEACTIVATED') &&
@@ -1111,72 +1348,173 @@ export function computeSubmissionSummary(
   }
 
   const featuredPhoto = photos.find((p) => p.isFeatured) || photos[0] || null;
-  const coverPhotoUrl = featuredPhoto?.url || null;
+  const liveCoverUrl = linkedListing?.coverPhotoUrl
+    ? normalizeMediaPublicUrl(linkedListing.coverPhotoUrl) || linkedListing.coverPhotoUrl
+    : null;
+  const coverPhotoUrl = liveCoverUrl || featuredPhoto?.url || null;
+  const effectivePhotoCount =
+    typeof linkedListing?.photoCount === 'number' && linkedListing.photoCount > 0
+      ? linkedListing.photoCount
+      : photos.length;
 
   const listingType: 'RESALE' | 'RENTAL' =
     submission.listingType === 'RENTAL' ? 'RENTAL' : 'RESALE';
   const listingSource: 'OWNER' | 'PARTNER' =
     submission.listingSource === 'PARTNER' ? 'PARTNER' : 'OWNER';
 
-  const rawPropType = rawPayload.propertyType;
+  const rawPropType = linkedListing?.propertyType || rawPayload.propertyType;
   const propertyType: 'APARTMENT' | 'INDEPENDENT_HOUSE' | 'PLOT' | null =
     rawPropType === 'APARTMENT' ||
     rawPropType === 'INDEPENDENT_HOUSE' ||
     rawPropType === 'PLOT'
       ? rawPropType
+      : rawPropType === 'FLAT' || rawPropType === 'PENTHOUSE' || rawPropType === 'DUPLEX'
+      ? 'APARTMENT'
+      : rawPropType === 'VILLA'
+      ? 'INDEPENDENT_HOUSE'
       : null;
 
   const locationObj =
     typeof rawPayload.location === 'object' && rawPayload.location !== null
-      ? (rawPayload.location as Record<string, unknown>)
+      ? { ...(rawPayload.location as Record<string, unknown>) }
       : {};
   const detailsObj =
     typeof rawPayload.details === 'object' && rawPayload.details !== null
-      ? (rawPayload.details as Record<string, unknown>)
+      ? { ...(rawPayload.details as Record<string, unknown>) }
       : {};
+
+  // Overlay live linked-listing fields when published/linked so Admin edits immediately surface on My Properties
+  if (linkedListing) {
+    if (linkedListing.askingPrice !== undefined && linkedListing.askingPrice !== null) {
+      detailsObj.askingPrice = linkedListing.askingPrice;
+    }
+    if (linkedListing.monthlyRent !== undefined && linkedListing.monthlyRent !== null) {
+      detailsObj.monthlyRent = linkedListing.monthlyRent;
+    }
+    if (linkedListing.maintenance !== undefined) {
+      detailsObj.maintenance = linkedListing.maintenance;
+    }
+    if (linkedListing.securityDeposit !== undefined) {
+      detailsObj.securityDeposit = linkedListing.securityDeposit;
+    }
+    if (linkedListing.carpetArea !== undefined) {
+      detailsObj.carpetArea = linkedListing.carpetArea;
+    }
+    if (linkedListing.builtUpArea !== undefined) {
+      detailsObj.builtUpArea = linkedListing.builtUpArea;
+    }
+    if (linkedListing.superBuiltUpArea !== undefined) {
+      detailsObj.superBuiltUpArea = linkedListing.superBuiltUpArea;
+    }
+    if (linkedListing.plotArea !== undefined) {
+      detailsObj.plotArea = linkedListing.plotArea;
+    }
+    if (linkedListing.bedroomCount !== undefined) {
+      detailsObj.bedroomCount = linkedListing.bedroomCount;
+    }
+    if (linkedListing.typology !== undefined) {
+      detailsObj.typology = linkedListing.typology;
+    }
+    if (linkedListing.configuration !== undefined) {
+      detailsObj.configuration = linkedListing.configuration;
+    }
+    if (linkedListing.description !== undefined && linkedListing.description !== null) {
+      detailsObj.description = linkedListing.description;
+    }
+    if (linkedListing.projectId !== undefined) {
+      locationObj.projectId = linkedListing.projectId;
+    }
+    if (linkedListing.projectName || linkedListing.customProjectDisplay) {
+      locationObj.projectName = linkedListing.projectName || linkedListing.customProjectDisplay;
+    }
+    if (linkedListing.locationId !== undefined) {
+      locationObj.locationId = linkedListing.locationId;
+    }
+    if (linkedListing.locationName || linkedListing.customLocalityDisplay) {
+      locationObj.locality = linkedListing.locationName || linkedListing.customLocalityDisplay;
+    }
+    rawPayload.details = detailsObj;
+    rawPayload.location = locationObj;
+  }
 
   const city =
     typeof locationObj.city === 'string' && locationObj.city.trim().length > 0
       ? locationObj.city.trim()
       : 'Kolkata';
   const locality =
-    typeof locationObj.locality === 'string' && locationObj.locality.trim().length > 0
+    (linkedListing?.locationName && linkedListing.locationName.trim()) ||
+    (linkedListing?.customLocalityDisplay && linkedListing.customLocalityDisplay.trim()) ||
+    (typeof locationObj.locality === 'string' && locationObj.locality.trim().length > 0
       ? locationObj.locality.trim()
-      : null;
+      : null);
   const locationId =
-    typeof locationObj.locationId === 'string' && locationObj.locationId.trim().length > 0
+    linkedListing
+      ? linkedListing.locationId ?? null
+      : typeof locationObj.locationId === 'string' && locationObj.locationId.trim().length > 0
       ? locationObj.locationId.trim()
       : null;
   const projectId =
-    typeof locationObj.projectId === 'string' && locationObj.projectId.trim().length > 0
+    linkedListing
+      ? linkedListing.projectId ?? null
+      : typeof locationObj.projectId === 'string' && locationObj.projectId.trim().length > 0
       ? locationObj.projectId.trim()
       : null;
   const projectName =
-    typeof locationObj.projectName === 'string' && locationObj.projectName.trim().length > 0
+    (linkedListing?.projectName && linkedListing.projectName.trim()) ||
+    (linkedListing?.customProjectDisplay && linkedListing.customProjectDisplay.trim()) ||
+    (typeof locationObj.projectName === 'string' && locationObj.projectName.trim().length > 0
       ? locationObj.projectName.trim()
-      : null;
+      : null);
 
   const bedroomsNum =
-    typeof detailsObj.bedroomCount === 'number'
+    linkedListing && linkedListing.bedroomCount !== undefined
+      ? linkedListing.bedroomCount
+      : typeof detailsObj.bedroomCount === 'number'
       ? detailsObj.bedroomCount
       : typeof detailsObj.bedrooms === 'number'
       ? detailsObj.bedrooms
       : null;
 
+  const typologyStr =
+    (linkedListing?.typology && linkedListing.typology.trim()) ||
+    (typeof detailsObj.typology === 'string' && detailsObj.typology.trim()
+      ? detailsObj.typology.trim()
+      : null);
+
+  // Display-only configuration summary (never mutates DB configuration):
+  // prefers explicit configuration label; falls back to formatted BHK/Studio display for summary presentation.
   const configuration =
-    typeof detailsObj.configuration === 'string' && detailsObj.configuration.trim().length > 0
+    linkedListing && linkedListing.configuration !== undefined
+      ? linkedListing.configuration && linkedListing.configuration.trim().length > 0
+        ? linkedListing.configuration.trim()
+        : typologyStr === 'STUDIO'
+        ? 'Studio'
+        : bedroomsNum && bedroomsNum > 0
+        ? formatBhkLabel(bedroomsNum)
+        : null
+      : typeof detailsObj.configuration === 'string' && detailsObj.configuration.trim().length > 0
       ? detailsObj.configuration.trim()
+      : typologyStr === 'STUDIO'
+      ? 'Studio'
       : bedroomsNum && bedroomsNum > 0
-      ? `${bedroomsNum} BHK`
+      ? formatBhkLabel(bedroomsNum)
       : null;
 
   const explicitTitle =
-    typeof detailsObj.title === 'string' && detailsObj.title.trim().length >= 5
+    !linkedListing &&
+    typeof detailsObj.title === 'string' &&
+    detailsObj.title.trim().length >= 5
       ? detailsObj.title.trim()
       : null;
 
   const propTypeLabel =
-    propertyType === 'APARTMENT'
+    rawPropType === 'VILLA'
+      ? 'Villa'
+      : rawPropType === 'PENTHOUSE'
+      ? 'Penthouse'
+      : rawPropType === 'DUPLEX'
+      ? 'Duplex'
+      : propertyType === 'APARTMENT'
       ? 'Apartment'
       : propertyType === 'INDEPENDENT_HOUSE'
       ? 'Independent House'
@@ -1189,8 +1527,14 @@ export function computeSubmissionSummary(
   let generatedTitle = explicitTitle;
   if (!generatedTitle) {
     const parts: string[] = [];
-    const plotAreaVal = detailsObj.plotArea ?? detailsObj.plotAreaSqFt;
-    if (propertyType === 'PLOT' && (typeof plotAreaVal === 'number' || typeof plotAreaVal === 'string')) {
+    const plotAreaVal =
+      linkedListing && linkedListing.plotArea !== undefined
+        ? linkedListing.plotArea
+        : detailsObj.plotArea ?? detailsObj.plotAreaSqFt;
+    if (
+      rawPropType === 'PLOT' &&
+      (typeof plotAreaVal === 'number' || typeof plotAreaVal === 'string')
+    ) {
       const formattedPlot = formatPlotAreaDisplay(plotAreaVal);
       if (formattedPlot) parts.push(formattedPlot);
     } else if (configuration) {
@@ -1209,8 +1553,16 @@ export function computeSubmissionSummary(
   }
 
   let priceLabel: string | null = null;
-  const askingVal = Number(detailsObj.askingPrice ?? detailsObj.expectedPrice ?? 0);
-  const rentVal = Number(detailsObj.monthlyRent ?? 0);
+  const askingVal = Number(
+    linkedListing && linkedListing.askingPrice !== undefined && linkedListing.askingPrice !== null
+      ? linkedListing.askingPrice
+      : detailsObj.askingPrice ?? detailsObj.expectedPrice ?? 0
+  );
+  const rentVal = Number(
+    linkedListing && linkedListing.monthlyRent !== undefined && linkedListing.monthlyRent !== null
+      ? linkedListing.monthlyRent
+      : detailsObj.monthlyRent ?? 0
+  );
   if (listingType === 'RESALE' && Number.isFinite(askingVal) && askingVal > 0) {
     priceLabel = formatIndianCurrencyShort(askingVal, false);
   } else if (listingType === 'RENTAL' && Number.isFinite(rentVal) && rentVal > 0) {
@@ -1234,7 +1586,16 @@ export function computeSubmissionSummary(
     ) || null;
 
   const activityTimeline = buildCustomerActivityTimeline(submission, reviewList);
-  const { statusLabel, nextAction } = getSubmissionStatusMeta(submission.submissionStatus);
+  let { statusLabel, nextAction } = getSubmissionStatusMeta(submission.submissionStatus);
+  if (
+    submission.submissionStatus === 'DEACTIVATED' &&
+    linkedListing?.lifecycleStatus &&
+    ['PAUSED', 'SOLD_RENTED', 'ARCHIVED', 'DRAFT'].includes(linkedListing.lifecycleStatus)
+  ) {
+    const listingDesc = describeListingStatusForSubmitter(listingType, linkedListing.lifecycleStatus);
+    statusLabel = listingDesc.statusLabel;
+    nextAction = listingDesc.feedback;
+  }
   const permissions = getSubmissionPermissions(submission.submissionStatus);
 
   const createdAtIso =
@@ -1288,6 +1649,19 @@ export function computeSubmissionSummary(
   const shortSuffix = submission.id.replace(/^sub_/, '').slice(0, 8).toUpperCase();
   const referenceId = `GH-${shortSuffix}`;
 
+  const carpetAreaVal =
+    linkedListing && linkedListing.carpetArea !== undefined
+      ? linkedListing.carpetArea
+      : typeof detailsObj.carpetArea === 'number'
+      ? detailsObj.carpetArea
+      : null;
+  const plotAreaSummaryVal =
+    linkedListing && linkedListing.plotArea !== undefined
+      ? linkedListing.plotArea
+      : typeof detailsObj.plotArea === 'number'
+      ? detailsObj.plotArea
+      : null;
+
   return {
     id: submission.id,
     referenceId,
@@ -1304,13 +1678,27 @@ export function computeSubmissionSummary(
     projectId,
     projectName,
     configuration,
+    bedroomCount: bedroomsNum,
+    typology: typologyStr,
+    carpetArea: carpetAreaVal,
+    plotArea: plotAreaSummaryVal,
     priceLabel: priceLabel || null,
     coverPhotoUrl,
-    photoCount: photos.length,
+    photoCount: effectivePhotoCount,
     version: typeof submission.version === 'number' ? submission.version : 1,
     resaleListingId: submission.resaleListingId ?? null,
     rentalListingId: submission.rentalListingId ?? null,
-    publishedListingSlug: publishedListingSlug ?? null,
+    publishedListingSlug:
+      submission.submissionStatus === 'PUBLISHED' &&
+      (!linkedListing || linkedListing.lifecycleStatus === 'PUBLISHED')
+        ? linkedListing?.slug ?? publishedListingSlug ?? null
+        : null,
+    linkedListingStatus: linkedListing
+      ? {
+          lifecycleStatus: linkedListing.lifecycleStatus ?? null,
+          verificationStatus: linkedListing.verificationStatus ?? null,
+        }
+      : null,
     createdAt: createdAtIso,
     updatedAt: updatedAtIso,
     submittedAt: submittedAtIso,
@@ -1472,6 +1860,9 @@ export class PropertySubmissionRepository {
       hasDuplicateFlagsTable: boolean;
       hasChangeRequestsTable: boolean;
       hasExtendedListingColumns: boolean;
+      hasListingClassificationColumns: boolean;
+      hasStructuralSpecListingColumns: boolean;
+      hasFurnishingsTables: boolean;
       hasMediaCustomerIdColumn: boolean;
       hasPartnerAttestationsTable: boolean;
     };
@@ -1483,6 +1874,9 @@ export class PropertySubmissionRepository {
     hasDuplicateFlagsTable: boolean;
     hasChangeRequestsTable: boolean;
     hasExtendedListingColumns: boolean;
+    hasListingClassificationColumns: boolean;
+    hasStructuralSpecListingColumns: boolean;
+    hasFurnishingsTables: boolean;
     hasMediaCustomerIdColumn: boolean;
     hasPartnerAttestationsTable: boolean;
   }> | null = null;
@@ -1508,6 +1902,12 @@ export class PropertySubmissionRepository {
               OR (table_name = 'property_submission_duplicate_flags' AND column_name = 'id')
               OR (table_name = 'property_submission_change_requests' AND column_name = 'id')
               OR (table_name = 'resale_listings' AND column_name = 'custom_locality_display')
+              OR (table_name = 'resale_listings' AND column_name = 'typology')
+              OR (table_name = 'resale_listings' AND column_name = 'bathroom_count')
+              OR (table_name = 'rental_listings' AND column_name = 'headline')
+              OR (table_name = 'furnishing_items' AND column_name = 'id')
+              OR (table_name = 'resale_listing_furnishings' AND column_name = 'id')
+              OR (table_name = 'rental_listing_furnishings' AND column_name = 'id')
               OR (table_name = 'media_assets' AND column_name = 'customer_id')
               OR (table_name = 'partner_attestations' AND column_name = 'id')
             )
@@ -1529,6 +1929,16 @@ export class PropertySubmissionRepository {
           hasExtendedListingColumns: rows.some(
             (r) => r.table_name === 'resale_listings' && r.column_name === 'custom_locality_display'
           ),
+          hasListingClassificationColumns: rows.some(
+            (r) => r.table_name === 'resale_listings' && r.column_name === 'typology'
+          ),
+          hasStructuralSpecListingColumns:
+            rows.some((r) => r.table_name === 'resale_listings' && r.column_name === 'bathroom_count') &&
+            rows.some((r) => r.table_name === 'rental_listings' && r.column_name === 'headline'),
+          hasFurnishingsTables:
+            rows.some((r) => r.table_name === 'furnishing_items') &&
+            rows.some((r) => r.table_name === 'resale_listing_furnishings') &&
+            rows.some((r) => r.table_name === 'rental_listing_furnishings'),
           hasMediaCustomerIdColumn: rows.some(
             (r) => r.table_name === 'media_assets' && r.column_name === 'customer_id'
           ),
@@ -1542,6 +1952,9 @@ export class PropertySubmissionRepository {
           caps.hasDuplicateFlagsTable &&
           caps.hasChangeRequestsTable &&
           caps.hasExtendedListingColumns &&
+          caps.hasListingClassificationColumns &&
+          caps.hasStructuralSpecListingColumns &&
+          caps.hasFurnishingsTables &&
           caps.hasMediaCustomerIdColumn &&
           caps.hasPartnerAttestationsTable;
 
@@ -1558,6 +1971,9 @@ export class PropertySubmissionRepository {
           hasDuplicateFlagsTable: true,
           hasChangeRequestsTable: true,
           hasExtendedListingColumns: true,
+          hasListingClassificationColumns: true,
+          hasStructuralSpecListingColumns: true,
+          hasFurnishingsTables: true,
           hasMediaCustomerIdColumn: true,
           hasPartnerAttestationsTable: true,
         };
@@ -1936,6 +2352,7 @@ export class PropertySubmissionRepository {
       customerId?: string;
       allowedStatuses?: string[];
       expectedVersion?: number;
+      requireUnlinked?: boolean;
     }
   ): Promise<SubmissionRecord[]> {
     const caps = await this.getSchemaCapabilities(dbOrTx);
@@ -1951,6 +2368,10 @@ export class PropertySubmissionRepository {
       }
       if (typeof options?.expectedVersion === 'number') {
         whereConditions.push(eq(propertySubmissions.version, options.expectedVersion));
+      }
+      if (options?.requireUnlinked) {
+        whereConditions.push(isNull(propertySubmissions.resaleListingId));
+        whereConditions.push(isNull(propertySubmissions.rentalListingId));
       }
 
       const { __ghSubMetaPatch: _ignore, ...cleanPatch } = patch;
@@ -1971,6 +2392,10 @@ export class PropertySubmissionRepository {
         inArray(propertySubmissions.submissionStatus, options.allowedStatuses)
       );
     }
+    if (options?.requireUnlinked) {
+      whereConditions.push(isNull(propertySubmissions.resaleListingId));
+      whereConditions.push(isNull(propertySubmissions.rentalListingId));
+    }
 
     const existingRows = await dbOrTx
       .select(this.getLegacySubmissionSelection())
@@ -1982,6 +2407,12 @@ export class PropertySubmissionRepository {
     }
 
     const hydratedCurrent = this.hydrateSubmissionRow(currentRaw);
+    if (
+      options?.requireUnlinked &&
+      Boolean(hydratedCurrent.resaleListingId || hydratedCurrent.rentalListingId)
+    ) {
+      return [];
+    }
     const currentVersion = typeof hydratedCurrent.version === 'number' ? hydratedCurrent.version : 1;
     if (
       typeof options?.expectedVersion === 'number' &&
@@ -2599,15 +3030,92 @@ export class PropertySubmissionRepository {
       );
 
       let publishedSlug: string | null = null;
+      let linkedListing: LiveLinkedListingSnapshot | null = null;
       if (existing.resaleListingId) {
         const rl = await resaleListingRepository.findById(existing.resaleListingId);
-        publishedSlug = rl?.slug ?? null;
+        if (rl) {
+          publishedSlug = rl.slug ?? null;
+          const [proj, loc, rlMedia] = await Promise.all([
+            rl.projectId ? projectRepository.findById(rl.projectId) : Promise.resolve(null),
+            rl.locationId ? locationRepository.findById(rl.locationId) : Promise.resolve(null),
+            resaleListingRepository.findMediaByListingId(rl.id),
+          ]);
+          const sortedRlMedia = [...rlMedia].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+          const featuredRlMedia = sortedRlMedia.find((m) => m.isFeatured) || sortedRlMedia[0] || null;
+          linkedListing = {
+            listingId: rl.id,
+            listingType: 'RESALE',
+            slug: rl.slug ?? null,
+            lifecycleStatus: rl.lifecycleStatus ?? null,
+            verificationStatus: rl.verificationStatus ?? null,
+            propertyType: rl.propertyType ?? null,
+            typology: rl.typology ?? null,
+            bedroomCount: rl.bedroomCount ?? null,
+            configuration: rl.configuration ?? null,
+            carpetArea: rl.carpetArea ?? null,
+            builtUpArea: rl.builtUpArea ?? null,
+            superBuiltUpArea: rl.superBuiltUpArea ?? null,
+            plotArea: rl.plotArea ?? null,
+            askingPrice: rl.askingPrice ?? null,
+            projectId: rl.projectId ?? null,
+            projectName: proj?.name ?? null,
+            locationId: rl.locationId ?? null,
+            locationName: loc?.name ?? null,
+            customLocalityDisplay: rl.customLocalityDisplay ?? null,
+            customProjectDisplay: rl.customProjectDisplay ?? null,
+            coverPhotoUrl: featuredRlMedia?.url ?? null,
+            photoCount: sortedRlMedia.length,
+            description: rl.description ?? null,
+          };
+        }
       } else if (existing.rentalListingId) {
         const rl = await rentalListingRepository.findById(existing.rentalListingId);
-        publishedSlug = rl?.slug ?? null;
+        if (rl) {
+          publishedSlug = rl.slug ?? null;
+          const [proj, loc, rlMedia] = await Promise.all([
+            rl.projectId ? projectRepository.findById(rl.projectId) : Promise.resolve(null),
+            rl.locationId ? locationRepository.findById(rl.locationId) : Promise.resolve(null),
+            rentalListingRepository.findMediaByListingId(rl.id),
+          ]);
+          const sortedRlMedia = [...rlMedia].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+          const featuredRlMedia = sortedRlMedia.find((m) => m.isFeatured) || sortedRlMedia[0] || null;
+          linkedListing = {
+            listingId: rl.id,
+            listingType: 'RENTAL',
+            slug: rl.slug ?? null,
+            lifecycleStatus: rl.lifecycleStatus ?? null,
+            verificationStatus: rl.verificationStatus ?? null,
+            propertyType: rl.propertyType ?? null,
+            typology: rl.typology ?? null,
+            bedroomCount: rl.bedroomCount ?? null,
+            configuration: rl.configuration ?? null,
+            carpetArea: rl.carpetArea ?? null,
+            builtUpArea: rl.builtUpArea ?? null,
+            superBuiltUpArea: rl.superBuiltUpArea ?? null,
+            plotArea: rl.plotArea ?? null,
+            monthlyRent: rl.monthlyRent ?? null,
+            maintenance: rl.maintenance ?? null,
+            securityDeposit: rl.securityDeposit ?? null,
+            projectId: rl.projectId ?? null,
+            projectName: proj?.name ?? null,
+            locationId: rl.locationId ?? null,
+            locationName: loc?.name ?? null,
+            customLocalityDisplay: rl.customLocalityDisplay ?? null,
+            customProjectDisplay: rl.customProjectDisplay ?? null,
+            coverPhotoUrl: featuredRlMedia?.url ?? null,
+            photoCount: sortedRlMedia.length,
+            description: rl.description ?? null,
+          };
+        }
       }
 
-      const summary = computeSubmissionSummary(existing, mediaList, reviewList, publishedSlug);
+      const summary = computeSubmissionSummary(
+        existing,
+        mediaList,
+        reviewList,
+        publishedSlug,
+        linkedListing
+      );
       const photos = Array.isArray(summary.payload.photos)
         ? (summary.payload.photos as SubmissionPhotoItem[])
         : [];
@@ -2663,24 +3171,199 @@ export class PropertySubmissionRepository {
       ]);
 
       let publishedSlug: string | null = null;
+      let linkedListing: LiveLinkedListingSnapshot | null = null;
       if (sub.resaleListingId) {
         const [rl] = await backend.db
-          .select({ slug: resaleListings.slug })
+          .select({
+            id: resaleListings.id,
+            slug: resaleListings.slug,
+            lifecycleStatus: resaleListings.lifecycleStatus,
+            verificationStatus: resaleListings.verificationStatus,
+            propertyType: resaleListings.propertyType,
+            typology: resaleListings.typology,
+            bedroomCount: resaleListings.bedroomCount,
+            configuration: resaleListings.configuration,
+            carpetArea: resaleListings.carpetArea,
+            builtUpArea: resaleListings.builtUpArea,
+            superBuiltUpArea: resaleListings.superBuiltUpArea,
+            plotArea: resaleListings.plotArea,
+            askingPrice: resaleListings.askingPrice,
+            projectId: resaleListings.projectId,
+            locationId: resaleListings.locationId,
+            customLocalityDisplay: resaleListings.customLocalityDisplay,
+            customProjectDisplay: resaleListings.customProjectDisplay,
+            description: resaleListings.description,
+          })
           .from(resaleListings)
           .where(eq(resaleListings.id, sub.resaleListingId))
           .limit(1);
-        publishedSlug = rl?.slug ?? null;
+        if (rl) {
+          publishedSlug = rl.slug ?? null;
+          const [projRows, locRows, rlMediaRows] = await Promise.all([
+            rl.projectId
+              ? backend.db
+                  .select({ id: projects.id, name: projects.name, locationId: projects.locationId })
+                  .from(projects)
+                  .where(eq(projects.id, rl.projectId))
+                  .limit(1)
+              : Promise.resolve([]),
+            rl.locationId
+              ? backend.db
+                  .select({ id: locations.id, name: locations.name })
+                  .from(locations)
+                  .where(eq(locations.id, rl.locationId))
+                  .limit(1)
+              : Promise.resolve([]),
+            backend.db
+              .select({
+                url: resaleListingMedia.url,
+                isFeatured: resaleListingMedia.isFeatured,
+                sortOrder: resaleListingMedia.sortOrder,
+              })
+              .from(resaleListingMedia)
+              .where(eq(resaleListingMedia.resaleListingId, rl.id))
+              .orderBy(asc(resaleListingMedia.sortOrder)),
+          ]);
+          const proj = projRows[0] ?? null;
+          let locName = locRows[0]?.name ?? null;
+          if (!locName && proj?.locationId) {
+            const [pLoc] = await backend.db
+              .select({ name: locations.name })
+              .from(locations)
+              .where(eq(locations.id, proj.locationId))
+              .limit(1);
+            locName = pLoc?.name ?? null;
+          }
+          const featuredRlMedia = rlMediaRows.find((m) => m.isFeatured) || rlMediaRows[0] || null;
+          linkedListing = {
+            listingId: rl.id,
+            listingType: 'RESALE',
+            slug: rl.slug ?? null,
+            lifecycleStatus: rl.lifecycleStatus ?? null,
+            verificationStatus: rl.verificationStatus ?? null,
+            propertyType: rl.propertyType ?? null,
+            typology: rl.typology ?? null,
+            bedroomCount: rl.bedroomCount !== null ? Number(rl.bedroomCount) : null,
+            configuration: rl.configuration ?? null,
+            carpetArea: rl.carpetArea !== null ? Number(rl.carpetArea) : null,
+            builtUpArea: rl.builtUpArea !== null ? Number(rl.builtUpArea) : null,
+            superBuiltUpArea: rl.superBuiltUpArea !== null ? Number(rl.superBuiltUpArea) : null,
+            plotArea: rl.plotArea !== null ? Number(rl.plotArea) : null,
+            askingPrice: rl.askingPrice !== null ? Number(rl.askingPrice) : null,
+            projectId: rl.projectId ?? null,
+            projectName: proj?.name ?? null,
+            locationId: rl.locationId ?? null,
+            locationName: locName,
+            customLocalityDisplay: rl.customLocalityDisplay ?? null,
+            customProjectDisplay: rl.customProjectDisplay ?? null,
+            coverPhotoUrl: featuredRlMedia?.url ?? null,
+            photoCount: rlMediaRows.length,
+            description: rl.description ?? null,
+          };
+        }
       } else if (sub.rentalListingId) {
         const [rl] = await backend.db
-          .select({ slug: rentalListings.slug })
+          .select({
+            id: rentalListings.id,
+            slug: rentalListings.slug,
+            lifecycleStatus: rentalListings.lifecycleStatus,
+            verificationStatus: rentalListings.verificationStatus,
+            propertyType: rentalListings.propertyType,
+            typology: rentalListings.typology,
+            bedroomCount: rentalListings.bedroomCount,
+            configuration: rentalListings.configuration,
+            carpetArea: rentalListings.carpetArea,
+            builtUpArea: rentalListings.builtUpArea,
+            superBuiltUpArea: rentalListings.superBuiltUpArea,
+            plotArea: rentalListings.plotArea,
+            monthlyRent: rentalListings.monthlyRent,
+            maintenance: rentalListings.maintenance,
+            securityDeposit: rentalListings.securityDeposit,
+            projectId: rentalListings.projectId,
+            locationId: rentalListings.locationId,
+            customLocalityDisplay: rentalListings.customLocalityDisplay,
+            customProjectDisplay: rentalListings.customProjectDisplay,
+            description: rentalListings.description,
+          })
           .from(rentalListings)
           .where(eq(rentalListings.id, sub.rentalListingId))
           .limit(1);
-        publishedSlug = rl?.slug ?? null;
+        if (rl) {
+          publishedSlug = rl.slug ?? null;
+          const [projRows, locRows, rlMediaRows] = await Promise.all([
+            rl.projectId
+              ? backend.db
+                  .select({ id: projects.id, name: projects.name, locationId: projects.locationId })
+                  .from(projects)
+                  .where(eq(projects.id, rl.projectId))
+                  .limit(1)
+              : Promise.resolve([]),
+            rl.locationId
+              ? backend.db
+                  .select({ id: locations.id, name: locations.name })
+                  .from(locations)
+                  .where(eq(locations.id, rl.locationId))
+                  .limit(1)
+              : Promise.resolve([]),
+            backend.db
+              .select({
+                url: rentalListingMedia.url,
+                isFeatured: rentalListingMedia.isFeatured,
+                sortOrder: rentalListingMedia.sortOrder,
+              })
+              .from(rentalListingMedia)
+              .where(eq(rentalListingMedia.rentalListingId, rl.id))
+              .orderBy(asc(rentalListingMedia.sortOrder)),
+          ]);
+          const proj = projRows[0] ?? null;
+          let locName = locRows[0]?.name ?? null;
+          if (!locName && proj?.locationId) {
+            const [pLoc] = await backend.db
+              .select({ name: locations.name })
+              .from(locations)
+              .where(eq(locations.id, proj.locationId))
+              .limit(1);
+            locName = pLoc?.name ?? null;
+          }
+          const featuredRlMedia = rlMediaRows.find((m) => m.isFeatured) || rlMediaRows[0] || null;
+          linkedListing = {
+            listingId: rl.id,
+            listingType: 'RENTAL',
+            slug: rl.slug ?? null,
+            lifecycleStatus: rl.lifecycleStatus ?? null,
+            verificationStatus: rl.verificationStatus ?? null,
+            propertyType: rl.propertyType ?? null,
+            typology: rl.typology ?? null,
+            bedroomCount: rl.bedroomCount !== null ? Number(rl.bedroomCount) : null,
+            configuration: rl.configuration ?? null,
+            carpetArea: rl.carpetArea !== null ? Number(rl.carpetArea) : null,
+            builtUpArea: rl.builtUpArea !== null ? Number(rl.builtUpArea) : null,
+            superBuiltUpArea: rl.superBuiltUpArea !== null ? Number(rl.superBuiltUpArea) : null,
+            plotArea: rl.plotArea !== null ? Number(rl.plotArea) : null,
+            monthlyRent: rl.monthlyRent !== null ? Number(rl.monthlyRent) : null,
+            maintenance: rl.maintenance !== null ? Number(rl.maintenance) : null,
+            securityDeposit: rl.securityDeposit !== null ? Number(rl.securityDeposit) : null,
+            projectId: rl.projectId ?? null,
+            projectName: proj?.name ?? null,
+            locationId: rl.locationId ?? null,
+            locationName: locName,
+            customLocalityDisplay: rl.customLocalityDisplay ?? null,
+            customProjectDisplay: rl.customProjectDisplay ?? null,
+            coverPhotoUrl: featuredRlMedia?.url ?? null,
+            photoCount: rlMediaRows.length,
+            description: rl.description ?? null,
+          };
+        }
       }
 
       const mediaList = mediaRows.map(mapDbRowToSubmissionMediaRecord);
-      const summary = computeSubmissionSummary(sub, mediaList, reviewRows, publishedSlug);
+      const summary = computeSubmissionSummary(
+        sub,
+        mediaList,
+        reviewRows,
+        publishedSlug,
+        linkedListing
+      );
       const photos = Array.isArray(summary.payload.photos)
         ? (summary.payload.photos as SubmissionPhotoItem[])
         : [];
@@ -2768,12 +3451,85 @@ export class PropertySubmissionRepository {
           const mediaList = memorySubmissionMedia.get(sub.id) || [];
           const reviewList = memoryReviews.get(sub.id) || [];
           let slug: string | null = null;
+          let linkedListing: LiveLinkedListingSnapshot | null = null;
           if (sub.resaleListingId) {
-            slug = (await resaleListingRepository.findById(sub.resaleListingId))?.slug ?? null;
+            const rl = await resaleListingRepository.findById(sub.resaleListingId);
+            if (rl) {
+              slug = rl.slug ?? null;
+              const [proj, loc, rlMedia] = await Promise.all([
+                rl.projectId ? projectRepository.findById(rl.projectId) : Promise.resolve(null),
+                rl.locationId ? locationRepository.findById(rl.locationId) : Promise.resolve(null),
+                resaleListingRepository.findMediaByListingId(rl.id),
+              ]);
+              const sortedRlMedia = [...rlMedia].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+              const featuredRlMedia = sortedRlMedia.find((m) => m.isFeatured) || sortedRlMedia[0] || null;
+              linkedListing = {
+                listingId: rl.id,
+                listingType: 'RESALE',
+                slug: rl.slug ?? null,
+                lifecycleStatus: rl.lifecycleStatus ?? null,
+                verificationStatus: rl.verificationStatus ?? null,
+                propertyType: rl.propertyType ?? null,
+                typology: rl.typology ?? null,
+                bedroomCount: rl.bedroomCount ?? null,
+                configuration: rl.configuration ?? null,
+                carpetArea: rl.carpetArea ?? null,
+                builtUpArea: rl.builtUpArea ?? null,
+                superBuiltUpArea: rl.superBuiltUpArea ?? null,
+                plotArea: rl.plotArea ?? null,
+                askingPrice: rl.askingPrice ?? null,
+                projectId: rl.projectId ?? null,
+                projectName: proj?.name ?? null,
+                locationId: rl.locationId ?? null,
+                locationName: loc?.name ?? null,
+                customLocalityDisplay: rl.customLocalityDisplay ?? null,
+                customProjectDisplay: rl.customProjectDisplay ?? null,
+                coverPhotoUrl: featuredRlMedia?.url ?? null,
+                photoCount: sortedRlMedia.length,
+                description: rl.description ?? null,
+              };
+            }
           } else if (sub.rentalListingId) {
-            slug = (await rentalListingRepository.findById(sub.rentalListingId))?.slug ?? null;
+            const rl = await rentalListingRepository.findById(sub.rentalListingId);
+            if (rl) {
+              slug = rl.slug ?? null;
+              const [proj, loc, rlMedia] = await Promise.all([
+                rl.projectId ? projectRepository.findById(rl.projectId) : Promise.resolve(null),
+                rl.locationId ? locationRepository.findById(rl.locationId) : Promise.resolve(null),
+                rentalListingRepository.findMediaByListingId(rl.id),
+              ]);
+              const sortedRlMedia = [...rlMedia].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+              const featuredRlMedia = sortedRlMedia.find((m) => m.isFeatured) || sortedRlMedia[0] || null;
+              linkedListing = {
+                listingId: rl.id,
+                listingType: 'RENTAL',
+                slug: rl.slug ?? null,
+                lifecycleStatus: rl.lifecycleStatus ?? null,
+                verificationStatus: rl.verificationStatus ?? null,
+                propertyType: rl.propertyType ?? null,
+                typology: rl.typology ?? null,
+                bedroomCount: rl.bedroomCount ?? null,
+                configuration: rl.configuration ?? null,
+                carpetArea: rl.carpetArea ?? null,
+                builtUpArea: rl.builtUpArea ?? null,
+                superBuiltUpArea: rl.superBuiltUpArea ?? null,
+                plotArea: rl.plotArea ?? null,
+                monthlyRent: rl.monthlyRent ?? null,
+                maintenance: rl.maintenance ?? null,
+                securityDeposit: rl.securityDeposit ?? null,
+                projectId: rl.projectId ?? null,
+                projectName: proj?.name ?? null,
+                locationId: rl.locationId ?? null,
+                locationName: loc?.name ?? null,
+                customLocalityDisplay: rl.customLocalityDisplay ?? null,
+                customProjectDisplay: rl.customProjectDisplay ?? null,
+                coverPhotoUrl: featuredRlMedia?.url ?? null,
+                photoCount: sortedRlMedia.length,
+                description: rl.description ?? null,
+              };
+            }
           }
-          return computeSubmissionSummary(sub, mediaList, reviewList, slug);
+          return computeSubmissionSummary(sub, mediaList, reviewList, slug, linkedListing);
         })
       );
 
@@ -2919,38 +3675,227 @@ export class PropertySubmissionRepository {
         .map((s) => s.rentalListingId)
         .filter((x): x is string => Boolean(x));
 
-      const [allMediaRows, allReviewRows, resaleSlugRows, rentalSlugRows] = await Promise.all([
-        this.dbSelectMediaAssets(
-          backend.db,
-          and(
-            eq(mediaAssets.entityType, 'SUBMISSION'),
-            inArray(mediaAssets.entityId, pagedIds)
+      const [allMediaRows, allReviewRows, resaleLiveRows, rentalLiveRows, resaleMediaRows, rentalMediaRows] =
+        await Promise.all([
+          this.dbSelectMediaAssets(
+            backend.db,
+            and(
+              eq(mediaAssets.entityType, 'SUBMISSION'),
+              inArray(mediaAssets.entityId, pagedIds)
+            ),
+            [asc(mediaAssets.sortOrder), asc(mediaAssets.createdAt)]
           ),
-          [asc(mediaAssets.sortOrder), asc(mediaAssets.createdAt)]
-        ),
-        reviewTargetIds.length > 0
-          ? this.dbSelectReviews(backend.db, reviewTargetIds)
-          : Promise.resolve([]),
-        resaleIds.length > 0
+          reviewTargetIds.length > 0
+            ? this.dbSelectReviews(backend.db, reviewTargetIds)
+            : Promise.resolve([]),
+          resaleIds.length > 0
+            ? backend.db
+                .select({
+                  id: resaleListings.id,
+                  slug: resaleListings.slug,
+                  lifecycleStatus: resaleListings.lifecycleStatus,
+                  verificationStatus: resaleListings.verificationStatus,
+                  propertyType: resaleListings.propertyType,
+                  typology: resaleListings.typology,
+                  bedroomCount: resaleListings.bedroomCount,
+                  configuration: resaleListings.configuration,
+                  carpetArea: resaleListings.carpetArea,
+                  builtUpArea: resaleListings.builtUpArea,
+                  superBuiltUpArea: resaleListings.superBuiltUpArea,
+                  plotArea: resaleListings.plotArea,
+                  askingPrice: resaleListings.askingPrice,
+                  projectId: resaleListings.projectId,
+                  locationId: resaleListings.locationId,
+                  customLocalityDisplay: resaleListings.customLocalityDisplay,
+                  customProjectDisplay: resaleListings.customProjectDisplay,
+                })
+                .from(resaleListings)
+                .where(inArray(resaleListings.id, resaleIds))
+            : Promise.resolve([]),
+          rentalIds.length > 0
+            ? backend.db
+                .select({
+                  id: rentalListings.id,
+                  slug: rentalListings.slug,
+                  lifecycleStatus: rentalListings.lifecycleStatus,
+                  verificationStatus: rentalListings.verificationStatus,
+                  propertyType: rentalListings.propertyType,
+                  typology: rentalListings.typology,
+                  bedroomCount: rentalListings.bedroomCount,
+                  configuration: rentalListings.configuration,
+                  carpetArea: rentalListings.carpetArea,
+                  builtUpArea: rentalListings.builtUpArea,
+                  superBuiltUpArea: rentalListings.superBuiltUpArea,
+                  plotArea: rentalListings.plotArea,
+                  monthlyRent: rentalListings.monthlyRent,
+                  maintenance: rentalListings.maintenance,
+                  securityDeposit: rentalListings.securityDeposit,
+                  projectId: rentalListings.projectId,
+                  locationId: rentalListings.locationId,
+                  customLocalityDisplay: rentalListings.customLocalityDisplay,
+                  customProjectDisplay: rentalListings.customProjectDisplay,
+                })
+                .from(rentalListings)
+                .where(inArray(rentalListings.id, rentalIds))
+            : Promise.resolve([]),
+          resaleIds.length > 0
+            ? backend.db
+                .select({
+                  listingId: resaleListingMedia.resaleListingId,
+                  url: resaleListingMedia.url,
+                  isFeatured: resaleListingMedia.isFeatured,
+                  sortOrder: resaleListingMedia.sortOrder,
+                })
+                .from(resaleListingMedia)
+                .where(inArray(resaleListingMedia.resaleListingId, resaleIds))
+                .orderBy(asc(resaleListingMedia.sortOrder))
+            : Promise.resolve([]),
+          rentalIds.length > 0
+            ? backend.db
+                .select({
+                  listingId: rentalListingMedia.rentalListingId,
+                  url: rentalListingMedia.url,
+                  isFeatured: rentalListingMedia.isFeatured,
+                  sortOrder: rentalListingMedia.sortOrder,
+                })
+                .from(rentalListingMedia)
+                .where(inArray(rentalListingMedia.rentalListingId, rentalIds))
+                .orderBy(asc(rentalListingMedia.sortOrder))
+            : Promise.resolve([]),
+        ]);
+
+      const referencedProjectIds = Array.from(
+        new Set(
+          [...resaleLiveRows, ...rentalLiveRows]
+            .map((r) => r.projectId)
+            .filter((x): x is string => Boolean(x))
+        )
+      );
+      const referencedLocationIds = Array.from(
+        new Set(
+          [...resaleLiveRows, ...rentalLiveRows]
+            .map((r) => r.locationId)
+            .filter((x): x is string => Boolean(x))
+        )
+      );
+
+      const [projectRows, directLocationRows] = await Promise.all([
+        referencedProjectIds.length > 0
           ? backend.db
-              .select({ id: resaleListings.id, slug: resaleListings.slug })
-              .from(resaleListings)
-              .where(inArray(resaleListings.id, resaleIds))
+              .select({ id: projects.id, name: projects.name, locationId: projects.locationId })
+              .from(projects)
+              .where(inArray(projects.id, referencedProjectIds))
           : Promise.resolve([]),
-        rentalIds.length > 0
+        referencedLocationIds.length > 0
           ? backend.db
-              .select({ id: rentalListings.id, slug: rentalListings.slug })
-              .from(rentalListings)
-              .where(inArray(rentalListings.id, rentalIds))
+              .select({ id: locations.id, name: locations.name })
+              .from(locations)
+              .where(inArray(locations.id, referencedLocationIds))
           : Promise.resolve([]),
       ]);
 
-      const resaleSlugMap = new Map<string, string | null>(
-        resaleSlugRows.map((r) => [r.id, r.slug ?? null])
+      const projectMap = new Map(projectRows.map((p) => [p.id, p]));
+      const locationNameMap = new Map(directLocationRows.map((l) => [l.id, l.name]));
+
+      const missingProjectLocIds = Array.from(
+        new Set(
+          projectRows
+            .map((p) => p.locationId)
+            .filter((id): id is string => Boolean(id) && !locationNameMap.has(id))
+        )
       );
-      const rentalSlugMap = new Map<string, string | null>(
-        rentalSlugRows.map((r) => [r.id, r.slug ?? null])
-      );
+      if (missingProjectLocIds.length > 0) {
+        const extraLocs = await backend.db
+          .select({ id: locations.id, name: locations.name })
+          .from(locations)
+          .where(inArray(locations.id, missingProjectLocIds));
+        for (const l of extraLocs) locationNameMap.set(l.id, l.name);
+      }
+
+      const resaleMediaById = new Map<string, typeof resaleMediaRows>();
+      for (const m of resaleMediaRows) {
+        const arr = resaleMediaById.get(m.listingId) || [];
+        arr.push(m);
+        resaleMediaById.set(m.listingId, arr);
+      }
+      const rentalMediaById = new Map<string, typeof rentalMediaRows>();
+      for (const m of rentalMediaRows) {
+        const arr = rentalMediaById.get(m.listingId) || [];
+        arr.push(m);
+        rentalMediaById.set(m.listingId, arr);
+      }
+
+      const resaleSnapshotMap = new Map<string, LiveLinkedListingSnapshot>();
+      for (const rl of resaleLiveRows) {
+        const proj = rl.projectId ? projectMap.get(rl.projectId) : undefined;
+        const locName =
+          (rl.locationId ? locationNameMap.get(rl.locationId) : undefined) ||
+          (proj?.locationId ? locationNameMap.get(proj.locationId) : undefined) ||
+          null;
+        const rlMedia = resaleMediaById.get(rl.id) || [];
+        const featured = rlMedia.find((m) => m.isFeatured) || rlMedia[0] || null;
+        resaleSnapshotMap.set(rl.id, {
+          listingId: rl.id,
+          listingType: 'RESALE',
+          slug: rl.slug ?? null,
+          lifecycleStatus: rl.lifecycleStatus ?? null,
+          verificationStatus: rl.verificationStatus ?? null,
+          propertyType: rl.propertyType ?? null,
+          typology: rl.typology ?? null,
+          bedroomCount: rl.bedroomCount !== null ? Number(rl.bedroomCount) : null,
+          configuration: rl.configuration ?? null,
+          carpetArea: rl.carpetArea !== null ? Number(rl.carpetArea) : null,
+          builtUpArea: rl.builtUpArea !== null ? Number(rl.builtUpArea) : null,
+          superBuiltUpArea: rl.superBuiltUpArea !== null ? Number(rl.superBuiltUpArea) : null,
+          plotArea: rl.plotArea !== null ? Number(rl.plotArea) : null,
+          askingPrice: rl.askingPrice !== null ? Number(rl.askingPrice) : null,
+          projectId: rl.projectId ?? null,
+          projectName: proj?.name ?? null,
+          locationId: rl.locationId ?? null,
+          locationName: locName,
+          customLocalityDisplay: rl.customLocalityDisplay ?? null,
+          customProjectDisplay: rl.customProjectDisplay ?? null,
+          coverPhotoUrl: featured?.url ?? null,
+          photoCount: rlMedia.length,
+        });
+      }
+
+      const rentalSnapshotMap = new Map<string, LiveLinkedListingSnapshot>();
+      for (const rl of rentalLiveRows) {
+        const proj = rl.projectId ? projectMap.get(rl.projectId) : undefined;
+        const locName =
+          (rl.locationId ? locationNameMap.get(rl.locationId) : undefined) ||
+          (proj?.locationId ? locationNameMap.get(proj.locationId) : undefined) ||
+          null;
+        const rlMedia = rentalMediaById.get(rl.id) || [];
+        const featured = rlMedia.find((m) => m.isFeatured) || rlMedia[0] || null;
+        rentalSnapshotMap.set(rl.id, {
+          listingId: rl.id,
+          listingType: 'RENTAL',
+          slug: rl.slug ?? null,
+          lifecycleStatus: rl.lifecycleStatus ?? null,
+          verificationStatus: rl.verificationStatus ?? null,
+          propertyType: rl.propertyType ?? null,
+          typology: rl.typology ?? null,
+          bedroomCount: rl.bedroomCount !== null ? Number(rl.bedroomCount) : null,
+          configuration: rl.configuration ?? null,
+          carpetArea: rl.carpetArea !== null ? Number(rl.carpetArea) : null,
+          builtUpArea: rl.builtUpArea !== null ? Number(rl.builtUpArea) : null,
+          superBuiltUpArea: rl.superBuiltUpArea !== null ? Number(rl.superBuiltUpArea) : null,
+          plotArea: rl.plotArea !== null ? Number(rl.plotArea) : null,
+          monthlyRent: rl.monthlyRent !== null ? Number(rl.monthlyRent) : null,
+          maintenance: rl.maintenance !== null ? Number(rl.maintenance) : null,
+          securityDeposit: rl.securityDeposit !== null ? Number(rl.securityDeposit) : null,
+          projectId: rl.projectId ?? null,
+          projectName: proj?.name ?? null,
+          locationId: rl.locationId ?? null,
+          locationName: locName,
+          customLocalityDisplay: rl.customLocalityDisplay ?? null,
+          customProjectDisplay: rl.customProjectDisplay ?? null,
+          coverPhotoUrl: featured?.url ?? null,
+          photoCount: rlMedia.length,
+        });
+      }
 
       const mediaBySubmissionId = new Map<string, SubmissionMediaAssetRecord[]>();
       for (const row of allMediaRows) {
@@ -2968,16 +3913,17 @@ export class PropertySubmissionRepository {
       }
 
       const items = pagedRecords.map((sub) => {
-        const publishedSlug = sub.resaleListingId
-          ? resaleSlugMap.get(sub.resaleListingId) ?? null
+        const linkedListing = sub.resaleListingId
+          ? resaleSnapshotMap.get(sub.resaleListingId) ?? null
           : sub.rentalListingId
-          ? rentalSlugMap.get(sub.rentalListingId) ?? null
+          ? rentalSnapshotMap.get(sub.rentalListingId) ?? null
           : null;
         return computeSubmissionSummary(
           sub,
           mediaBySubmissionId.get(sub.id) || [],
           reviewsBySubmissionId.get(sub.id) || [],
-          publishedSlug
+          linkedListing?.slug ?? null,
+          linkedListing
         );
       });
 
@@ -3205,6 +4151,44 @@ export class PropertySubmissionRepository {
 
         const previousStatus = current.submissionStatus;
         const eventType = previousStatus === 'CHANGES_REQUESTED' ? 'RESUBMITTED' : 'SUBMITTED';
+        const revList = memoryReviews.get(id) || [];
+        const currentVersion = typeof current.version === 'number' ? current.version : 1;
+        const nextVersion = currentVersion + 1;
+
+        let nextCuratedPayload = current.curatedPayload ?? null;
+        let reviewMetadata: Record<string, unknown> | null = null;
+
+        if (eventType === 'RESUBMITTED') {
+          const lastResubRev = [...revList]
+            .reverse()
+            .find((r) => String(r.eventType || '').toUpperCase() === 'RESUBMITTED');
+          const previousSubmittedPayload =
+            ((lastResubRev?.metadata as Record<string, unknown> | undefined)
+              ?.resubmittedPayload as Record<string, unknown> | undefined) ??
+            (current.originalPayload as Record<string, unknown> | null) ??
+            (current.payload as Record<string, unknown>);
+
+          const reconciliation = reconcileCuratedPayloadOnResubmission({
+            originalPayload: current.originalPayload ?? previousSubmittedPayload,
+            previousCustomerPayload: previousSubmittedPayload,
+            newCustomerPayload: authoritativePayload,
+            existingCuratedPayload: current.curatedPayload,
+            reviews: revList,
+          });
+
+          nextCuratedPayload = reconciliation.reconciledCuratedPayload;
+          reviewMetadata = {
+            previousVersion: currentVersion,
+            submissionVersion: nextVersion,
+            previousSubmittedPayload,
+            resubmittedPayload: authoritativePayload,
+            customerChangedFields: reconciliation.customerChangedFields,
+            customerChangedSincePrevious: reconciliation.customerChangedSincePrevious,
+            curationConflicts: reconciliation.curationConflicts,
+            preservedStaffCuratedFields: reconciliation.preservedStaffCuratedFields,
+          };
+        }
+
         const updated: SubmissionRecord = {
           ...current,
           listingType: effectiveListingType,
@@ -3212,19 +4196,20 @@ export class PropertySubmissionRepository {
           submissionStatus: 'SUBMITTED',
           payload: authoritativePayload,
           originalPayload: current.originalPayload ?? authoritativePayload,
-          version: (typeof current.version === 'number' ? current.version : 1) + 1,
+          curatedPayload: nextCuratedPayload,
+          version: nextVersion,
           submittedAt: now,
           updatedAt: now,
         };
         memorySubmissions.set(id, updated);
 
-        const revList = memoryReviews.get(id) || [];
         revList.push({
           id: `rev_${uuidv4()}`,
           submissionId: id,
           eventType,
           previousStatus,
           newStatus: 'SUBMITTED',
+          ...(reviewMetadata ? { metadata: reviewMetadata } : {}),
           createdAt: now,
         });
         memoryReviews.set(id, revList);
@@ -3246,9 +4231,13 @@ export class PropertySubmissionRepository {
           await detectAndRecordDuplicates({
             memorySubmissions,
             memoryDuplicateFlags,
+            memoryCustomerAccounts,
             submissionId: id,
             submitterCustomerId: customerId,
             listingType: effectiveListingType,
+            listingSource: effectiveSource,
+            ownResaleListingId: updated.resaleListingId ?? null,
+            ownRentalListingId: updated.rentalListingId ?? null,
             payload: authoritativePayload,
           });
         } catch {
@@ -3278,13 +4267,56 @@ export class PropertySubmissionRepository {
               );
             }
 
+            const eventType =
+              currentInTx.submissionStatus === 'CHANGES_REQUESTED' ? 'RESUBMITTED' : 'SUBMITTED';
+            const currentVersion = currentInTx.version ?? 1;
+            const nextVersion = currentVersion + 1;
+
+            let nextCuratedPayload =
+              (currentInTx.curatedPayload as Record<string, unknown> | null) ?? null;
+            let reviewMetadata: Record<string, unknown> | null = null;
+
+            if (eventType === 'RESUBMITTED') {
+              const existingReviews = await this.dbSelectReviews(tx, [id]);
+              const lastResubRev = [...existingReviews]
+                .reverse()
+                .find((r) => String(r.eventType || '').toUpperCase() === 'RESUBMITTED');
+              const previousSubmittedPayload =
+                ((lastResubRev?.metadata as Record<string, unknown> | undefined)
+                  ?.resubmittedPayload as Record<string, unknown> | undefined) ??
+                (currentInTx.originalPayload as Record<string, unknown> | null) ??
+                (currentInTx.payload as Record<string, unknown>);
+
+              const reconciliation = reconcileCuratedPayloadOnResubmission({
+                originalPayload: currentInTx.originalPayload ?? previousSubmittedPayload,
+                previousCustomerPayload: previousSubmittedPayload,
+                newCustomerPayload: authoritativePayload,
+                existingCuratedPayload: currentInTx.curatedPayload,
+                reviews: existingReviews,
+              });
+
+              nextCuratedPayload = reconciliation.reconciledCuratedPayload;
+              reviewMetadata = {
+                previousVersion: currentVersion,
+                submissionVersion: nextVersion,
+                previousSubmittedPayload,
+                resubmittedPayload: authoritativePayload,
+                customerChangedFields: reconciliation.customerChangedFields,
+                customerChangedSincePrevious: reconciliation.customerChangedSincePrevious,
+                curationConflicts: reconciliation.curationConflicts,
+                preservedStaffCuratedFields: reconciliation.preservedStaffCuratedFields,
+              };
+            }
+
             const updateValues: PropertySubmissionUpdateRow = {
               listingType: effectiveListingType,
               listingSource: effectiveSource,
               submissionStatus: 'SUBMITTED',
               payload: authoritativePayload,
-              originalPayload: (currentInTx.originalPayload as Record<string, unknown> | null) ?? authoritativePayload,
-              version: (currentInTx.version ?? 1) + 1,
+              originalPayload:
+                (currentInTx.originalPayload as Record<string, unknown> | null) ?? authoritativePayload,
+              curatedPayload: nextCuratedPayload,
+              version: nextVersion,
               submittedAt: now,
               updatedAt: now,
             };
@@ -3303,14 +4335,13 @@ export class PropertySubmissionRepository {
 
             const updated = updatedRows[0];
 
-            const eventType =
-              currentInTx.submissionStatus === 'CHANGES_REQUESTED' ? 'RESUBMITTED' : 'SUBMITTED';
             const reviewValues: PropertySubmissionReviewInsertRow = {
               id: `rev_${uuidv4()}`,
               submissionId: id,
               eventType,
               previousStatus: currentInTx.submissionStatus,
               newStatus: 'SUBMITTED',
+              ...(reviewMetadata ? { metadata: reviewMetadata } : {}),
               createdAt: now,
             };
             await this.dbInsertReview(tx, reviewValues);
@@ -3340,6 +4371,9 @@ export class PropertySubmissionRepository {
             submissionId: id,
             submitterCustomerId: customerId,
             listingType: effectiveListingType,
+            listingSource: effectiveSource,
+            ownResaleListingId: resultRecord.resaleListingId ?? null,
+            ownRentalListingId: resultRecord.rentalListingId ?? null,
             payload: authoritativePayload,
           });
           if (flagged.length > 0) {
@@ -3397,6 +4431,12 @@ export class PropertySubmissionRepository {
         throw new PropertySubmissionDomainError('Submission not found or unauthorized', 404);
       }
 
+      if (existing.submissionStatus === 'DRAFT') {
+        throw new PropertySubmissionDomainError(
+          'Draft submissions cannot be withdrawn; use Delete Draft to permanently remove a draft.',
+          409
+        );
+      }
       if (!WITHDRAWABLE_STATUSES.includes(existing.submissionStatus)) {
         throw new PropertySubmissionDomainError(
           `Cannot withdraw submission in status ${existing.submissionStatus}`,
@@ -3410,6 +4450,12 @@ export class PropertySubmissionRepository {
         const current = memorySubmissions.get(id);
         if (!current || current.submitterCustomerId !== customerId) {
           throw new PropertySubmissionDomainError('Submission not found or unauthorized', 404);
+        }
+        if (current.submissionStatus === 'DRAFT') {
+          throw new PropertySubmissionDomainError(
+            'Draft submissions cannot be withdrawn; use Delete Draft to permanently remove a draft.',
+            409
+          );
         }
         if (!WITHDRAWABLE_STATUSES.includes(current.submissionStatus)) {
           throw new PropertySubmissionDomainError(
@@ -3518,6 +4564,336 @@ export class PropertySubmissionRepository {
       });
 
       return updatedRecord;
+    } finally {
+      this.inFlightTransitions.delete(id);
+    }
+  }
+
+  async deleteDraft(
+    id: string,
+    customerId: string,
+    options?: { beforeCommitHook?: () => Promise<void> | void }
+  ): Promise<DeleteDraftResult> {
+    const backend = this.resolvePersistenceBackend();
+
+    if (this.inFlightTransitions.has(id)) {
+      throw new PropertySubmissionDomainError(
+        'Cannot delete draft: a concurrent operation is already in progress for this submission.',
+        409
+      );
+    }
+
+    this.inFlightTransitions.add(id);
+    try {
+      let deletedSnapshot: {
+        listingType: string;
+        listingSource: string;
+        submissionStatus: string;
+        submitterCustomerId: string;
+      } | null = null;
+      let outcome: DeleteDraftResult;
+
+      if (backend.mode === 'memory') {
+        outcome = await withMemorySubmissionLock(id, async () => {
+          const current = memorySubmissions.get(id);
+          if (!current || current.submitterCustomerId !== customerId) {
+            throw new PropertySubmissionDomainError('Submission not found or unauthorized', 404);
+          }
+
+          if (current.submissionStatus !== 'DRAFT') {
+            throw new PropertySubmissionDomainError(
+              `Only DRAFT submissions can be permanently deleted (current status: ${current.submissionStatus}).`,
+              409
+            );
+          }
+
+          const existingReviews = memoryReviews.get(id) || [];
+          const existingAttestations = memoryAttestations.get(id) || [];
+          if (
+            current.resaleListingId ||
+            current.rentalListingId ||
+            current.submittedAt ||
+            existingReviews.length > 0 ||
+            existingAttestations.length > 0
+          ) {
+            throw new PropertySubmissionDomainError(
+              'This record has submission history or a linked listing and cannot be permanently deleted.',
+              409
+            );
+          }
+
+          deletedSnapshot = {
+            listingType: current.listingType,
+            listingSource: current.listingSource,
+            submissionStatus: current.submissionStatus,
+            submitterCustomerId: current.submitterCustomerId,
+          };
+
+          // Capture complete rollback snapshots before any mutation
+          const mediaSnapshot = [...(memorySubmissionMedia.get(id) || [])];
+          const ownFlagsSnapshot = [...(memoryDuplicateFlags.get(id) || [])];
+          const referencingFlagsSnapshot = new Map<string, DuplicateFlagRecord[]>();
+          for (const [subKey, flags] of memoryDuplicateFlags.entries()) {
+            if (subKey !== id && flags.some((f) => f.matchedEntityType === 'SUBMISSION' && f.matchedEntityId === id)) {
+              referencingFlagsSnapshot.set(subKey, [...flags]);
+            }
+          }
+          const changeReqsSnapshot = [...(memoryChangeRequests.get(id) || [])];
+
+          try {
+            // 1. Remove draft-owned media rows
+            memorySubmissionMedia.delete(id);
+
+            // 2. Remove draft-owned duplicate flags AND cross-references pointing to this draft
+            let deletedDuplicateFlagsCount = ownFlagsSnapshot.length;
+            memoryDuplicateFlags.delete(id);
+            for (const [subKey, prevFlags] of referencingFlagsSnapshot.entries()) {
+              const filtered = prevFlags.filter(
+                (f) => !(f.matchedEntityType === 'SUBMISSION' && f.matchedEntityId === id)
+              );
+              deletedDuplicateFlagsCount += prevFlags.length - filtered.length;
+              memoryDuplicateFlags.set(subKey, filtered);
+            }
+
+            // 3. Remove any draft-owned change requests
+            memoryChangeRequests.delete(id);
+
+            // 4. Optional test hook before final commit to prove rollback leaves zero partial cleanup
+            if (options?.beforeCommitHook) {
+              await options.beforeCommitHook();
+            }
+
+            // 5. Permanently remove draft submission record
+            memorySubmissions.delete(id);
+
+            // 6. Determine which media storage keys are truly unreferenced elsewhere (protect shared media!)
+            const referencedKeys = new Set<string>();
+            for (const list of memorySubmissionMedia.values()) {
+              for (const item of list) {
+                if (item.storageKey) referencedKeys.add(item.storageKey);
+              }
+            }
+            const unreferencedMediaAssets: DeleteDraftResult['unreferencedMediaAssets'] = [];
+            let preservedSharedMediaCount = 0;
+            for (const asset of mediaSnapshot) {
+              if (asset.storageKey && !referencedKeys.has(asset.storageKey)) {
+                unreferencedMediaAssets.push({
+                  id: asset.id,
+                  storageProvider: asset.storageProvider,
+                  storageKey: asset.storageKey,
+                });
+              } else if (asset.storageKey) {
+                preservedSharedMediaCount += 1;
+              }
+            }
+
+            return {
+              deleted: true as const,
+              submissionId: id,
+              deletedMediaCount: mediaSnapshot.length,
+              deletedDuplicateFlagsCount,
+              deletedChangeRequestsCount: changeReqsSnapshot.length,
+              unreferencedMediaAssets,
+              preservedSharedMediaCount,
+            };
+          } catch (err) {
+            // Roll back ALL mutations so zero partial cleanup occurs on failure
+            memorySubmissions.set(id, current);
+            if (mediaSnapshot.length > 0) memorySubmissionMedia.set(id, mediaSnapshot);
+            if (ownFlagsSnapshot.length > 0) memoryDuplicateFlags.set(id, ownFlagsSnapshot);
+            for (const [subKey, prevFlags] of referencingFlagsSnapshot.entries()) {
+              memoryDuplicateFlags.set(subKey, prevFlags);
+            }
+            if (changeReqsSnapshot.length > 0) memoryChangeRequests.set(id, changeReqsSnapshot);
+            throw err;
+          }
+        });
+      } else {
+        outcome = await this.runWithPersistenceGuard(async () => {
+          return await backend.db.transaction(async (tx) => {
+            // Lock the target row exclusively to prevent concurrent submit/edit/delete races
+            await tx.execute(
+              sql`SELECT id FROM property_submissions WHERE id = ${id} AND submitter_customer_id = ${customerId} FOR UPDATE`
+            );
+
+            const [currentInTx] = await this.dbSelectSubmissions(
+              tx,
+              and(
+                eq(propertySubmissions.id, id),
+                eq(propertySubmissions.submitterCustomerId, customerId)
+              )
+            );
+
+            if (!currentInTx) {
+              throw new PropertySubmissionDomainError('Submission not found or unauthorized', 404);
+            }
+
+            if (currentInTx.submissionStatus !== 'DRAFT') {
+              throw new PropertySubmissionDomainError(
+                `Only DRAFT submissions can be permanently deleted (current status: ${currentInTx.submissionStatus}).`,
+                409
+              );
+            }
+
+            if (currentInTx.resaleListingId || currentInTx.rentalListingId || currentInTx.submittedAt) {
+              throw new PropertySubmissionDomainError(
+                'This record has submission history or a linked listing and cannot be permanently deleted.',
+                409
+              );
+            }
+
+            const txCaps = await this.getSchemaCapabilities(tx);
+
+            // Guard against immutable evidentiary records (reviews/attestations have ON DELETE RESTRICT & immutable triggers)
+            const reviewRows = await this.dbSelectReviews(tx, [id]);
+            if (reviewRows.length > 0) {
+              throw new PropertySubmissionDomainError(
+                'This submission has verification review history and cannot be permanently deleted.',
+                409
+              );
+            }
+
+            if (txCaps.hasPartnerAttestationsTable) {
+              const attRows = await tx
+                .select({ id: partnerAttestations.id })
+                .from(partnerAttestations)
+                .where(eq(partnerAttestations.submissionId, id))
+                .limit(1);
+              if (attRows.length > 0) {
+                throw new PropertySubmissionDomainError(
+                  'This submission has partner attestation records and cannot be permanently deleted.',
+                  409
+                );
+              }
+            }
+
+            deletedSnapshot = {
+              listingType: currentInTx.listingType,
+              listingSource: currentInTx.listingSource,
+              submissionStatus: currentInTx.submissionStatus,
+              submitterCustomerId: currentInTx.submitterCustomerId,
+            };
+
+            // 1. Collect and delete ONLY draft-owned media_assets (entity_type = 'SUBMISSION' AND entity_id = id)
+            const draftMediaRows = await this.dbSelectMediaAssets(
+              tx,
+              and(eq(mediaAssets.entityType, 'SUBMISSION'), eq(mediaAssets.entityId, id))
+            );
+            const draftMediaAssets = draftMediaRows.map(mapDbRowToSubmissionMediaRecord);
+
+            if (draftMediaRows.length > 0) {
+              await tx
+                .delete(mediaAssets)
+                .where(and(eq(mediaAssets.entityType, 'SUBMISSION'), eq(mediaAssets.entityId, id)));
+            }
+
+            // 2. Delete draft-owned duplicate flags (both outgoing and incoming draft references)
+            let deletedDuplicateFlagsCount = 0;
+            if (txCaps.hasDuplicateFlagsTable) {
+              const deletedFlags = await tx
+                .delete(propertySubmissionDuplicateFlags)
+                .where(
+                  or(
+                    eq(propertySubmissionDuplicateFlags.submissionId, id),
+                    and(
+                      eq(propertySubmissionDuplicateFlags.matchedEntityType, 'SUBMISSION'),
+                      eq(propertySubmissionDuplicateFlags.matchedEntityId, id)
+                    )
+                  )
+                )
+                .returning({ id: propertySubmissionDuplicateFlags.id });
+              deletedDuplicateFlagsCount = deletedFlags.length;
+            }
+
+            // 3. Delete any draft-owned change requests
+            let deletedChangeRequestsCount = 0;
+            if (txCaps.hasChangeRequestsTable) {
+              const deletedReqs = await tx
+                .delete(propertySubmissionChangeRequests)
+                .where(eq(propertySubmissionChangeRequests.submissionId, id))
+                .returning({ id: propertySubmissionChangeRequests.id });
+              deletedChangeRequestsCount = deletedReqs.length;
+            }
+
+            // 4. Optional test hook before final deletion to verify full DB transaction rollback
+            if (options?.beforeCommitHook) {
+              await options.beforeCommitHook();
+            }
+
+            // 5. Conditional permanent delete of the draft row itself
+            const deletedSubRows = await tx
+              .delete(propertySubmissions)
+              .where(
+                and(
+                  eq(propertySubmissions.id, id),
+                  eq(propertySubmissions.submitterCustomerId, customerId),
+                  eq(propertySubmissions.submissionStatus, 'DRAFT')
+                )
+              )
+              .returning({ id: propertySubmissions.id });
+
+            if (deletedSubRows.length !== 1) {
+              throw new PropertySubmissionDomainError(
+                'Cannot delete draft: status changed concurrently before deletion completed.',
+                409
+              );
+            }
+
+            // 6. Check remaining references per storageKey so shared media assets are NEVER deleted from storage
+            const unreferencedMediaAssets: DeleteDraftResult['unreferencedMediaAssets'] = [];
+            let preservedSharedMediaCount = 0;
+            for (const asset of draftMediaAssets) {
+              if (!asset.storageKey) continue;
+              const refCountRes = await tx
+                .select({ cnt: sql<number>`count(*)::int` })
+                .from(mediaAssets)
+                .where(eq(mediaAssets.storageKey, asset.storageKey));
+              const remainingRefs = Number(refCountRes[0]?.cnt ?? 0);
+              if (remainingRefs === 0) {
+                unreferencedMediaAssets.push({
+                  id: asset.id,
+                  storageProvider: asset.storageProvider,
+                  storageKey: asset.storageKey,
+                });
+              } else {
+                preservedSharedMediaCount += 1;
+              }
+            }
+
+            return {
+              deleted: true as const,
+              submissionId: id,
+              deletedMediaCount: draftMediaAssets.length,
+              deletedDuplicateFlagsCount,
+              deletedChangeRequestsCount,
+              unreferencedMediaAssets,
+              preservedSharedMediaCount,
+            };
+          });
+        });
+      }
+
+      // Record permanent deletion audit event AFTER commit without retaining any accessible draft
+      await safeAuditRecord(
+        null,
+        'CUSTOMER',
+        'DELETE_DRAFT',
+        id,
+        id,
+        deletedSnapshot,
+        {
+          deleted: true,
+          deletedMediaCount: outcome.deletedMediaCount,
+          deletedDuplicateFlagsCount: outcome.deletedDuplicateFlagsCount,
+          preservedSharedMediaCount: outcome.preservedSharedMediaCount,
+        },
+        {
+          submitterCustomerId: customerId,
+          permanentDeletion: true,
+        }
+      );
+
+      return outcome;
     } finally {
       this.inFlightTransitions.delete(id);
     }
@@ -4216,7 +5592,11 @@ export class PropertySubmissionRepository {
   }
 
   private mapStaffQueueItem(s: SubmissionRecord, nowMs: number) {
-    const effective = ((s.curatedPayload || s.payload || {}) as Record<string, any>);
+    const effective = resolveEffectiveSubmissionPayload({
+      payload: s.payload,
+      originalPayload: s.originalPayload,
+      curatedPayload: s.curatedPayload,
+    }).effectivePayload as Record<string, any>;
     const location = (effective.location || {}) as Record<string, any>;
     const details = (effective.details || {}) as Record<string, any>;
     const submittedMs = s.submittedAt ? new Date(s.submittedAt).getTime() : new Date(s.createdAt).getTime();
@@ -4254,7 +5634,9 @@ export class PropertySubmissionRepository {
       propertyType: effective.propertyType || null,
       submissionStatus: s.submissionStatus,
       title:
+        details.headline ||
         details.title ||
+        effective.headline ||
         effective.title ||
         `${effective.propertyType || 'Property'} in ${location.locality || location.city || 'Kolkata'}`,
       city: location.city || 'Kolkata',
@@ -4309,7 +5691,11 @@ export class PropertySubmissionRepository {
       }
       if (options.propertyType && options.propertyType !== 'ALL') {
         filtered = filtered.filter((s) => {
-          const eff = ((s.curatedPayload || s.payload || {}) as Record<string, any>);
+          const eff = resolveEffectiveSubmissionPayload({
+            payload: s.payload,
+            originalPayload: s.originalPayload,
+            curatedPayload: s.curatedPayload,
+          }).effectivePayload as Record<string, any>;
           return eff.propertyType === options.propertyType;
         });
       }
@@ -4329,12 +5715,18 @@ export class PropertySubmissionRepository {
       if (options.search) {
         const q = options.search.trim().toLowerCase();
         if (q) {
-          filtered = filtered.filter(
-            (s) =>
+          filtered = filtered.filter((s) => {
+            const eff = resolveEffectiveSubmissionPayload({
+              payload: s.payload,
+              originalPayload: s.originalPayload,
+              curatedPayload: s.curatedPayload,
+            }).effectivePayload;
+            return (
               s.id.toLowerCase().includes(q) ||
               `gh-${s.id.replace(/^sub_/, '').slice(0, 8)}`.toLowerCase().includes(q) ||
-              JSON.stringify(s.curatedPayload || s.payload).toLowerCase().includes(q)
-          );
+              JSON.stringify(eff).toLowerCase().includes(q)
+            );
+          });
         }
       }
       return filtered;
@@ -4419,18 +5811,56 @@ export class PropertySubmissionRepository {
       const payload = (sub.payload || {}) as Record<string, any>;
       const originalPayload = (sub.originalPayload || sub.payload || {}) as Record<string, any>;
       const curatedPayload = (sub.curatedPayload || null) as Record<string, any> | null;
-      const effectivePayload = (curatedPayload || originalPayload) as Record<string, any>;
+      const precedence = resolveEffectiveSubmissionPayload({
+        payload,
+        originalPayload,
+        curatedPayload,
+        reviews,
+      });
+      const effectivePayload = precedence.effectivePayload as Record<string, any>;
       const reviewChecklist =
         ((sub.reviewChecklist as Record<string, boolean> | null) ||
           (payload.reviewChecklist as Record<string, boolean> | null) ||
           {});
 
       let publishedListingSlug: string | null = null;
+      let linkedListingStatus: {
+        id: string;
+        listingType: 'RESALE' | 'RENTAL';
+        slug: string | null;
+        lifecycleStatus: string | null;
+        verificationStatus: string | null;
+      } | null = null;
       if (sub.resaleListingId) {
-        publishedListingSlug = (await resaleListingRepository.findById(sub.resaleListingId))?.slug ?? null;
+        const rl = await resaleListingRepository.findById(sub.resaleListingId);
+        publishedListingSlug = rl?.slug ?? null;
+        if (rl) {
+          linkedListingStatus = {
+            id: rl.id,
+            listingType: 'RESALE',
+            slug: rl.slug ?? null,
+            lifecycleStatus: rl.lifecycleStatus ?? null,
+            verificationStatus: rl.verificationStatus ?? null,
+          };
+        }
       } else if (sub.rentalListingId) {
-        publishedListingSlug = (await rentalListingRepository.findById(sub.rentalListingId))?.slug ?? null;
+        const rl = await rentalListingRepository.findById(sub.rentalListingId);
+        publishedListingSlug = rl?.slug ?? null;
+        if (rl) {
+          linkedListingStatus = {
+            id: rl.id,
+            listingType: 'RENTAL',
+            slug: rl.slug ?? null,
+            lifecycleStatus: rl.lifecycleStatus ?? null,
+            verificationStatus: rl.verificationStatus ?? null,
+          };
+        }
       }
+
+      const statusConsistency: StatusConsistencyCheck = detectSubmissionListingStatusMismatch(
+        sub.submissionStatus,
+        linkedListingStatus?.lifecycleStatus ?? null
+      );
 
       return {
         submission: sub,
@@ -4438,6 +5868,10 @@ export class PropertySubmissionRepository {
         originalPayload,
         curatedPayload,
         effectivePayload,
+        curationConflicts: precedence.curationConflicts,
+        customerChangedFields: precedence.customerChangedFields,
+        staffCuratedFields: precedence.staffCuratedFields,
+        hasCustomerResubmission: precedence.hasCustomerResubmission,
         photos: media.map(mapMediaAssetToSubmissionPhoto),
         mediaAssets: media,
         reviews: reviews.map((r) => ({
@@ -4464,7 +5898,13 @@ export class PropertySubmissionRepository {
         overrideReason: sub.overrideReason ?? null,
         overrideByStaffId: sub.overrideByStaffId ?? null,
         overrideAt: sub.overrideAt ? new Date(sub.overrideAt).toISOString() : null,
-        publishedListingSlug,
+        publishedListingSlug:
+          sub.submissionStatus === 'PUBLISHED' &&
+          (!linkedListingStatus || linkedListingStatus.lifecycleStatus === 'PUBLISHED')
+            ? publishedListingSlug
+            : null,
+        linkedListingStatus,
+        statusConsistency,
         duplicateFlags: dupFlags.map((df) => ({
           ...df,
           createdAt: df.createdAt.toISOString(),
@@ -4523,26 +5963,72 @@ export class PropertySubmissionRepository {
       ]);
 
       let publishedListingSlug: string | null = null;
+      let linkedListingStatus: {
+        id: string;
+        listingType: 'RESALE' | 'RENTAL';
+        slug: string | null;
+        lifecycleStatus: string | null;
+        verificationStatus: string | null;
+      } | null = null;
       if (sub.resaleListingId) {
         const [rl] = await backend.db
-          .select({ slug: resaleListings.slug })
+          .select({
+            id: resaleListings.id,
+            slug: resaleListings.slug,
+            lifecycleStatus: resaleListings.lifecycleStatus,
+            verificationStatus: resaleListings.verificationStatus,
+          })
           .from(resaleListings)
           .where(eq(resaleListings.id, sub.resaleListingId))
           .limit(1);
         publishedListingSlug = rl?.slug ?? null;
+        if (rl) {
+          linkedListingStatus = {
+            id: rl.id,
+            listingType: 'RESALE',
+            slug: rl.slug ?? null,
+            lifecycleStatus: rl.lifecycleStatus ?? null,
+            verificationStatus: rl.verificationStatus ?? null,
+          };
+        }
       } else if (sub.rentalListingId) {
         const [rl] = await backend.db
-          .select({ slug: rentalListings.slug })
+          .select({
+            id: rentalListings.id,
+            slug: rentalListings.slug,
+            lifecycleStatus: rentalListings.lifecycleStatus,
+            verificationStatus: rentalListings.verificationStatus,
+          })
           .from(rentalListings)
           .where(eq(rentalListings.id, sub.rentalListingId))
           .limit(1);
         publishedListingSlug = rl?.slug ?? null;
+        if (rl) {
+          linkedListingStatus = {
+            id: rl.id,
+            listingType: 'RENTAL',
+            slug: rl.slug ?? null,
+            lifecycleStatus: rl.lifecycleStatus ?? null,
+            verificationStatus: rl.verificationStatus ?? null,
+          };
+        }
       }
+
+      const statusConsistency: StatusConsistencyCheck = detectSubmissionListingStatusMismatch(
+        sub.submissionStatus,
+        linkedListingStatus?.lifecycleStatus ?? null
+      );
 
       const payload = (sub.payload || {}) as Record<string, any>;
       const originalPayload = (sub.originalPayload || sub.payload || {}) as Record<string, any>;
       const curatedPayload = (sub.curatedPayload || null) as Record<string, any> | null;
-      const effectivePayload = (curatedPayload || originalPayload) as Record<string, any>;
+      const precedence = resolveEffectiveSubmissionPayload({
+        payload,
+        originalPayload,
+        curatedPayload,
+        reviews,
+      });
+      const effectivePayload = precedence.effectivePayload as Record<string, any>;
       const reviewChecklist =
         ((sub.reviewChecklist as Record<string, boolean> | null) ||
           (payload.reviewChecklist as Record<string, boolean> | null) ||
@@ -4555,6 +6041,10 @@ export class PropertySubmissionRepository {
         originalPayload,
         curatedPayload,
         effectivePayload,
+        curationConflicts: precedence.curationConflicts,
+        customerChangedFields: precedence.customerChangedFields,
+        staffCuratedFields: precedence.staffCuratedFields,
+        hasCustomerResubmission: precedence.hasCustomerResubmission,
         photos: media.map(mapDbRowToSubmissionMediaRecord).map(mapMediaAssetToSubmissionPhoto),
         mediaAssets: media.map(mapDbRowToSubmissionMediaRecord),
         reviews: reviews.map((r) => ({
@@ -4581,7 +6071,13 @@ export class PropertySubmissionRepository {
         overrideReason: sub.overrideReason ?? null,
         overrideByStaffId: sub.overrideByStaffId ?? null,
         overrideAt: sub.overrideAt ? sub.overrideAt.toISOString() : null,
-        publishedListingSlug,
+        publishedListingSlug:
+          sub.submissionStatus === 'PUBLISHED' &&
+          (!linkedListingStatus || linkedListingStatus.lifecycleStatus === 'PUBLISHED')
+            ? publishedListingSlug
+            : null,
+        linkedListingStatus,
+        statusConsistency,
         duplicateFlags: dupFlags.map((df) => ({
           ...df,
           createdAt: df.createdAt.toISOString(),
@@ -4971,6 +6467,7 @@ export class PropertySubmissionRepository {
     actorRole: string,
     patch: {
       title?: string | null;
+      headline?: string | null;
       description?: string | null;
       customLocalityDisplay?: string | null;
       customProjectDisplay?: string | null;
@@ -4979,74 +6476,262 @@ export class PropertySubmissionRepository {
     }
   ) {
     assertRepoStaffCapability(actorRole, 'submission.editCurated');
-    const detail = await this.getSubmissionDetailForStaff(submissionId);
-    const currentStatus = detail.submission.submissionStatus;
-    if (currentStatus === 'DRAFT' || currentStatus === 'WITHDRAWN' || currentStatus === 'REJECTED') {
-      throw new PropertySubmissionDomainError(
-        `Cannot edit curated data for submission in status '${currentStatus}'.`,
-        409
-      );
+
+    // Validate UUID syntax for explicit curated locationId (Case B fail-closed)
+    if (
+      patch.location &&
+      Object.prototype.hasOwnProperty.call(patch.location, 'locationId') &&
+      patch.location.locationId !== null &&
+      patch.location.locationId !== undefined &&
+      patch.location.locationId !== ''
+    ) {
+      if (!isValidUuid(patch.location.locationId, false)) {
+        throw new PropertySubmissionDomainError(
+          `INVALID_LOCATION_ID_FORMAT: locationId '${String(patch.location.locationId)}' is not a valid UUID.`,
+          400,
+          { 'location.locationId': 'locationId must be a valid UUID.' }
+        );
+      }
     }
 
-    const baseCurated =
-      (detail.curatedPayload as Record<string, unknown> | null) ||
-      (detail.originalPayload as Record<string, unknown> | null) ||
-      (detail.payload as Record<string, unknown>);
-    const nextCurated = deepMergeCuratedPayload(baseCurated, patch);
+    const prepareCuratedMutation = (
+      lockedSub: SubmissionRecord,
+      existingReviews: SubmissionReviewRecord[]
+    ) => {
+      const lockedStatus = lockedSub.submissionStatus;
+      if (
+        lockedStatus === 'PUBLISHED' ||
+        Boolean(lockedSub.resaleListingId || lockedSub.rentalListingId)
+      ) {
+        throw new PropertySubmissionDomainError(
+          'Cannot edit curated submission data after publication. Edit the live listing via Admin Listing Management instead.',
+          409
+        );
+      }
+      if (lockedStatus === 'DRAFT' || lockedStatus === 'WITHDRAWN' || lockedStatus === 'REJECTED') {
+        throw new PropertySubmissionDomainError(
+          `Cannot edit curated data for submission in status '${lockedStatus}'.`,
+          409
+        );
+      }
+
+      // Base curated edits on the resolved effective payload so latest customer resubmissions
+      // are never clobbered by stale pre-resubmission snapshots.
+      const computedBaseCurated = resolveEffectiveSubmissionPayload({
+        payload: lockedSub.payload,
+        originalPayload: lockedSub.originalPayload,
+        curatedPayload: lockedSub.curatedPayload,
+        reviews: existingReviews,
+      }).effectivePayload;
+      const computedNextCurated = deepMergeCuratedPayload(computedBaseCurated, patch);
+
+      // Provenance-aware bathroomCount curation validation (Correction 5: 1..30 or NULL; 0 & 31+ rejected; PLOT requires NULL)
+      const computedFieldChanges: Array<{
+        field: string;
+        before: unknown;
+        after: unknown;
+        staffUserId: string;
+        staffRole: string;
+      }> = [];
+      const recordedFields = new Set<string>();
+
+      if (
+        patch.details &&
+        Object.prototype.hasOwnProperty.call(patch.details, 'bathroomCount')
+      ) {
+        const effectivePropertyType = String(
+          (computedNextCurated as Record<string, unknown>).propertyType ||
+            ((computedNextCurated.details as Record<string, unknown> | undefined)?.propertyType ?? 'APARTMENT')
+        ).toUpperCase();
+        const bathroomCheck = validateCanonicalBathroomCount({
+          propertyType: effectivePropertyType,
+          bathroomCount: patch.details.bathroomCount,
+          provenance: 'STAFF_CURATED',
+        });
+        if (!bathroomCheck.valid) {
+          throw new PropertySubmissionDomainError(bathroomCheck.error, 400, {
+            'details.bathroomCount': bathroomCheck.error,
+          });
+        }
+        const prevDetails =
+          computedBaseCurated.details && typeof computedBaseCurated.details === 'object'
+            ? (computedBaseCurated.details as Record<string, unknown>)
+            : {};
+        computedFieldChanges.push({
+          field: 'details.bathroomCount',
+          before: prevDetails.bathroomCount ?? null,
+          after: bathroomCheck.value,
+          staffUserId: staffId,
+          staffRole: actorRole,
+        });
+        recordedFields.add('details.bathroomCount');
+      }
+
+      // Record granular fieldChanges for every curated field modified by staff
+      for (const diff of computePayloadFieldDiff(computedBaseCurated, computedNextCurated)) {
+        if (!recordedFields.has(diff.field)) {
+          computedFieldChanges.push({
+            field: diff.field,
+            before: diff.before,
+            after: diff.after,
+            staffUserId: staffId,
+            staffRole: actorRole,
+          });
+          recordedFields.add(diff.field);
+        }
+      }
+
+      const currentVersion = typeof lockedSub.version === 'number' ? lockedSub.version : 1;
+      const computedNextVersion = currentVersion + 1;
+      const computedPreservedOriginal = (lockedSub.originalPayload ?? lockedSub.payload) as Record<
+        string,
+        unknown
+      >;
+      const computedReviewMetadata = {
+        before: computedBaseCurated,
+        after: computedNextCurated,
+        staffRole: actorRole,
+        ...(computedFieldChanges.length > 0 ? { fieldChanges: computedFieldChanges } : {}),
+      };
+
+      return {
+        currentStatus: lockedStatus,
+        baseCurated: computedBaseCurated,
+        nextCurated: computedNextCurated,
+        preservedOriginal: computedPreservedOriginal,
+        currentVersion,
+        nextVersion: computedNextVersion,
+        fieldChanges: computedFieldChanges,
+        reviewMetadata: computedReviewMetadata,
+      };
+    };
+
     const now = new Date();
     const reviewId = `rev_${uuidv4()}`;
-    let nextVersion = (detail.version ?? 1) + 1;
+    let baseCurated: Record<string, unknown> = {};
+    let nextCurated: Record<string, unknown> = {};
+    let preservedOriginal: Record<string, unknown> = {};
+    let nextVersion = 1;
+    let fieldChanges: Array<{
+      field: string;
+      before: unknown;
+      after: unknown;
+      staffUserId: string;
+      staffRole: string;
+    }> = [];
 
     const backend = this.resolvePersistenceBackend();
     if (backend.mode === 'memory') {
-      const sub = memorySubmissions.get(submissionId)!;
-      const preservedOriginal = sub.originalPayload ?? sub.payload;
-      nextVersion = (typeof sub.version === 'number' ? sub.version : 1) + 1;
-      memorySubmissions.set(submissionId, {
-        ...sub,
-        originalPayload: preservedOriginal,
-        curatedPayload: nextCurated,
-        version: nextVersion,
-        updatedAt: now,
+      await withMemorySubmissionLock(submissionId, async () => {
+        const sub = memorySubmissions.get(submissionId);
+        if (!sub) {
+          throw new PropertySubmissionDomainError('Submission not found', 404);
+        }
+        const existingReviews = memoryReviews.get(submissionId) || [];
+        const prepared = prepareCuratedMutation(sub, existingReviews);
+        baseCurated = prepared.baseCurated;
+        nextCurated = prepared.nextCurated;
+        preservedOriginal = prepared.preservedOriginal;
+        nextVersion = prepared.nextVersion;
+        fieldChanges = prepared.fieldChanges;
+
+        memorySubmissions.set(submissionId, {
+          ...sub,
+          originalPayload: preservedOriginal,
+          curatedPayload: nextCurated,
+          version: nextVersion,
+          updatedAt: now,
+        });
+        const revs = memoryReviews.get(submissionId) || [];
+        revs.push({
+          id: reviewId,
+          submissionId,
+          staffUserId: staffId,
+          eventType: 'EDIT_CURATED',
+          previousStatus: prepared.currentStatus,
+          newStatus: prepared.currentStatus,
+          internalNote: 'Staff edited curated listing presentation while preserving original submission.',
+          metadata: prepared.reviewMetadata,
+          createdAt: now,
+        });
+        memoryReviews.set(submissionId, revs);
       });
-      const revs = memoryReviews.get(submissionId) || [];
-      revs.push({
-        id: reviewId,
-        submissionId,
-        staffUserId: staffId,
-        eventType: 'EDIT_CURATED',
-        previousStatus: currentStatus,
-        newStatus: currentStatus,
-        internalNote: 'Staff edited curated listing presentation while preserving original submission.',
-        metadata: { before: baseCurated, after: nextCurated },
-        createdAt: now,
-      });
-      memoryReviews.set(submissionId, revs);
     } else {
       await this.runWithPersistenceGuard(async () => {
         await backend.db.transaction(async (tx) => {
+          await tx.execute(
+            sql`SELECT id FROM property_submissions WHERE id = ${submissionId} FOR UPDATE`
+          );
+
+          const [lockedSub] = await this.dbSelectSubmissions(
+            tx,
+            eq(propertySubmissions.id, submissionId)
+          );
+          if (!lockedSub) {
+            throw new PropertySubmissionDomainError('Submission not found', 404);
+          }
+
+          if (
+            lockedSub.submissionStatus === 'PUBLISHED' ||
+            Boolean(lockedSub.resaleListingId || lockedSub.rentalListingId)
+          ) {
+            throw new PropertySubmissionDomainError(
+              'Cannot edit curated submission data after publication. Edit the live listing via Admin Listing Management instead.',
+              409
+            );
+          }
+          if (
+            lockedSub.submissionStatus === 'DRAFT' ||
+            lockedSub.submissionStatus === 'WITHDRAWN' ||
+            lockedSub.submissionStatus === 'REJECTED'
+          ) {
+            throw new PropertySubmissionDomainError(
+              `Cannot edit curated data for submission in status '${lockedSub.submissionStatus}'.`,
+              409
+            );
+          }
+
+          const existingReviews = await this.dbSelectReviews(tx, [submissionId]);
+          const prepared = prepareCuratedMutation(lockedSub, existingReviews);
+          baseCurated = prepared.baseCurated;
+          nextCurated = prepared.nextCurated;
+          preservedOriginal = prepared.preservedOriginal;
+          nextVersion = prepared.nextVersion;
+          fieldChanges = prepared.fieldChanges;
+
           const curatedUpdate: PropertySubmissionUpdateRow = {
-            originalPayload: detail.submission.originalPayload ?? detail.submission.payload,
+            originalPayload: preservedOriginal,
             curatedPayload: nextCurated,
-            version: (typeof detail.submission.version === 'number' ? detail.submission.version : 1) + 1,
+            version: prepared.nextVersion,
             updatedAt: now,
           };
           const [updated] = await this.dbUpdateSubmission(
             tx,
             submissionId,
-            curatedUpdate
+            curatedUpdate,
+            {
+              allowedStatuses: ['SUBMITTED', 'UNDER_REVIEW', 'CHANGES_REQUESTED', 'APPROVED', 'DEACTIVATED'],
+              requireUnlinked: true,
+              expectedVersion: prepared.currentVersion,
+            }
           );
-          if (updated) nextVersion = updated.version;
+          if (!updated) {
+            throw new PropertySubmissionDomainError(
+              'Cannot edit curated submission data after publication. Edit the live listing via Admin Listing Management instead.',
+              409
+            );
+          }
+          nextVersion = updated.version;
 
           const curatedReview: PropertySubmissionReviewInsertRow = {
             id: reviewId,
             submissionId,
             staffUserId: staffId,
             eventType: 'EDIT_CURATED',
-            previousStatus: currentStatus,
-            newStatus: currentStatus,
+            previousStatus: prepared.currentStatus,
+            newStatus: prepared.currentStatus,
             internalNote: 'Staff edited curated listing presentation while preserving original submission.',
-            metadata: { before: baseCurated, after: nextCurated },
+            metadata: prepared.reviewMetadata,
             createdAt: now,
           };
           await this.dbInsertReview(tx, curatedReview);
@@ -5061,13 +6746,14 @@ export class PropertySubmissionRepository {
       submissionId,
       submissionId,
       baseCurated,
-      nextCurated
+      nextCurated,
+      fieldChanges.length > 0 ? { fieldChanges } : undefined
     );
 
     return {
       success: true,
       curatedPayload: nextCurated,
-      originalPayload: detail.submission.originalPayload ?? detail.submission.payload,
+      originalPayload: preservedOriginal,
       version: nextVersion,
     };
   }
@@ -5319,382 +7005,625 @@ export class PropertySubmissionRepository {
     options?: {
       skipApprovedCheckForOverride?: boolean;
       overrideReason?: string;
+      customLocalityException?: SuperAdminExceptionInput | null;
+      legacyCarpetAreaException?: SuperAdminExceptionInput | null;
     }
   ) {
     if (!options?.skipApprovedCheckForOverride) {
       assertRepoStaffCapability(actorRole, 'submission.publish');
     }
-    const detail = await this.getSubmissionDetailForStaff(submissionId);
-    const subData = detail.submission;
-    const currentStatus = subData.submissionStatus;
 
-    if (!options?.skipApprovedCheckForOverride && currentStatus !== 'APPROVED') {
-      throw new PropertySubmissionDomainError(
-        `Cannot publish submission in status '${currentStatus}'. Must be APPROVED first.`,
-        409
-      );
-    }
-
-    if (!options?.skipApprovedCheckForOverride && !detail.contactConfirmed) {
-      throw new PropertySubmissionDomainError(
-        'Cannot publish submission until direct contact with the owner/partner is confirmed (contactConfirmed).',
-        400
-      );
-    }
-
-    const mediaList = await this.listSubmissionMedia(submissionId, subData.submitterCustomerId);
-    if (mediaList.length < 3) {
-      throw new PropertySubmissionDomainError('Minimum 3 photographs are required for publication.', 400);
-    }
-    if (mediaList.length > 15) {
-      throw new PropertySubmissionDomainError('Maximum 15 photographs are permitted.', 400);
-    }
-
-    const effectivePayload = (detail.effectivePayload || detail.payload || {}) as Record<string, any>;
-    const locationObj = (effectivePayload.location || {}) as Record<string, any>;
-    const detailsObj = (effectivePayload.details || {}) as Record<string, any>;
-
-    const listingPurpose = String(
-      effectivePayload.listingType || effectivePayload.listingPurpose || subData.listingType || 'RESALE'
-    ).toUpperCase();
-    const rawPropertyType = String(effectivePayload.propertyType || '').toUpperCase();
-    if (!['APARTMENT', 'INDEPENDENT_HOUSE', 'PLOT'].includes(rawPropertyType)) {
-      throw new PropertySubmissionDomainError(
-        `Invalid propertyType '${rawPropertyType}'. Must be APARTMENT, INDEPENDENT_HOUSE, or PLOT.`,
-        400
-      );
-    }
-
-    const isPlot = rawPropertyType === 'PLOT';
-    const isHouse = rawPropertyType === 'INDEPENDENT_HOUSE';
-
-    const plotAreaNum = Number(detailsObj.plotArea ?? 0);
-    const carpetAreaNum = Number(detailsObj.carpetArea ?? 0);
-    const builtUpAreaNum = Number(detailsObj.builtUpArea ?? 0);
-    const superBuiltUpAreaNum = Number(detailsObj.superBuiltUpArea ?? 0);
-
-    if (isPlot) {
-      if (!Number.isFinite(plotAreaNum) || plotAreaNum <= 0) {
-        throw new PropertySubmissionDomainError('Plot area (> 0) is required to publish a PLOT listing.', 400);
-      }
-    } else {
-      const hasAnyArea =
-        (Number.isFinite(carpetAreaNum) && carpetAreaNum > 0) ||
-        (Number.isFinite(builtUpAreaNum) && builtUpAreaNum > 0) ||
-        (Number.isFinite(superBuiltUpAreaNum) && superBuiltUpAreaNum > 0);
-      if (!hasAnyArea) {
-        throw new PropertySubmissionDomainError(
-          'Carpet, built-up, or super built-up area (> 0) is required to publish a residential listing.',
-          400
-        );
-      }
-    }
-
-    const askingPriceNum = Number(detailsObj.askingPrice ?? detailsObj.expectedPrice ?? 0);
-    const monthlyRentNum = Number(detailsObj.monthlyRent ?? 0);
-    if (listingPurpose === 'RENTAL') {
-      if (!Number.isFinite(monthlyRentNum) || monthlyRentNum <= 0) {
-        throw new PropertySubmissionDomainError('Valid monthlyRent (> 0) is required for RENTAL publication.', 400);
-      }
-    } else {
-      if (!Number.isFinite(askingPriceNum) || askingPriceNum <= 0) {
-        throw new PropertySubmissionDomainError('Valid askingPrice (> 0) is required for RESALE publication.', 400);
-      }
-    }
-
-    const bedroomCountVal: number | null = isPlot
-      ? null
-      : Number.isInteger(Number(detailsObj.bedroomCount ?? detailsObj.bedrooms)) &&
-        Number(detailsObj.bedroomCount ?? detailsObj.bedrooms) > 0
-      ? Number(detailsObj.bedroomCount ?? detailsObj.bedrooms)
-      : 1;
-
-    const configurationVal: string | null = isPlot
-      ? null
-      : typeof detailsObj.configuration === 'string' && detailsObj.configuration.trim().length > 0
-      ? detailsObj.configuration.trim()
-      : `${bedroomCountVal} BHK`;
-
-    const furnishingVal = normalizeFurnishingForListing(detailsObj.furnishing, rawPropertyType);
-    const floorCategoryVal = normalizeFloorCategoryForListing(detailsObj.floorCategory, rawPropertyType);
-    const facingVal = normalizeFacingForListing(detailsObj.facing);
-    const possessionVal = normalizePossessionForListing(detailsObj.possession);
-
-    const listingPartyType: 'OWNER' | 'LISTING_PARTNER' =
-      subData.listingSource === 'PARTNER' ? 'LISTING_PARTNER' : 'OWNER';
-    const listingPartyDisplayName =
-      listingPartyType === 'LISTING_PARTNER' ? 'Listing Partner' : 'Owner Listed';
-
-    const customLocalityDisplay =
-      typeof locationObj.customLocalityDisplay === 'string' && locationObj.customLocalityDisplay.trim()
-        ? locationObj.customLocalityDisplay.trim()
-        : typeof locationObj.locality === 'string' && locationObj.locality.trim()
-        ? locationObj.locality.trim()
-        : null;
-    const customProjectDisplay =
-      typeof locationObj.customProjectDisplay === 'string' && locationObj.customProjectDisplay.trim()
-        ? locationObj.customProjectDisplay.trim()
-        : !locationObj.projectId &&
-          typeof locationObj.projectName === 'string' &&
-          locationObj.projectName.trim()
-        ? locationObj.projectName.trim()
-        : null;
-
-    const projectIdVal =
-      typeof locationObj.projectId === 'string' && locationObj.projectId.trim()
-        ? locationObj.projectId.trim()
-        : null;
-    const locationIdVal =
-      typeof locationObj.locationId === 'string' && locationObj.locationId.trim()
-        ? locationObj.locationId.trim()
-        : null;
-
-    const coarsenedLat = coarsenPublicCoordinate(locationObj.latitude);
-    const coarsenedLng = coarsenPublicCoordinate(locationObj.longitude);
-
+    const backend = this.resolvePersistenceBackend();
     const now = new Date();
     const reviewId = `rev_${uuidv4()}`;
     const eventType = options?.overrideReason ? 'OVERRIDE' : 'PUBLISHED';
-    const backend = this.resolvePersistenceBackend();
 
-    let createdOrUpdatedListingId =
-      listingPurpose === 'RENTAL' ? subData.rentalListingId || null : subData.resaleListingId || null;
-    let finalSlug = '';
+    const executeMemoryPublish = async () => {
+      return await withMemorySubmissionLock(submissionId, async () => {
+        const sub = memorySubmissions.get(submissionId);
+        if (!sub) {
+          throw new PropertySubmissionDomainError('Property submission not found.', 404);
+        }
 
-    const submitterName = detail.submitter?.name || effectivePayload.submitterName || null;
-    const submitterPhone = detail.submitter?.phone || effectivePayload.submitterPhone || null;
-    const submitterEmail = detail.submitter?.email || effectivePayload.submitterEmail || null;
+        const currentStatus = sub.submissionStatus;
+        const existingLinkedId =
+          sub.listingType === 'RENTAL' ? sub.rentalListingId ?? null : sub.resaleListingId ?? null;
 
-    if (backend.mode === 'memory') {
-      const sub = memorySubmissions.get(submissionId)!;
-      if (!createdOrUpdatedListingId) {
-        createdOrUpdatedListingId = `list_${uuidv4()}`;
-      }
+        // Idempotent publish: already published and linked -> return cleanly without overwriting listing
+        if (currentStatus === 'PUBLISHED' && existingLinkedId) {
+          const existingListing =
+            sub.listingType === 'RENTAL'
+              ? await rentalListingRepository.findById(existingLinkedId)
+              : await resaleListingRepository.findById(existingLinkedId);
+          return {
+            success: true,
+            submissionStatus: 'PUBLISHED' as const,
+            listingId: existingLinkedId,
+            slug: existingListing?.slug ?? '',
+            idempotent: true,
+          };
+        }
 
-      const existingSlug =
-        listingPurpose === 'RENTAL'
-          ? (await rentalListingRepository.findById(createdOrUpdatedListingId))?.slug
-          : (await resaleListingRepository.findById(createdOrUpdatedListingId))?.slug;
+        // Non-destructive reactivation if an override targets PUBLISHED for an already-linked listing
+        if (options?.skipApprovedCheckForOverride && existingLinkedId) {
+          return {
+            __delegateReactivate: true as const,
+          };
+        }
 
-      finalSlug =
-        existingSlug ||
-        (await generateNewListingSlug({
-          projectName: customProjectDisplay || locationObj.projectName || null,
-          locationName: customLocalityDisplay || locationObj.locality || locationObj.city || null,
-          bedroomCount: bedroomCountVal,
-          propertyType: rawPropertyType,
-          plotArea: isPlot ? plotAreaNum : null,
-          listingType: listingPurpose === 'RENTAL' ? 'rental' : 'resale',
+        if (!options?.skipApprovedCheckForOverride && currentStatus !== 'APPROVED') {
+          throw new PropertySubmissionDomainError(
+            `Cannot publish submission in status '${currentStatus}'. Must be APPROVED first.`,
+            409
+          );
+        }
+
+        if (!options?.skipApprovedCheckForOverride && !sub.contactConfirmed) {
+          throw new PropertySubmissionDomainError(
+            'Cannot publish submission until direct contact with the owner/partner is confirmed (contactConfirmed).',
+            400
+          );
+        }
+
+        const mediaList = await this.listSubmissionMedia(submissionId, sub.submitterCustomerId);
+        if (mediaList.length < 3) {
+          throw new PropertySubmissionDomainError('Minimum 3 photographs are required for publication.', 400);
+        }
+        if (mediaList.length > 15) {
+          throw new PropertySubmissionDomainError('Maximum 15 photographs are permitted.', 400);
+        }
+
+        const reviewList = memoryReviews.get(submissionId) || [];
+        const [initialAmenities, allFurnishingItems] = await Promise.all([
+          amenityRepository.findAll(),
+          furnishingRepository.listCatalogueItems({ activeOnly: false }),
+        ]);
+
+        let allAmenities = initialAmenities;
+        const effectiveMergedPayload = resolveEffectiveSubmissionPayload({
+          payload: sub.payload,
+          originalPayload: sub.originalPayload,
+          curatedPayload: sub.curatedPayload,
+          reviews: reviewList,
+        }).effectivePayload;
+        const requestedAmenitySlugs = Array.isArray((effectiveMergedPayload?.details as any)?.amenities)
+          ? ((effectiveMergedPayload?.details as any).amenities as unknown[])
+          : [];
+        if (requestedAmenitySlugs.length > 0) {
+          const { AUTHORITATIVE_MASTER_AMENITY_BY_SLUG } = await import(
+            '../amenities/masterAmenityCatalogue'
+          );
+          const { getEquivalentAmenitySlugs } = await import('../amenities/amenityTaxonomy');
+          const existingBySlug = new Set(allAmenities.map((a) => a.slug.toLowerCase()));
+          let seededAny = false;
+          for (const rawSlug of requestedAmenitySlugs) {
+            if (typeof rawSlug !== 'string' || !rawSlug.trim()) continue;
+            const slug = rawSlug.trim().toLowerCase();
+            const equivalents = getEquivalentAmenitySlugs(slug);
+            if (slug === 'security-cctv') equivalents.push('cctv-surveillance');
+            if (equivalents.some((eq) => existingBySlug.has(eq.toLowerCase()))) continue;
+
+            const masterEntry =
+              AUTHORITATIVE_MASTER_AMENITY_BY_SLUG.get(slug) ||
+              equivalents
+                .map((eq) => AUTHORITATIVE_MASTER_AMENITY_BY_SLUG.get(eq))
+                .find((item) => Boolean(item));
+            if (masterEntry && !existingBySlug.has(masterEntry.slug.toLowerCase())) {
+              await amenityRepository.create({
+                name: masterEntry.name,
+                slug: masterEntry.slug,
+                category: masterEntry.category,
+                icon: masterEntry.icon,
+              });
+              existingBySlug.add(masterEntry.slug.toLowerCase());
+              seededAny = true;
+            }
+          }
+          if (seededAny) {
+            allAmenities = await amenityRepository.findAll();
+          }
+        }
+
+        let mapped;
+        try {
+          mapped = await mapSubmissionToListingInput({
+            submission: sub,
+            mediaAssets: mediaList,
+            reviews: reviewList,
+            availableAmenities: allAmenities.map((a) => ({
+              id: a.id,
+              name: a.name,
+              slug: a.slug,
+              category: a.category,
+            })),
+            availableFurnishingItems: allFurnishingItems,
+            findProjectById: async (projId) => {
+              const p = await projectRepository.findById(projId);
+              if (!p) return null;
+              return { id: p.id, name: p.name, slug: p.slug, locationId: p.locationId };
+            },
+            findProjectConfigurationsByProjectId: async (projId) => {
+              const configs = await projectConfigurationRepository.findByProjectId(projId);
+              return configs.map((c) => ({ id: c.id }));
+            },
+            findLocationById: async (locId) => {
+              const loc = await locationRepository.findById(locId);
+              if (!loc) return null;
+              return { id: loc.id, name: loc.name, slug: loc.slug, type: loc.type };
+            },
+            actor: { id: staffId, role: actorRole },
+            customLocalityException: options?.customLocalityException ?? null,
+          });
+        } catch (err) {
+          if (err instanceof SubmissionMappingError) {
+            throw new PropertySubmissionDomainError(
+              err.message,
+              err.statusCode,
+              (err.details?.fieldErrors as Record<string, string> | undefined) ?? undefined
+            );
+          }
+          throw err;
+        }
+
+        const createdListingId = `list_${uuidv4()}`;
+        const finalSlug = await generateNewListingSlug({
+          projectName: mapped.projectNameForSlug || mapped.customProjectDisplay,
+          locationName: mapped.locationNameForSlug || mapped.customLocalityDisplay,
+          bedroomCount: mapped.bedroomCount,
+          propertyType: mapped.propertyType,
+          typology: mapped.typology,
+          plotArea: mapped.propertyType === 'PLOT' ? mapped.plotArea : null,
+          listingType: mapped.listingType === 'RENTAL' ? 'rental' : 'resale',
           checkExists: async (candidateSlug) => {
-            if (listingPurpose === 'RENTAL') {
+            if (mapped.listingType === 'RENTAL') {
               return Boolean(await rentalListingRepository.findBySlug(candidateSlug));
             }
             return Boolean(await resaleListingRepository.findBySlug(candidateSlug));
           },
+        });
+
+        const submitter = await customerRepository.findById(sub.submitterCustomerId).catch(() => null);
+        const effPayload = resolveEffectiveSubmissionPayload({
+          payload: sub.payload,
+          originalPayload: sub.originalPayload,
+          curatedPayload: sub.curatedPayload,
+          reviews: reviewList,
+        }).effectivePayload as Record<string, any>;
+        const submitterName = submitter?.fullName || effPayload.submitterName || null;
+        const submitterPhone = submitter?.phone || effPayload.submitterPhone || null;
+        const submitterEmail = submitter?.email || effPayload.submitterEmail || null;
+
+        const commonPrivate = {
+          listingPartyType: mapped.listingPartyType,
+          listingPartyDisplayName: mapped.listingPartyDisplayName,
+          ownerName: mapped.listingPartyType === 'OWNER' ? submitterName : null,
+          ownerPhone: mapped.listingPartyType === 'OWNER' ? submitterPhone : null,
+          ownerEmail: mapped.listingPartyType === 'OWNER' ? submitterEmail : null,
+          brokerName: mapped.listingPartyType === 'LISTING_PARTNER' ? submitterName : null,
+          brokerPhone: mapped.listingPartyType === 'LISTING_PARTNER' ? submitterPhone : null,
+          brokerEmail: mapped.listingPartyType === 'LISTING_PARTNER' ? submitterEmail : null,
+          privatePhone: submitterPhone,
+          privateEmail: submitterEmail,
+          source: `SUBMISSION:${submissionId}`,
+          lifecycleStatus: 'PUBLISHED' as const,
+          verificationStatus: 'VERIFIED' as const,
+          verifiedAt: now,
+          verifiedBy: staffId,
+        };
+
+        const structuralSpecsFields = {
+          bathroomCount: mapped.bathroomCount,
+          balconyCount: mapped.balconyCount,
+          coveredParking: mapped.coveredParking,
+          openParking: mapped.openParking,
+          propertyAgeYears: mapped.propertyAgeYears,
+          totalFloors: mapped.totalFloors,
+          isCornerPlot: mapped.isCornerPlot,
+          headline: mapped.headline,
+        };
+
+        try {
+          if (mapped.listingType === 'RENTAL') {
+            await rentalListingRepository.create({
+              id: createdListingId,
+              slug: finalSlug,
+              projectId: mapped.projectId,
+              locationId: mapped.locationId,
+              latitude: mapped.latitude,
+              longitude: mapped.longitude,
+              geometry: mapped.geometry,
+              propertyType: mapped.propertyType,
+              typology: mapped.typology,
+              projectConfigurationId: mapped.projectConfigurationId,
+              configuration: mapped.configuration,
+              bedroomCount: mapped.bedroomCount,
+              carpetArea: mapped.carpetArea,
+              builtUpArea: mapped.builtUpArea,
+              superBuiltUpArea: mapped.superBuiltUpArea,
+              plotArea: mapped.plotArea,
+              monthlyRent: mapped.monthlyRent!,
+              maintenance: mapped.maintenance,
+              securityDeposit: mapped.securityDeposit,
+              furnishing: mapped.furnishing,
+              facing: mapped.facing,
+              floorCategory: mapped.floorCategory,
+              possession: mapped.possession,
+              availabilityDate: mapped.availabilityDate,
+              leaseDuration: mapped.leaseDuration,
+              noticePeriod: mapped.noticePeriod,
+              description: mapped.description || 'Verified Great Homes rental listing.',
+              customLocalityDisplay: mapped.customLocalityDisplay,
+              customProjectDisplay: mapped.customProjectDisplay,
+              ...structuralSpecsFields,
+              ...commonPrivate,
+            } as any);
+
+            for (const m of mapped.media) {
+              await rentalListingRepository.addMedia({
+                rentalListingId: createdListingId,
+                mediaType: 'IMAGE',
+                category: m.category as any,
+                url: m.url,
+                altText: m.caption || `${mapped.propertyType} photo ${m.sortOrder + 1}`,
+                caption: m.caption,
+                sortOrder: m.sortOrder,
+                isFeatured: m.isFeatured,
+              });
+            }
+
+            for (const amenityId of mapped.amenityIds) {
+              await rentalListingRepository.associateAmenity(createdListingId, amenityId);
+            }
+
+            if (mapped.furnishings.length > 0) {
+              await furnishingRepository.replaceListingFurnishings(
+                'RENTAL',
+                createdListingId,
+                mapped.furnishings
+              );
+            }
+          } else {
+            await resaleListingRepository.create({
+              id: createdListingId,
+              slug: finalSlug,
+              projectId: mapped.projectId,
+              locationId: mapped.locationId,
+              latitude: mapped.latitude,
+              longitude: mapped.longitude,
+              geometry: mapped.geometry,
+              propertyType: mapped.propertyType,
+              typology: mapped.typology,
+              projectConfigurationId: mapped.projectConfigurationId,
+              configuration: mapped.configuration,
+              bedroomCount: mapped.bedroomCount,
+              carpetArea: mapped.carpetArea,
+              builtUpArea: mapped.builtUpArea,
+              superBuiltUpArea: mapped.superBuiltUpArea,
+              plotArea: mapped.plotArea,
+              askingPrice: mapped.askingPrice!,
+              furnishing: mapped.furnishing,
+              facing: mapped.facing,
+              floorCategory: mapped.floorCategory,
+              possession: mapped.possession,
+              possessionDate: mapped.possessionDate,
+              description: mapped.description || 'Verified Great Homes resale listing.',
+              customLocalityDisplay: mapped.customLocalityDisplay,
+              customProjectDisplay: mapped.customProjectDisplay,
+              ...structuralSpecsFields,
+              ...commonPrivate,
+            } as any);
+
+            for (const m of mapped.media) {
+              await resaleListingRepository.addMedia({
+                resaleListingId: createdListingId,
+                mediaType: 'IMAGE',
+                category: m.category as any,
+                url: m.url,
+                altText: m.caption || `${mapped.propertyType} photo ${m.sortOrder + 1}`,
+                caption: m.caption,
+                sortOrder: m.sortOrder,
+                isFeatured: m.isFeatured,
+              });
+            }
+
+            for (const amenityId of mapped.amenityIds) {
+              await resaleListingRepository.associateAmenity(createdListingId, amenityId);
+            }
+
+            if (mapped.furnishings.length > 0) {
+              await furnishingRepository.replaceListingFurnishings(
+                'RESALE',
+                createdListingId,
+                mapped.furnishings
+              );
+            }
+          }
+        } catch (persistErr) {
+          // Roll back any newly inserted in-memory listing so partial publishes never persist
+          try {
+            if (mapped.listingType === 'RENTAL') {
+              await rentalListingRepository.delete(createdListingId);
+            } else {
+              await resaleListingRepository.delete(createdListingId);
+            }
+          } catch {
+            // Best-effort compensating rollback in memory mode
+          }
+          throw persistErr;
+        }
+
+        memorySubmissions.set(submissionId, {
+          ...sub,
+          submissionStatus: 'PUBLISHED',
+          resaleListingId: mapped.listingType === 'RESALE' ? createdListingId : sub.resaleListingId,
+          rentalListingId: mapped.listingType === 'RENTAL' ? createdListingId : sub.rentalListingId,
+          publishedAt: sub.publishedAt ?? now,
+          publishedByStaffId: sub.publishedByStaffId ?? staffId,
+          overrideReason: options?.overrideReason ?? sub.overrideReason ?? null,
+          overrideByStaffId: options?.overrideReason ? staffId : sub.overrideByStaffId ?? null,
+          overrideAt: options?.overrideReason ? now : sub.overrideAt ?? null,
+          version: (typeof sub.version === 'number' ? sub.version : 1) + 1,
+          updatedAt: now,
+        });
+
+        const publishMetadata: Record<string, unknown> = {
+          listingId: createdListingId,
+          slug: finalSlug,
+          bathroomCountProvenance: mapped.bathroomCountProvenance,
+          furnishingItemsPersisted: mapped.furnishings.length,
+          ...(mapped.warnings.length > 0 ? { warnings: mapped.warnings } : {}),
+          ...(mapped.deferredAuditMetadata ? { deferredStructuralSpecs: mapped.deferredAuditMetadata } : {}),
+          ...(mapped.customLocalityExceptionAudit
+            ? { customLocalityException: mapped.customLocalityExceptionAudit }
+            : {}),
+        };
+
+        const revs = memoryReviews.get(submissionId) || [];
+        revs.push({
+          id: reviewId,
+          submissionId,
+          staffUserId: staffId,
+          eventType,
+          previousStatus: currentStatus,
+          newStatus: 'PUBLISHED',
+          submitterFeedback: options?.overrideReason || null,
+          internalNote: options?.overrideReason
+            ? `SUPER_ADMIN override publication: ${options.overrideReason}`
+            : null,
+          metadata: publishMetadata,
+          createdAt: now,
+        });
+        memoryReviews.set(submissionId, revs);
+
+        return {
+          success: true,
+          submissionStatus: 'PUBLISHED' as const,
+          listingId: createdListingId,
+          slug: finalSlug,
+          listingType: mapped.listingType,
+          previousStatus: currentStatus,
+          submitterCustomerId: sub.submitterCustomerId,
+          publishMetadata,
+          customLocalityExceptionAudit: mapped.customLocalityExceptionAudit,
+          idempotent: false,
+        };
+      });
+    };
+
+    if (backend.mode === 'memory') {
+      const memResult = await executeMemoryPublish();
+      if ('__delegateReactivate' in memResult && memResult.__delegateReactivate) {
+        return await this.reactivateListing(submissionId, staffId, actorRole, {
+          skipDeactivatedCheckForOverride: true,
+          overrideReason: options?.overrideReason ?? null,
+          legacyCarpetAreaException: options?.legacyCarpetAreaException ?? null,
+        });
+      }
+      if (memResult.idempotent) {
+        return {
+          success: true,
+          submissionStatus: 'PUBLISHED',
+          listingId: memResult.listingId,
+          slug: memResult.slug,
+          idempotent: true,
+        };
+      }
+
+      resaleListingService.invalidatePublishedCache();
+      rentalListingService.invalidatePublishedCache();
+      safeRevalidateListingPaths([
+        '/',
+        '/buy',
+        '/rent',
+        '/locations',
+        memResult.listingType === 'RENTAL' ? `/rent/${memResult.slug}` : `/buy/${memResult.slug}`,
+      ]);
+
+      await safeAuditRecord(
+        staffId,
+        actorRole,
+        options?.overrideReason ? 'OVERRIDE' : 'PUBLISH',
+        submissionId,
+        memResult.slug || submissionId,
+        { status: memResult.previousStatus },
+        { status: 'PUBLISHED', listingId: memResult.listingId, slug: memResult.slug },
+        {
+          ...(options?.overrideReason ? { overrideReason: options.overrideReason } : {}),
+          ...(memResult.publishMetadata || {}),
+        }
+      );
+
+      if (memResult.customLocalityExceptionAudit) {
+        await safeAuditRecord(
+          staffId,
+          actorRole,
+          'OVERRIDE',
+          submissionId,
+          memResult.listingId,
+          null,
+          memResult.customLocalityExceptionAudit,
+          { exceptionType: 'CUSTOM_LOCALITY_EXCEPTION' }
+        );
+      }
+
+      await safeCreateNotification({
+        customerId: memResult.submitterCustomerId!,
+        type: 'SUBMISSION_PUBLISHED',
+        title: 'Your Property Listing Is Live',
+        message: 'Great Homes has published your verified property onto the public catalog.',
+        resourceId: submissionId,
+        dedupKey: `sub_published_${submissionId}_${memResult.listingId}`,
+        metadata: {
+          submissionId,
+          listingId: memResult.listingId,
+          slug: memResult.slug,
+          status: 'PUBLISHED',
+        },
+      });
+
+      return {
+        success: true,
+        submissionStatus: 'PUBLISHED',
+        listingId: memResult.listingId,
+        slug: memResult.slug,
+        idempotent: false,
+      };
+    }
+
+    // PostgreSQL transactional path with SELECT ... FOR UPDATE row lock
+    const pgOutcome = await this.runWithPersistenceGuard(async () => {
+      return await backend.db.transaction(async (tx) => {
+        // Lock the submission row to serialize concurrent publish attempts
+        await tx.execute(
+          sql`SELECT id FROM property_submissions WHERE id = ${submissionId} FOR UPDATE`
+        );
+
+        const [subData] = await this.dbSelectSubmissions(
+          tx,
+          eq(propertySubmissions.id, submissionId)
+        );
+        if (!subData) {
+          throw new PropertySubmissionDomainError('Property submission not found.', 404);
+        }
+
+        const currentStatus = subData.submissionStatus;
+        const existingLinkedId =
+          subData.listingType === 'RENTAL'
+            ? subData.rentalListingId ?? null
+            : subData.resaleListingId ?? null;
+
+        // Idempotent publish: already published and linked -> return cleanly without overwriting listing
+        if (currentStatus === 'PUBLISHED' && existingLinkedId) {
+          let existingSlug = '';
+          if (subData.listingType === 'RENTAL') {
+            const [row] = await tx
+              .select({ slug: rentalListings.slug })
+              .from(rentalListings)
+              .where(eq(rentalListings.id, existingLinkedId))
+              .limit(1);
+            existingSlug = row?.slug ?? '';
+          } else {
+            const [row] = await tx
+              .select({ slug: resaleListings.slug })
+              .from(resaleListings)
+              .where(eq(resaleListings.id, existingLinkedId))
+              .limit(1);
+            existingSlug = row?.slug ?? '';
+          }
+          return {
+            idempotent: true as const,
+            listingId: existingLinkedId,
+            slug: existingSlug,
+          };
+        }
+
+        // Non-destructive reactivation if an override targets PUBLISHED for an already-linked listing
+        if (options?.skipApprovedCheckForOverride && existingLinkedId) {
+          return {
+            __delegateReactivate: true as const,
+          };
+        }
+
+        if (!options?.skipApprovedCheckForOverride && currentStatus !== 'APPROVED') {
+          throw new PropertySubmissionDomainError(
+            `Cannot publish submission in status '${currentStatus}'. Must be APPROVED first.`,
+            409
+          );
+        }
+
+        if (!options?.skipApprovedCheckForOverride && !subData.contactConfirmed) {
+          throw new PropertySubmissionDomainError(
+            'Cannot publish submission until direct contact with the owner/partner is confirmed (contactConfirmed).',
+            400
+          );
+        }
+
+        const txCaps = await this.getSchemaCapabilities(tx);
+
+        const [mediaRows, reviewRows, allAmenities, allFurnishingRows, submitterRows] =
+          await Promise.all([
+            this.dbSelectMediaAssets(
+              tx,
+              and(eq(mediaAssets.entityType, 'SUBMISSION'), eq(mediaAssets.entityId, submissionId)),
+              [asc(mediaAssets.sortOrder), asc(mediaAssets.createdAt)]
+            ),
+            this.dbSelectReviews(tx, [submissionId]),
+            tx.select().from(amenities),
+            txCaps.hasFurnishingsTables
+              ? tx.select().from(furnishingItems)
+              : Promise.resolve([]),
+            tx
+              .select({
+                id: customers.id,
+                fullName: customers.name,
+                phone: customers.phone,
+                email: customers.email,
+              })
+              .from(customers)
+              .where(eq(customers.id, subData.submitterCustomerId))
+              .limit(1),
+          ]);
+
+        const availableFurnishingItems: FurnishingItem[] = allFurnishingRows.map((row: any) => ({
+          id: row.id,
+          name: row.name,
+          slug: row.slug,
+          category: row.category as FurnishingCategory,
+          defaultUnit: row.defaultUnit as FurnishingUnit,
+          allowedUnits: Array.isArray(row.allowedUnits)
+            ? (row.allowedUnits as FurnishingUnit[])
+            : [row.defaultUnit as FurnishingUnit],
+          icon: row.icon,
+          description: row.description ?? null,
+          sortOrder: typeof row.sortOrder === 'number' ? row.sortOrder : 0,
+          isActive: Boolean(row.isActive),
+          createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
+          updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt),
         }));
 
-      const commonPrivate = {
-        listingPartyType,
-        listingPartyDisplayName,
-        ownerName: listingPartyType === 'OWNER' ? submitterName : null,
-        ownerPhone: listingPartyType === 'OWNER' ? submitterPhone : null,
-        ownerEmail: listingPartyType === 'OWNER' ? submitterEmail : null,
-        brokerName: listingPartyType === 'LISTING_PARTNER' ? submitterName : null,
-        brokerPhone: listingPartyType === 'LISTING_PARTNER' ? submitterPhone : null,
-        brokerEmail: listingPartyType === 'LISTING_PARTNER' ? submitterEmail : null,
-        privatePhone: submitterPhone,
-        privateEmail: submitterEmail,
-        source: `SUBMISSION:${submissionId}`,
-        lifecycleStatus: 'PUBLISHED' as const,
-        verificationStatus: 'VERIFIED' as const,
-        verifiedAt: now,
-        verifiedBy: staffId,
-      };
-
-      const rawAmenityRefs = Array.isArray(detailsObj.amenities)
-        ? detailsObj.amenities.map((x: unknown) => String(x).trim()).filter(Boolean)
-        : [];
-      const resolvedAmenityIds: string[] = [];
-      for (const ref of rawAmenityRefs) {
-        const slugCandidate = ref
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-+|-+$/g, '');
-        let found =
-          (await amenityRepository.findBySlug(slugCandidate)) ||
-          (await amenityRepository.findBySlug(ref)) ||
-          (await amenityRepository.findByIds([ref]))[0] ||
-          null;
-        if (!found) {
-          found = await amenityRepository.create({
-            name: ref,
-            slug: slugCandidate || `amenity-${uuidv4().slice(0, 8)}`,
-            category: 'LIFESTYLE',
-            icon: null,
-          });
+        const mediaList = mediaRows.map(mapDbRowToSubmissionMediaRecord);
+        if (mediaList.length < 3) {
+          throw new PropertySubmissionDomainError('Minimum 3 photographs are required for publication.', 400);
         }
-        resolvedAmenityIds.push(found.id);
-      }
-
-      if (listingPurpose === 'RENTAL') {
-        const existingRental = await rentalListingRepository.findById(createdOrUpdatedListingId);
-        const rentalPayload: any = {
-          id: createdOrUpdatedListingId,
-          slug: finalSlug,
-          projectId: projectIdVal,
-          locationId: locationIdVal,
-          latitude: coarsenedLat,
-          longitude: coarsenedLng,
-          propertyType: rawPropertyType,
-          configuration: configurationVal,
-          bedroomCount: bedroomCountVal,
-          carpetArea: !isPlot && carpetAreaNum > 0 ? carpetAreaNum : null,
-          builtUpArea: !isPlot && builtUpAreaNum > 0 ? builtUpAreaNum : null,
-          superBuiltUpArea: !isPlot && superBuiltUpAreaNum > 0 ? superBuiltUpAreaNum : null,
-          plotArea: isPlot || (isHouse && plotAreaNum > 0) ? Number(plotAreaNum.toFixed(2)) : null,
-          monthlyRent: monthlyRentNum,
-          maintenance: Number(detailsObj.maintenance ?? 0) > 0 ? Number(detailsObj.maintenance) : null,
-          securityDeposit:
-            Number(detailsObj.securityDeposit ?? 0) >= 0 && detailsObj.securityDeposit !== undefined
-              ? Number(detailsObj.securityDeposit)
-              : null,
-          furnishing: furnishingVal,
-          facing: facingVal,
-          floorCategory: floorCategoryVal,
-          possession: possessionVal,
-          availabilityDate: detailsObj.availabilityDate ? new Date(detailsObj.availabilityDate) : null,
-          leaseDuration: detailsObj.leaseDuration || null,
-          noticePeriod: detailsObj.noticePeriod || null,
-          description: detailsObj.description || 'Verified Great Homes rental listing.',
-          customLocalityDisplay,
-          customProjectDisplay,
-          ...commonPrivate,
-        };
-        if (existingRental) {
-          await rentalListingRepository.update(createdOrUpdatedListingId, rentalPayload);
-        } else {
-          await rentalListingRepository.create(rentalPayload);
+        if (mediaList.length > 15) {
+          throw new PropertySubmissionDomainError('Maximum 15 photographs are permitted.', 400);
         }
 
-        const oldMedia = await rentalListingRepository.findMediaByListingId(createdOrUpdatedListingId);
-        for (const om of oldMedia) {
-          await rentalListingRepository.removeMedia(om.id);
-        }
-        for (let idx = 0; idx < mediaList.length; idx++) {
-          const m = mediaList[idx];
-          await rentalListingRepository.addMedia({
-            rentalListingId: createdOrUpdatedListingId,
-            mediaType: 'IMAGE',
-            category: this.mapListingMediaCategory(m.category) as any,
-            url: m.watermarkedUrl || m.url,
-            altText: m.caption || `${rawPropertyType} photo ${idx + 1}`,
-            caption: m.caption ?? null,
-            sortOrder: m.sortOrder ?? idx,
-            isFeatured: Boolean(m.isFeatured || idx === 0),
-          });
-        }
-
-        const oldAmenities = await rentalListingRepository.findAmenitiesByListingId(createdOrUpdatedListingId);
-        for (const oa of oldAmenities) {
-          await rentalListingRepository.removeAmenity(createdOrUpdatedListingId, oa.id);
-        }
-        for (const amenityId of resolvedAmenityIds) {
-          await rentalListingRepository.associateAmenity(createdOrUpdatedListingId, amenityId);
-        }
-      } else {
-        const existingResale = await resaleListingRepository.findById(createdOrUpdatedListingId);
-        const resalePayload: any = {
-          id: createdOrUpdatedListingId,
-          slug: finalSlug,
-          projectId: projectIdVal,
-          locationId: locationIdVal,
-          latitude: coarsenedLat,
-          longitude: coarsenedLng,
-          propertyType: rawPropertyType,
-          configuration: configurationVal,
-          bedroomCount: bedroomCountVal,
-          carpetArea: !isPlot && carpetAreaNum > 0 ? carpetAreaNum : null,
-          builtUpArea: !isPlot && builtUpAreaNum > 0 ? builtUpAreaNum : null,
-          superBuiltUpArea: !isPlot && superBuiltUpAreaNum > 0 ? superBuiltUpAreaNum : null,
-          plotArea: isPlot || (isHouse && plotAreaNum > 0) ? Number(plotAreaNum.toFixed(2)) : null,
-          askingPrice: askingPriceNum,
-          furnishing: furnishingVal,
-          facing: facingVal,
-          floorCategory: floorCategoryVal,
-          possession: possessionVal,
-          possessionDate: detailsObj.possessionDate ? new Date(detailsObj.possessionDate) : null,
-          description: detailsObj.description || 'Verified Great Homes resale listing.',
-          customLocalityDisplay,
-          customProjectDisplay,
-          ...commonPrivate,
-        };
-        if (existingResale) {
-          await resaleListingRepository.update(createdOrUpdatedListingId, resalePayload);
-        } else {
-          await resaleListingRepository.create(resalePayload);
-        }
-
-        const oldMedia = await resaleListingRepository.findMediaByListingId(createdOrUpdatedListingId);
-        for (const om of oldMedia) {
-          await resaleListingRepository.removeMedia(om.id);
-        }
-        for (let idx = 0; idx < mediaList.length; idx++) {
-          const m = mediaList[idx];
-          await resaleListingRepository.addMedia({
-            resaleListingId: createdOrUpdatedListingId,
-            mediaType: 'IMAGE',
-            category: this.mapListingMediaCategory(m.category) as any,
-            url: m.watermarkedUrl || m.url,
-            altText: m.caption || `${rawPropertyType} photo ${idx + 1}`,
-            caption: m.caption ?? null,
-            sortOrder: m.sortOrder ?? idx,
-            isFeatured: Boolean(m.isFeatured || idx === 0),
-          });
-        }
-
-        const oldAmenities = await resaleListingRepository.findAmenitiesByListingId(createdOrUpdatedListingId);
-        for (const oa of oldAmenities) {
-          await resaleListingRepository.removeAmenity(createdOrUpdatedListingId, oa.id);
-        }
-        for (const amenityId of resolvedAmenityIds) {
-          await resaleListingRepository.associateAmenity(createdOrUpdatedListingId, amenityId);
-        }
-      }
-
-      memorySubmissions.set(submissionId, {
-        ...sub,
-        submissionStatus: 'PUBLISHED',
-        resaleListingId: listingPurpose === 'RESALE' ? createdOrUpdatedListingId : sub.resaleListingId,
-        rentalListingId: listingPurpose === 'RENTAL' ? createdOrUpdatedListingId : sub.rentalListingId,
-        publishedAt: sub.publishedAt ?? now,
-        publishedByStaffId: sub.publishedByStaffId ?? staffId,
-        overrideReason: options?.overrideReason ?? sub.overrideReason ?? null,
-        overrideByStaffId: options?.overrideReason ? staffId : sub.overrideByStaffId ?? null,
-        overrideAt: options?.overrideReason ? now : sub.overrideAt ?? null,
-        version: (typeof sub.version === 'number' ? sub.version : 1) + 1,
-        updatedAt: now,
-      });
-
-      const revs = memoryReviews.get(submissionId) || [];
-      revs.push({
-        id: reviewId,
-        submissionId,
-        staffUserId: staffId,
-        eventType,
-        previousStatus: currentStatus,
-        newStatus: 'PUBLISHED',
-        submitterFeedback: options?.overrideReason || null,
-        internalNote: options?.overrideReason
-          ? `SUPER_ADMIN override publication: ${options.overrideReason}`
-          : null,
-        createdAt: now,
-      });
-      memoryReviews.set(submissionId, revs);
-    } else {
-      await this.runWithPersistenceGuard(async () => {
-        await backend.db.transaction(async (tx) => {
-          const [projRow] = projectIdVal
-            ? await tx
+        let mapped;
+        try {
+          mapped = await mapSubmissionToListingInput({
+            submission: subData,
+            mediaAssets: mediaList,
+            reviews: reviewRows,
+            availableAmenities: allAmenities.map((a) => ({
+              id: a.id,
+              name: a.name,
+              slug: a.slug,
+              category: a.category,
+            })),
+            availableFurnishingItems,
+            findProjectById: async (projId) => {
+              const [p] = await tx
                 .select({
                   id: projects.id,
                   name: projects.name,
@@ -5702,418 +7631,418 @@ export class PropertySubmissionRepository {
                   locationId: projects.locationId,
                 })
                 .from(projects)
-                .where(eq(projects.id, projectIdVal))
-                .limit(1)
-            : [];
-
-          const effectiveLocationId = locationIdVal || projRow?.locationId || null;
-          const [locRow] = effectiveLocationId
-            ? await tx
+                .where(eq(projects.id, projId))
+                .limit(1);
+              return p ?? null;
+            },
+            findProjectConfigurationsByProjectId: async (projId) => {
+              const rows = await tx
+                .select({ id: projectConfigurations.id })
+                .from(projectConfigurations)
+                .where(eq(projectConfigurations.projectId, projId));
+              return rows;
+            },
+            findLocationById: async (locId) => {
+              const [l] = await tx
                 .select({
                   id: locations.id,
                   name: locations.name,
                   slug: locations.slug,
+                  type: locations.type,
                 })
                 .from(locations)
-                .where(eq(locations.id, effectiveLocationId))
-                .limit(1)
-            : [];
-
-          if (!createdOrUpdatedListingId) {
-            createdOrUpdatedListingId = `list_${uuidv4()}`;
+                .where(eq(locations.id, locId))
+                .limit(1);
+              return l ?? null;
+            },
+            actor: { id: staffId, role: actorRole },
+            customLocalityException: options?.customLocalityException ?? null,
+          });
+        } catch (err) {
+          if (err instanceof SubmissionMappingError) {
+            throw new PropertySubmissionDomainError(
+              err.message,
+              err.statusCode,
+              (err.details?.fieldErrors as Record<string, string> | undefined) ?? undefined
+            );
           }
+          throw err;
+        }
 
-          const txCaps = await this.getSchemaCapabilities(tx);
+        if (mapped.furnishings.length > 0 && !txCaps.hasFurnishingsTables) {
+          throw new PropertySubmissionDomainError(
+            'Cannot publish item-level furnishings because furnishings inventory tables are not available in the connected database.',
+            500
+          );
+        }
 
-          if (listingPurpose === 'RENTAL') {
-            const [existingRow] = await tx
-              .select({ id: rentalListings.id, slug: rentalListings.slug })
-              .from(rentalListings)
-              .where(eq(rentalListings.id, createdOrUpdatedListingId))
-              .limit(1);
+        const createdListingId = `list_${uuidv4()}`;
 
-            finalSlug =
-              existingRow?.slug ||
-              (await generateNewListingSlug({
-                projectName: projRow?.name || customProjectDisplay || locationObj.projectName || null,
-                projectSlug: projRow?.slug || null,
-                locationName: locRow?.name || customLocalityDisplay || locationObj.locality || null,
-                locationSlug: locRow?.slug || null,
-                bedroomCount: bedroomCountVal,
-                propertyType: rawPropertyType,
-                plotArea: isPlot ? plotAreaNum : null,
-                listingType: 'rental',
-                checkExists: async (candidateSlug) => {
-                  const [found] = await tx
-                    .select({ id: rentalListings.id })
-                    .from(rentalListings)
-                    .where(sql`LOWER(BTRIM(${rentalListings.slug})) = LOWER(${candidateSlug})`)
-                    .limit(1);
-                  return Boolean(found);
-                },
-              }));
+        // Fetch slugs for slug generator only (NEVER copied into listing.locationId!)
+        const [projSlugRow] = mapped.projectId
+          ? await tx
+              .select({ slug: projects.slug })
+              .from(projects)
+              .where(eq(projects.id, mapped.projectId))
+              .limit(1)
+          : [];
+        const slugLocLookupId = mapped.locationId || mapped.inheritedProjectLocationId;
+        const [locSlugRow] = slugLocLookupId
+          ? await tx
+              .select({ name: locations.name, slug: locations.slug })
+              .from(locations)
+              .where(eq(locations.id, slugLocLookupId))
+              .limit(1)
+          : [];
 
-            const rentalValues: Partial<RentalListingInsertRow> = {
-              slug: finalSlug,
-              projectId: projRow?.id ?? null,
-              locationId: locRow?.id ?? null,
-              latitude: coarsenedLat !== null ? String(coarsenedLat) : null,
-              longitude: coarsenedLng !== null ? String(coarsenedLng) : null,
-              propertyType: rawPropertyType,
-              configuration: txCaps.hasExtendedListingColumns
-                ? configurationVal
-                : configurationVal || (isPlot ? 'Residential Plot' : 'Residential Unit'),
-              bedroomCount: txCaps.hasExtendedListingColumns
-                ? bedroomCountVal
-                : bedroomCountVal ?? 0,
-              carpetArea: !isPlot && carpetAreaNum > 0 ? carpetAreaNum.toFixed(2) : null,
-              builtUpArea: !isPlot && builtUpAreaNum > 0 ? builtUpAreaNum.toFixed(2) : null,
-              superBuiltUpArea: !isPlot && superBuiltUpAreaNum > 0 ? superBuiltUpAreaNum.toFixed(2) : null,
-              monthlyRent: monthlyRentNum.toFixed(2),
-              maintenance:
-                Number(detailsObj.maintenance ?? 0) > 0 ? Number(detailsObj.maintenance).toFixed(2) : null,
-              securityDeposit:
-                detailsObj.securityDeposit !== undefined &&
-                detailsObj.securityDeposit !== null &&
-                Number(detailsObj.securityDeposit) >= 0
-                  ? Number(detailsObj.securityDeposit).toFixed(2)
-                  : null,
-              furnishing: txCaps.hasExtendedListingColumns
-                ? furnishingVal
-                : furnishingVal || 'UNFURNISHED',
-              facing: facingVal,
-              floorCategory: txCaps.hasExtendedListingColumns
-                ? floorCategoryVal
-                : floorCategoryVal || 'LOW',
-              possession: possessionVal,
-              availabilityDate: detailsObj.availabilityDate ? new Date(detailsObj.availabilityDate) : null,
-              leaseDuration: detailsObj.leaseDuration || null,
-              noticePeriod: detailsObj.noticePeriod || null,
-              description: detailsObj.description || 'Verified Great Homes rental listing.',
-              listingPartyType,
-              listingPartyDisplayName,
-              ownerName: listingPartyType === 'OWNER' ? submitterName : null,
-              ownerPhone: listingPartyType === 'OWNER' ? submitterPhone : null,
-              ownerEmail: listingPartyType === 'OWNER' ? submitterEmail : null,
-              brokerName: listingPartyType === 'LISTING_PARTNER' ? submitterName : null,
-              brokerPhone: listingPartyType === 'LISTING_PARTNER' ? submitterPhone : null,
-              brokerEmail: listingPartyType === 'LISTING_PARTNER' ? submitterEmail : null,
-              privatePhone: submitterPhone,
-              privateEmail: submitterEmail,
-              source: `SUBMISSION:${submissionId}`,
-              lifecycleStatus: 'PUBLISHED',
-              verificationStatus: 'VERIFIED',
-              verifiedAt: now,
-              verifiedBy: staffId,
-              updatedAt: now,
-            };
-
-            if (txCaps.hasExtendedListingColumns) {
-              rentalValues.plotArea =
-                isPlot || (isHouse && plotAreaNum > 0) ? plotAreaNum.toFixed(2) : null;
-              rentalValues.customLocalityDisplay = customLocalityDisplay;
-              rentalValues.customProjectDisplay = customProjectDisplay;
+        const finalSlug = await generateNewListingSlug({
+          projectName: mapped.projectNameForSlug || mapped.customProjectDisplay,
+          projectSlug: projSlugRow?.slug || null,
+          locationName: locSlugRow?.name || mapped.locationNameForSlug || mapped.customLocalityDisplay,
+          locationSlug: locSlugRow?.slug || null,
+          bedroomCount: mapped.bedroomCount,
+          propertyType: mapped.propertyType,
+          typology: mapped.typology,
+          plotArea: mapped.propertyType === 'PLOT' ? mapped.plotArea : null,
+          listingType: mapped.listingType === 'RENTAL' ? 'rental' : 'resale',
+          checkExists: async (candidateSlug) => {
+            if (mapped.listingType === 'RENTAL') {
+              const [found] = await tx
+                .select({ id: rentalListings.id })
+                .from(rentalListings)
+                .where(sql`LOWER(BTRIM(${rentalListings.slug})) = LOWER(${candidateSlug})`)
+                .limit(1);
+              return Boolean(found);
             }
-
-            if (existingRow) {
-              await tx
-                .update(rentalListings)
-                .set(rentalValues as Partial<typeof rentalListings.$inferSelect>)
-                .where(eq(rentalListings.id, createdOrUpdatedListingId));
-            } else if (txCaps.hasExtendedListingColumns) {
-              const rentalInsertRow = {
-                id: createdOrUpdatedListingId,
-                ...rentalValues,
-                createdAt: now,
-              } as RentalListingInsertRow;
-              await tx.insert(rentalListings).values(rentalInsertRow);
-            } else {
-              await tx.execute(sql`
-                INSERT INTO rental_listings (
-                  id, slug, project_id, location_id, latitude, longitude,
-                  property_type, configuration, bedroom_count, carpet_area,
-                  built_up_area, super_built_up_area, monthly_rent, maintenance,
-                  security_deposit, furnishing, facing, floor_category, possession,
-                  availability_date, lease_duration, notice_period, description,
-                  listing_party_type, listing_party_display_name, owner_name,
-                  owner_phone, owner_email, broker_name, broker_phone, broker_email,
-                  private_phone, private_email, source, lifecycle_status,
-                  verification_status, verified_at, verified_by, created_at, updated_at
-                ) VALUES (
-                  ${createdOrUpdatedListingId}, ${rentalValues.slug ?? null},
-                  ${rentalValues.projectId ?? null}, ${rentalValues.locationId ?? null},
-                  ${rentalValues.latitude ?? null}, ${rentalValues.longitude ?? null},
-                  ${rentalValues.propertyType}, ${rentalValues.configuration},
-                  ${rentalValues.bedroomCount}, ${rentalValues.carpetArea ?? null},
-                  ${rentalValues.builtUpArea ?? null}, ${rentalValues.superBuiltUpArea ?? null},
-                  ${rentalValues.monthlyRent}, ${rentalValues.maintenance ?? null},
-                  ${rentalValues.securityDeposit ?? null}, ${rentalValues.furnishing},
-                  ${rentalValues.facing}, ${rentalValues.floorCategory},
-                  ${rentalValues.possession}, ${rentalValues.availabilityDate ?? null},
-                  ${rentalValues.leaseDuration ?? null}, ${rentalValues.noticePeriod ?? null},
-                  ${rentalValues.description ?? null}, ${rentalValues.listingPartyType},
-                  ${rentalValues.listingPartyDisplayName ?? null}, ${rentalValues.ownerName ?? null},
-                  ${rentalValues.ownerPhone ?? null}, ${rentalValues.ownerEmail ?? null},
-                  ${rentalValues.brokerName ?? null}, ${rentalValues.brokerPhone ?? null},
-                  ${rentalValues.brokerEmail ?? null}, ${rentalValues.privatePhone ?? null},
-                  ${rentalValues.privateEmail ?? null}, ${rentalValues.source ?? null},
-                  ${rentalValues.lifecycleStatus}, ${rentalValues.verificationStatus},
-                  ${rentalValues.verifiedAt ?? null}, ${rentalValues.verifiedBy ?? null},
-                  ${now}, ${rentalValues.updatedAt ?? now}
-                )
-              `);
-            }
-
-            await tx
-              .delete(rentalListingMedia)
-              .where(eq(rentalListingMedia.rentalListingId, createdOrUpdatedListingId));
-            if (mediaList.length > 0) {
-              await tx.insert(rentalListingMedia).values(
-                mediaList.map((m, idx) => ({
-                  id: `rlm_${uuidv4()}`,
-                  rentalListingId: createdOrUpdatedListingId!,
-                  mediaType: 'IMAGE',
-                  category: this.mapListingMediaCategory(m.category),
-                  url: m.watermarkedUrl || m.url,
-                  altText: m.caption || `${rawPropertyType} photo ${idx + 1}`,
-                  caption: m.caption ?? null,
-                  sortOrder: m.sortOrder ?? idx,
-                  isFeatured: m.isFeatured || idx === 0,
-                  createdAt: now,
-                  updatedAt: now,
-                }))
-              );
-            }
-
-            await tx
-              .delete(rentalListingAmenities)
-              .where(eq(rentalListingAmenities.rentalListingId, createdOrUpdatedListingId));
-            const rawAmenityRefs = Array.isArray(detailsObj.amenities)
-              ? detailsObj.amenities.map((x: unknown) => String(x).trim()).filter(Boolean)
-              : [];
-            if (rawAmenityRefs.length > 0) {
-              const allAmenities = await tx.select().from(amenities);
-              const matchedIds = allAmenities
-                .filter((a) => rawAmenityRefs.includes(a.id) || rawAmenityRefs.includes(a.slug))
-                .map((a) => a.id);
-              if (matchedIds.length > 0) {
-                await tx.insert(rentalListingAmenities).values(
-                  matchedIds.map((amenityId) => ({
-                    id: `rla_${uuidv4()}`,
-                    rentalListingId: createdOrUpdatedListingId!,
-                    amenityId,
-                  }))
-                );
-              }
-            }
-          } else {
-            const [existingRow] = await tx
-              .select({ id: resaleListings.id, slug: resaleListings.slug })
+            const [found] = await tx
+              .select({ id: resaleListings.id })
               .from(resaleListings)
-              .where(eq(resaleListings.id, createdOrUpdatedListingId))
+              .where(sql`LOWER(BTRIM(${resaleListings.slug})) = LOWER(${candidateSlug})`)
               .limit(1);
+            return Boolean(found);
+          },
+        });
 
-            finalSlug =
-              existingRow?.slug ||
-              (await generateNewListingSlug({
-                projectName: projRow?.name || customProjectDisplay || locationObj.projectName || null,
-                projectSlug: projRow?.slug || null,
-                locationName: locRow?.name || customLocalityDisplay || locationObj.locality || null,
-                locationSlug: locRow?.slug || null,
-                bedroomCount: bedroomCountVal,
-                propertyType: rawPropertyType,
-                plotArea: isPlot ? plotAreaNum : null,
-                listingType: 'resale',
-                checkExists: async (candidateSlug) => {
-                  const [found] = await tx
-                    .select({ id: resaleListings.id })
-                    .from(resaleListings)
-                    .where(sql`LOWER(BTRIM(${resaleListings.slug})) = LOWER(${candidateSlug})`)
-                    .limit(1);
-                  return Boolean(found);
-                },
-              }));
+        const submitter = submitterRows[0] ?? null;
+        const effPayload = resolveEffectiveSubmissionPayload({
+          payload: subData.payload,
+          originalPayload: subData.originalPayload,
+          curatedPayload: subData.curatedPayload,
+          reviews: reviewRows,
+        }).effectivePayload as Record<string, any>;
+        const submitterName = submitter?.fullName || effPayload.submitterName || null;
+        const submitterPhone = submitter?.phone || effPayload.submitterPhone || null;
+        const submitterEmail = submitter?.email || effPayload.submitterEmail || null;
 
-            const resaleValues: Partial<ResaleListingInsertRow> = {
-              slug: finalSlug,
-              projectId: projRow?.id ?? null,
-              locationId: locRow?.id ?? null,
-              latitude: coarsenedLat !== null ? String(coarsenedLat) : null,
-              longitude: coarsenedLng !== null ? String(coarsenedLng) : null,
-              propertyType: rawPropertyType,
-              configuration: txCaps.hasExtendedListingColumns
-                ? configurationVal
-                : configurationVal || (isPlot ? 'Residential Plot' : 'Residential Unit'),
-              bedroomCount: txCaps.hasExtendedListingColumns
-                ? bedroomCountVal
-                : bedroomCountVal ?? 0,
-              carpetArea: !isPlot && carpetAreaNum > 0 ? carpetAreaNum.toFixed(2) : null,
-              builtUpArea: !isPlot && builtUpAreaNum > 0 ? builtUpAreaNum.toFixed(2) : null,
-              superBuiltUpArea: !isPlot && superBuiltUpAreaNum > 0 ? superBuiltUpAreaNum.toFixed(2) : null,
-              askingPrice: askingPriceNum.toFixed(2),
-              furnishing: txCaps.hasExtendedListingColumns
-                ? furnishingVal
-                : furnishingVal || 'UNFURNISHED',
-              facing: facingVal,
-              floorCategory: txCaps.hasExtendedListingColumns
-                ? floorCategoryVal
-                : floorCategoryVal || 'LOW',
-              possession: possessionVal,
-              possessionDate: detailsObj.possessionDate ? new Date(detailsObj.possessionDate) : null,
-              description: detailsObj.description || 'Verified Great Homes resale listing.',
-              listingPartyType,
-              listingPartyDisplayName,
-              ownerName: listingPartyType === 'OWNER' ? submitterName : null,
-              ownerPhone: listingPartyType === 'OWNER' ? submitterPhone : null,
-              ownerEmail: listingPartyType === 'OWNER' ? submitterEmail : null,
-              brokerName: listingPartyType === 'LISTING_PARTNER' ? submitterName : null,
-              brokerPhone: listingPartyType === 'LISTING_PARTNER' ? submitterPhone : null,
-              brokerEmail: listingPartyType === 'LISTING_PARTNER' ? submitterEmail : null,
-              privatePhone: submitterPhone,
-              privateEmail: submitterEmail,
-              source: `SUBMISSION:${submissionId}`,
-              lifecycleStatus: 'PUBLISHED',
-              verificationStatus: 'VERIFIED',
-              verifiedAt: now,
-              verifiedBy: staffId,
-              updatedAt: now,
-            };
-
-            if (txCaps.hasExtendedListingColumns) {
-              resaleValues.plotArea =
-                isPlot || (isHouse && plotAreaNum > 0) ? plotAreaNum.toFixed(2) : null;
-              resaleValues.customLocalityDisplay = customLocalityDisplay;
-              resaleValues.customProjectDisplay = customProjectDisplay;
-            }
-
-            if (existingRow) {
-              await tx
-                .update(resaleListings)
-                .set(resaleValues as Partial<typeof resaleListings.$inferSelect>)
-                .where(eq(resaleListings.id, createdOrUpdatedListingId));
-            } else if (txCaps.hasExtendedListingColumns) {
-              const resaleInsertRow = {
-                id: createdOrUpdatedListingId,
-                ...resaleValues,
-                createdAt: now,
-              } as ResaleListingInsertRow;
-              await tx.insert(resaleListings).values(resaleInsertRow);
-            } else {
-              await tx.execute(sql`
-                INSERT INTO resale_listings (
-                  id, slug, project_id, location_id, latitude, longitude,
-                  property_type, configuration, bedroom_count, carpet_area,
-                  built_up_area, super_built_up_area, asking_price, furnishing,
-                  facing, floor_category, possession, possession_date, description,
-                  listing_party_type, listing_party_display_name, owner_name,
-                  owner_phone, owner_email, broker_name, broker_phone, broker_email,
-                  private_phone, private_email, source, lifecycle_status,
-                  verification_status, verified_at, verified_by, created_at, updated_at
-                ) VALUES (
-                  ${createdOrUpdatedListingId}, ${resaleValues.slug ?? null},
-                  ${resaleValues.projectId ?? null}, ${resaleValues.locationId ?? null},
-                  ${resaleValues.latitude ?? null}, ${resaleValues.longitude ?? null},
-                  ${resaleValues.propertyType}, ${resaleValues.configuration},
-                  ${resaleValues.bedroomCount}, ${resaleValues.carpetArea ?? null},
-                  ${resaleValues.builtUpArea ?? null}, ${resaleValues.superBuiltUpArea ?? null},
-                  ${resaleValues.askingPrice}, ${resaleValues.furnishing},
-                  ${resaleValues.facing}, ${resaleValues.floorCategory},
-                  ${resaleValues.possession}, ${resaleValues.possessionDate ?? null},
-                  ${resaleValues.description ?? null}, ${resaleValues.listingPartyType},
-                  ${resaleValues.listingPartyDisplayName ?? null}, ${resaleValues.ownerName ?? null},
-                  ${resaleValues.ownerPhone ?? null}, ${resaleValues.ownerEmail ?? null},
-                  ${resaleValues.brokerName ?? null}, ${resaleValues.brokerPhone ?? null},
-                  ${resaleValues.brokerEmail ?? null}, ${resaleValues.privatePhone ?? null},
-                  ${resaleValues.privateEmail ?? null}, ${resaleValues.source ?? null},
-                  ${resaleValues.lifecycleStatus}, ${resaleValues.verificationStatus},
-                  ${resaleValues.verifiedAt ?? null}, ${resaleValues.verifiedBy ?? null},
-                  ${now}, ${resaleValues.updatedAt ?? now}
-                )
-              `);
-            }
-
-            await tx
-              .delete(resaleListingMedia)
-              .where(eq(resaleListingMedia.resaleListingId, createdOrUpdatedListingId));
-            if (mediaList.length > 0) {
-              await tx.insert(resaleListingMedia).values(
-                mediaList.map((m, idx) => ({
-                  id: `rsm_${uuidv4()}`,
-                  resaleListingId: createdOrUpdatedListingId!,
-                  mediaType: 'IMAGE',
-                  category: this.mapListingMediaCategory(m.category),
-                  url: m.watermarkedUrl || m.url,
-                  altText: m.caption || `${rawPropertyType} photo ${idx + 1}`,
-                  caption: m.caption ?? null,
-                  sortOrder: m.sortOrder ?? idx,
-                  isFeatured: m.isFeatured || idx === 0,
-                  createdAt: now,
-                  updatedAt: now,
-                }))
-              );
-            }
-
-            await tx
-              .delete(resaleListingAmenities)
-              .where(eq(resaleListingAmenities.resaleListingId, createdOrUpdatedListingId));
-            const rawAmenityRefs = Array.isArray(detailsObj.amenities)
-              ? detailsObj.amenities.map((x: unknown) => String(x).trim()).filter(Boolean)
-              : [];
-            if (rawAmenityRefs.length > 0) {
-              const allAmenities = await tx.select().from(amenities);
-              const matchedIds = allAmenities
-                .filter((a) => rawAmenityRefs.includes(a.id) || rawAmenityRefs.includes(a.slug))
-                .map((a) => a.id);
-              if (matchedIds.length > 0) {
-                await tx.insert(resaleListingAmenities).values(
-                  matchedIds.map((amenityId) => ({
-                    id: `rsa_${uuidv4()}`,
-                    resaleListingId: createdOrUpdatedListingId!,
-                    amenityId,
-                  }))
-                );
-              }
-            }
-          }
-
-          const updateSubValues: PropertySubmissionUpdateRow = {
-            submissionStatus: 'PUBLISHED',
-            publishedAt: subData.publishedAt ?? now,
-            publishedByStaffId: subData.publishedByStaffId ?? staffId,
-            version: (typeof subData.version === 'number' ? subData.version : 1) + 1,
+        if (mapped.listingType === 'RENTAL') {
+          const rentalValues: Partial<RentalListingInsertRow> = {
+            slug: finalSlug,
+            projectId: mapped.projectId,
+            locationId: mapped.locationId,
+            latitude: mapped.latitude !== null ? String(mapped.latitude) : null,
+            longitude: mapped.longitude !== null ? String(mapped.longitude) : null,
+            geometry: mapped.geometry,
+            propertyType: mapped.propertyType,
+            configuration: mapped.configuration,
+            bedroomCount: serializeBhkForDb(mapped.bedroomCount),
+            carpetArea: mapped.carpetArea !== null ? mapped.carpetArea.toFixed(2) : null,
+            builtUpArea: mapped.builtUpArea !== null ? mapped.builtUpArea.toFixed(2) : null,
+            superBuiltUpArea:
+              mapped.superBuiltUpArea !== null ? mapped.superBuiltUpArea.toFixed(2) : null,
+            monthlyRent: mapped.monthlyRent!.toFixed(2),
+            maintenance: mapped.maintenance !== null ? mapped.maintenance.toFixed(2) : null,
+            securityDeposit:
+              mapped.securityDeposit !== null ? mapped.securityDeposit.toFixed(2) : null,
+            furnishing: mapped.furnishing,
+            facing: mapped.facing,
+            floorCategory: mapped.floorCategory,
+            possession: mapped.possession,
+            availabilityDate: mapped.availabilityDate,
+            leaseDuration: mapped.leaseDuration,
+            noticePeriod: mapped.noticePeriod,
+            description: mapped.description || 'Verified Great Homes rental listing.',
+            listingPartyType: mapped.listingPartyType,
+            listingPartyDisplayName: mapped.listingPartyDisplayName,
+            ownerName: mapped.listingPartyType === 'OWNER' ? submitterName : null,
+            ownerPhone: mapped.listingPartyType === 'OWNER' ? submitterPhone : null,
+            ownerEmail: mapped.listingPartyType === 'OWNER' ? submitterEmail : null,
+            brokerName: mapped.listingPartyType === 'LISTING_PARTNER' ? submitterName : null,
+            brokerPhone: mapped.listingPartyType === 'LISTING_PARTNER' ? submitterPhone : null,
+            brokerEmail: mapped.listingPartyType === 'LISTING_PARTNER' ? submitterEmail : null,
+            privatePhone: submitterPhone,
+            privateEmail: submitterEmail,
+            source: `SUBMISSION:${submissionId}`,
+            lifecycleStatus: 'PUBLISHED',
+            verificationStatus: 'VERIFIED',
+            verifiedAt: now,
+            verifiedBy: staffId,
             updatedAt: now,
           };
-          if (listingPurpose === 'RENTAL') {
-            updateSubValues.rentalListingId = createdOrUpdatedListingId;
-          } else {
-            updateSubValues.resaleListingId = createdOrUpdatedListingId;
+
+          if (txCaps.hasExtendedListingColumns) {
+            rentalValues.plotArea = mapped.plotArea !== null ? mapped.plotArea.toFixed(2) : null;
+            rentalValues.customLocalityDisplay = mapped.customLocalityDisplay;
+            rentalValues.customProjectDisplay = mapped.customProjectDisplay;
           }
-          if (options?.overrideReason) {
-            updateSubValues.overrideReason = options.overrideReason;
-            updateSubValues.overrideByStaffId = staffId;
-            updateSubValues.overrideAt = now;
+          if (txCaps.hasListingClassificationColumns) {
+            rentalValues.typology = mapped.typology;
+            rentalValues.projectConfigurationId = mapped.projectConfigurationId;
+          }
+          if (txCaps.hasStructuralSpecListingColumns) {
+            rentalValues.bathroomCount = mapped.bathroomCount;
+            rentalValues.balconyCount = mapped.balconyCount;
+            rentalValues.coveredParking = mapped.coveredParking;
+            rentalValues.openParking = mapped.openParking;
+            rentalValues.propertyAgeYears = mapped.propertyAgeYears;
+            rentalValues.totalFloors = mapped.totalFloors;
+            rentalValues.isCornerPlot = mapped.isCornerPlot;
+            rentalValues.headline = mapped.headline;
           }
 
-          await this.dbUpdateSubmission(tx, submissionId, updateSubValues);
-
-          const publishReview: PropertySubmissionReviewInsertRow = {
-            id: reviewId,
-            submissionId,
-            staffUserId: staffId,
-            eventType,
-            previousStatus: currentStatus,
-            newStatus: 'PUBLISHED',
-            submitterFeedback: options?.overrideReason || null,
-            internalNote: options?.overrideReason
-              ? `SUPER_ADMIN override publication: ${options.overrideReason}`
-              : null,
+          await tx.insert(rentalListings).values({
+            id: createdListingId,
+            ...rentalValues,
             createdAt: now,
+          } as RentalListingInsertRow);
+
+          if (mapped.media.length > 0) {
+            await tx.insert(rentalListingMedia).values(
+              mapped.media.map((m) => ({
+                id: `rlm_${uuidv4()}`,
+                rentalListingId: createdListingId,
+                mediaType: 'IMAGE',
+                category: m.category,
+                url: m.url,
+                altText: m.caption || `${mapped.propertyType} photo ${m.sortOrder + 1}`,
+                caption: m.caption,
+                sortOrder: m.sortOrder,
+                isFeatured: m.isFeatured,
+                createdAt: now,
+                updatedAt: now,
+              }))
+            );
+          }
+
+          if (mapped.amenityIds.length > 0) {
+            await tx.insert(rentalListingAmenities).values(
+              mapped.amenityIds.map((amenityId) => ({
+                id: `rla_${uuidv4()}`,
+                rentalListingId: createdListingId,
+                amenityId,
+              }))
+            );
+          }
+
+          if (mapped.furnishings.length > 0 && txCaps.hasFurnishingsTables) {
+            await tx.insert(rentalListingFurnishings).values(
+              mapped.furnishings.map((f) => ({
+                rentalListingId: createdListingId,
+                furnishingItemId: f.furnishingItemId,
+                quantity: f.quantity.toFixed(2),
+                unit: f.unit,
+                brand: f.brand,
+                condition: f.condition,
+                specification: f.specification,
+                internalNotes: f.internalNotes,
+                sortOrder: f.sortOrder,
+                createdAt: now,
+                updatedAt: now,
+              }))
+            );
+          }
+        } else {
+          const resaleValues: Partial<ResaleListingInsertRow> = {
+            slug: finalSlug,
+            projectId: mapped.projectId,
+            locationId: mapped.locationId,
+            latitude: mapped.latitude !== null ? String(mapped.latitude) : null,
+            longitude: mapped.longitude !== null ? String(mapped.longitude) : null,
+            geometry: mapped.geometry,
+            propertyType: mapped.propertyType,
+            configuration: mapped.configuration,
+            bedroomCount: serializeBhkForDb(mapped.bedroomCount),
+            carpetArea: mapped.carpetArea !== null ? mapped.carpetArea.toFixed(2) : null,
+            builtUpArea: mapped.builtUpArea !== null ? mapped.builtUpArea.toFixed(2) : null,
+            superBuiltUpArea:
+              mapped.superBuiltUpArea !== null ? mapped.superBuiltUpArea.toFixed(2) : null,
+            askingPrice: mapped.askingPrice!.toFixed(2),
+            furnishing: mapped.furnishing,
+            facing: mapped.facing,
+            floorCategory: mapped.floorCategory,
+            possession: mapped.possession,
+            possessionDate: mapped.possessionDate,
+            description: mapped.description || 'Verified Great Homes resale listing.',
+            listingPartyType: mapped.listingPartyType,
+            listingPartyDisplayName: mapped.listingPartyDisplayName,
+            ownerName: mapped.listingPartyType === 'OWNER' ? submitterName : null,
+            ownerPhone: mapped.listingPartyType === 'OWNER' ? submitterPhone : null,
+            ownerEmail: mapped.listingPartyType === 'OWNER' ? submitterEmail : null,
+            brokerName: mapped.listingPartyType === 'LISTING_PARTNER' ? submitterName : null,
+            brokerPhone: mapped.listingPartyType === 'LISTING_PARTNER' ? submitterPhone : null,
+            brokerEmail: mapped.listingPartyType === 'LISTING_PARTNER' ? submitterEmail : null,
+            privatePhone: submitterPhone,
+            privateEmail: submitterEmail,
+            source: `SUBMISSION:${submissionId}`,
+            lifecycleStatus: 'PUBLISHED',
+            verificationStatus: 'VERIFIED',
+            verifiedAt: now,
+            verifiedBy: staffId,
+            updatedAt: now,
           };
-          await this.dbInsertReview(tx, publishReview);
-        });
+
+          if (txCaps.hasExtendedListingColumns) {
+            resaleValues.plotArea = mapped.plotArea !== null ? mapped.plotArea.toFixed(2) : null;
+            resaleValues.customLocalityDisplay = mapped.customLocalityDisplay;
+            resaleValues.customProjectDisplay = mapped.customProjectDisplay;
+          }
+          if (txCaps.hasListingClassificationColumns) {
+            resaleValues.typology = mapped.typology;
+            resaleValues.projectConfigurationId = mapped.projectConfigurationId;
+          }
+          if (txCaps.hasStructuralSpecListingColumns) {
+            resaleValues.bathroomCount = mapped.bathroomCount;
+            resaleValues.balconyCount = mapped.balconyCount;
+            resaleValues.coveredParking = mapped.coveredParking;
+            resaleValues.openParking = mapped.openParking;
+            resaleValues.propertyAgeYears = mapped.propertyAgeYears;
+            resaleValues.totalFloors = mapped.totalFloors;
+            resaleValues.isCornerPlot = mapped.isCornerPlot;
+            resaleValues.headline = mapped.headline;
+          }
+
+          await tx.insert(resaleListings).values({
+            id: createdListingId,
+            ...resaleValues,
+            createdAt: now,
+          } as ResaleListingInsertRow);
+
+          if (mapped.media.length > 0) {
+            await tx.insert(resaleListingMedia).values(
+              mapped.media.map((m) => ({
+                id: `rsm_${uuidv4()}`,
+                resaleListingId: createdListingId,
+                mediaType: 'IMAGE',
+                category: m.category,
+                url: m.url,
+                altText: m.caption || `${mapped.propertyType} photo ${m.sortOrder + 1}`,
+                caption: m.caption,
+                sortOrder: m.sortOrder,
+                isFeatured: m.isFeatured,
+                createdAt: now,
+                updatedAt: now,
+              }))
+            );
+          }
+
+          if (mapped.amenityIds.length > 0) {
+            await tx.insert(resaleListingAmenities).values(
+              mapped.amenityIds.map((amenityId) => ({
+                id: `rsa_${uuidv4()}`,
+                resaleListingId: createdListingId,
+                amenityId,
+              }))
+            );
+          }
+
+          if (mapped.furnishings.length > 0 && txCaps.hasFurnishingsTables) {
+            await tx.insert(resaleListingFurnishings).values(
+              mapped.furnishings.map((f) => ({
+                resaleListingId: createdListingId,
+                furnishingItemId: f.furnishingItemId,
+                quantity: f.quantity.toFixed(2),
+                unit: f.unit,
+                brand: f.brand,
+                condition: f.condition,
+                specification: f.specification,
+                internalNotes: f.internalNotes,
+                sortOrder: f.sortOrder,
+                createdAt: now,
+                updatedAt: now,
+              }))
+            );
+          }
+        }
+
+        const updateSubValues: PropertySubmissionUpdateRow = {
+          submissionStatus: 'PUBLISHED',
+          publishedAt: subData.publishedAt ?? now,
+          publishedByStaffId: subData.publishedByStaffId ?? staffId,
+          version: (typeof subData.version === 'number' ? subData.version : 1) + 1,
+          updatedAt: now,
+        };
+        if (mapped.listingType === 'RENTAL') {
+          updateSubValues.rentalListingId = createdListingId;
+        } else {
+          updateSubValues.resaleListingId = createdListingId;
+        }
+        if (options?.overrideReason) {
+          updateSubValues.overrideReason = options.overrideReason;
+          updateSubValues.overrideByStaffId = staffId;
+          updateSubValues.overrideAt = now;
+        }
+
+        await this.dbUpdateSubmission(tx, submissionId, updateSubValues);
+
+        const publishMetadata: Record<string, unknown> = {
+          listingId: createdListingId,
+          slug: finalSlug,
+          bathroomCountProvenance: mapped.bathroomCountProvenance,
+          furnishingItemsPersisted: mapped.furnishings.length,
+          ...(mapped.warnings.length > 0 ? { warnings: mapped.warnings } : {}),
+          ...(mapped.deferredAuditMetadata ? { deferredStructuralSpecs: mapped.deferredAuditMetadata } : {}),
+          ...(mapped.customLocalityExceptionAudit
+            ? { customLocalityException: mapped.customLocalityExceptionAudit }
+            : {}),
+        };
+
+        const publishReview: PropertySubmissionReviewInsertRow = {
+          id: reviewId,
+          submissionId,
+          staffUserId: staffId,
+          eventType,
+          previousStatus: currentStatus,
+          newStatus: 'PUBLISHED',
+          submitterFeedback: options?.overrideReason || null,
+          internalNote: options?.overrideReason
+            ? `SUPER_ADMIN override publication: ${options.overrideReason}`
+            : null,
+          metadata: publishMetadata,
+          createdAt: now,
+        };
+        await this.dbInsertReview(tx, publishReview);
+
+        return {
+          idempotent: false as const,
+          listingId: createdListingId,
+          slug: finalSlug,
+          listingType: mapped.listingType,
+          previousStatus: currentStatus,
+          submitterCustomerId: subData.submitterCustomerId,
+          publishMetadata,
+          customLocalityExceptionAudit: mapped.customLocalityExceptionAudit,
+        };
+      });
+    });
+
+    if ('__delegateReactivate' in pgOutcome && pgOutcome.__delegateReactivate) {
+      return await this.reactivateListing(submissionId, staffId, actorRole, {
+        skipDeactivatedCheckForOverride: true,
+        overrideReason: options?.overrideReason ?? null,
+        legacyCarpetAreaException: options?.legacyCarpetAreaException ?? null,
       });
     }
 
+    if (pgOutcome.idempotent) {
+      return {
+        success: true,
+        submissionStatus: 'PUBLISHED',
+        listingId: pgOutcome.listingId,
+        slug: pgOutcome.slug,
+        idempotent: true,
+      };
+    }
+
+    // Post-commit cache invalidation, audit logging, and notification
     resaleListingService.invalidatePublishedCache();
     rentalListingService.invalidatePublishedCache();
     safeRevalidateListingPaths([
@@ -6121,7 +8050,7 @@ export class PropertySubmissionRepository {
       '/buy',
       '/rent',
       '/locations',
-      listingPurpose === 'RENTAL' ? `/rent/${finalSlug}` : `/buy/${finalSlug}`,
+      pgOutcome.listingType === 'RENTAL' ? `/rent/${pgOutcome.slug}` : `/buy/${pgOutcome.slug}`,
     ]);
 
     await safeAuditRecord(
@@ -6129,22 +8058,39 @@ export class PropertySubmissionRepository {
       actorRole,
       options?.overrideReason ? 'OVERRIDE' : 'PUBLISH',
       submissionId,
-      finalSlug || submissionId,
-      { status: currentStatus },
-      { status: 'PUBLISHED', listingId: createdOrUpdatedListingId, slug: finalSlug },
-      options?.overrideReason ? { overrideReason: options.overrideReason } : undefined
+      pgOutcome.slug || submissionId,
+      { status: pgOutcome.previousStatus },
+      { status: 'PUBLISHED', listingId: pgOutcome.listingId, slug: pgOutcome.slug },
+      {
+        ...(options?.overrideReason ? { overrideReason: options.overrideReason } : {}),
+        ...(pgOutcome.publishMetadata || {}),
+      }
     );
+
+    if (pgOutcome.customLocalityExceptionAudit) {
+      await safeAuditRecord(
+        staffId,
+        actorRole,
+        'OVERRIDE',
+        submissionId,
+        pgOutcome.listingId,
+        null,
+        pgOutcome.customLocalityExceptionAudit,
+        { exceptionType: 'CUSTOM_LOCALITY_EXCEPTION' }
+      );
+    }
+
     await safeCreateNotification({
-      customerId: subData.submitterCustomerId,
+      customerId: pgOutcome.submitterCustomerId,
       type: 'SUBMISSION_PUBLISHED',
       title: 'Your Property Listing Is Live',
       message: 'Great Homes has published your verified property onto the public catalog.',
       resourceId: submissionId,
-      dedupKey: `sub_published_${submissionId}_${createdOrUpdatedListingId}`,
+      dedupKey: `sub_published_${submissionId}_${pgOutcome.listingId}`,
       metadata: {
         submissionId,
-        listingId: createdOrUpdatedListingId,
-        slug: finalSlug,
+        listingId: pgOutcome.listingId,
+        slug: pgOutcome.slug,
         status: 'PUBLISHED',
       },
     });
@@ -6152,8 +8098,9 @@ export class PropertySubmissionRepository {
     return {
       success: true,
       submissionStatus: 'PUBLISHED',
-      listingId: createdOrUpdatedListingId,
-      slug: finalSlug,
+      listingId: pgOutcome.listingId,
+      slug: pgOutcome.slug,
+      idempotent: false,
     };
   }
 
@@ -6165,193 +8112,436 @@ export class PropertySubmissionRepository {
     internalNote?: string
   ) {
     assertRepoStaffCapability(actorRole, 'submission.deactivate');
-    const detail = await this.getSubmissionDetailForStaff(submissionId);
-    const currentStatus = detail.submission.submissionStatus;
-    if (currentStatus !== 'PUBLISHED') {
-      throw new PropertySubmissionDomainError('Only published submissions can be deactivated.', 409);
+    if (this.inFlightTransitions.has(submissionId)) {
+      throw new PropertySubmissionDomainError(
+        'Cannot deactivate listing: a concurrent status transition is already in progress.',
+        409
+      );
     }
-    const reviewId = `rev_${uuidv4()}`;
-    const now = new Date();
-    const backend = this.resolvePersistenceBackend();
 
-    if (backend.mode === 'memory') {
-      const sub = memorySubmissions.get(submissionId)!;
-      memorySubmissions.set(submissionId, {
-        ...sub,
-        submissionStatus: 'DEACTIVATED',
-        deactivatedAt: now,
-        deactivatedByStaffId: staffId,
-        version: (typeof sub.version === 'number' ? sub.version : 1) + 1,
-        updatedAt: now,
-      });
-      if (sub.resaleListingId) {
-        await resaleListingRepository.update(sub.resaleListingId, { lifecycleStatus: 'PAUSED' } as any);
+    this.inFlightTransitions.add(submissionId);
+    try {
+      const detail = await this.getSubmissionDetailForStaff(submissionId);
+      const currentStatus = detail.submission.submissionStatus;
+      if (currentStatus !== 'PUBLISHED') {
+        throw new PropertySubmissionDomainError('Only published submissions can be deactivated.', 409);
       }
-      if (sub.rentalListingId) {
-        await rentalListingRepository.update(sub.rentalListingId, { lifecycleStatus: 'PAUSED' } as any);
-      }
-      const revs = memoryReviews.get(submissionId) || [];
-      revs.push({
-        id: reviewId,
-        submissionId,
-        staffUserId: staffId,
-        eventType: 'DEACTIVATED',
-        previousStatus: currentStatus,
-        newStatus: 'DEACTIVATED',
-        submitterFeedback: reason,
-        internalNote: internalNote || null,
-        createdAt: now,
-      });
-      memoryReviews.set(submissionId, revs);
-    } else {
-      await this.runWithPersistenceGuard(async () => {
-        await backend.db.transaction(async (tx) => {
-          const deactivateUpdate: PropertySubmissionUpdateRow = {
-            submissionStatus: 'DEACTIVATED',
-            deactivatedAt: now,
-            deactivatedByStaffId: staffId,
-            version: (typeof detail.submission.version === 'number' ? detail.submission.version : 1) + 1,
-            updatedAt: now,
-          };
-          await this.dbUpdateSubmission(tx, submissionId, deactivateUpdate);
+      const reviewId = `rev_${uuidv4()}`;
+      const now = new Date();
+      const backend = this.resolvePersistenceBackend();
 
-          if (detail.submission.resaleListingId) {
-            const resalePause: Partial<typeof resaleListings.$inferSelect> = {
-              lifecycleStatus: 'PAUSED',
-              updatedAt: now,
-            };
-            await tx
-              .update(resaleListings)
-              .set(resalePause)
-              .where(eq(resaleListings.id, detail.submission.resaleListingId));
+      if (backend.mode === 'memory') {
+        await withMemorySubmissionLock(submissionId, async () => {
+          const sub = memorySubmissions.get(submissionId);
+          if (!sub) {
+            throw new PropertySubmissionDomainError('Submission not found', 404);
           }
-          if (detail.submission.rentalListingId) {
-            const rentalPause: Partial<typeof rentalListings.$inferSelect> = {
-              lifecycleStatus: 'PAUSED',
-              updatedAt: now,
-            };
-            await tx
-              .update(rentalListings)
-              .set(rentalPause)
-              .where(eq(rentalListings.id, detail.submission.rentalListingId));
+          if (sub.submissionStatus !== 'PUBLISHED') {
+            throw new PropertySubmissionDomainError(
+              `Cannot deactivate submission in status ${sub.submissionStatus}.`,
+              409
+            );
           }
 
-          const deactivateReview: PropertySubmissionReviewInsertRow = {
-            id: reviewId,
-            submissionId,
-            staffUserId: staffId,
-            eventType: 'DEACTIVATED',
-            previousStatus: currentStatus,
-            newStatus: 'DEACTIVATED',
-            submitterFeedback: reason,
-            internalNote: internalNote || null,
-            createdAt: now,
-          };
-          await this.dbInsertReview(tx, deactivateReview);
+          const prevSubSnapshot = { ...sub };
+          const prevRevsSnapshot = [...(memoryReviews.get(submissionId) || [])];
+          const prevResale = sub.resaleListingId
+            ? await resaleListingRepository.findById(sub.resaleListingId)
+            : null;
+          const prevRental = sub.rentalListingId
+            ? await rentalListingRepository.findById(sub.rentalListingId)
+            : null;
+
+          try {
+            if (sub.resaleListingId) {
+              await resaleListingRepository.update(sub.resaleListingId, { lifecycleStatus: 'PAUSED' } as any);
+            }
+            if (sub.rentalListingId) {
+              await rentalListingRepository.update(sub.rentalListingId, { lifecycleStatus: 'PAUSED' } as any);
+            }
+            memorySubmissions.set(submissionId, {
+              ...sub,
+              submissionStatus: 'DEACTIVATED',
+              deactivatedAt: now,
+              deactivatedByStaffId: staffId,
+              version: (typeof sub.version === 'number' ? sub.version : 1) + 1,
+              updatedAt: now,
+            });
+            const revs = [...prevRevsSnapshot];
+            revs.push({
+              id: reviewId,
+              submissionId,
+              staffUserId: staffId,
+              eventType: 'DEACTIVATED',
+              previousStatus: sub.submissionStatus,
+              newStatus: 'DEACTIVATED',
+              submitterFeedback: reason,
+              internalNote: internalNote || null,
+              createdAt: now,
+            });
+            memoryReviews.set(submissionId, revs);
+          } catch (err) {
+            // Roll back all mutations so submission and listing never drift apart
+            memorySubmissions.set(submissionId, prevSubSnapshot);
+            memoryReviews.set(submissionId, prevRevsSnapshot);
+            if (sub.resaleListingId && prevResale) {
+              await resaleListingRepository.update(sub.resaleListingId, {
+                lifecycleStatus: prevResale.lifecycleStatus,
+              } as any);
+            }
+            if (sub.rentalListingId && prevRental) {
+              await rentalListingRepository.update(sub.rentalListingId, {
+                lifecycleStatus: prevRental.lifecycleStatus,
+              } as any);
+            }
+            throw err;
+          }
         });
+      } else {
+        await this.runWithPersistenceGuard(async () => {
+          await backend.db.transaction(async (tx) => {
+            await tx.execute(
+              sql`SELECT id FROM property_submissions WHERE id = ${submissionId} FOR UPDATE`
+            );
+
+            const [currentInTx] = await this.dbSelectSubmissions(
+              tx,
+              eq(propertySubmissions.id, submissionId)
+            );
+            if (!currentInTx) {
+              throw new PropertySubmissionDomainError('Submission not found', 404);
+            }
+            if (currentInTx.submissionStatus !== 'PUBLISHED') {
+              throw new PropertySubmissionDomainError(
+                'Only published submissions can be deactivated.',
+                409
+              );
+            }
+
+            const deactivateUpdate: PropertySubmissionUpdateRow = {
+              submissionStatus: 'DEACTIVATED',
+              deactivatedAt: now,
+              deactivatedByStaffId: staffId,
+              version: (typeof currentInTx.version === 'number' ? currentInTx.version : 1) + 1,
+              updatedAt: now,
+            };
+            const updatedRows = await this.dbUpdateSubmission(tx, submissionId, deactivateUpdate, {
+              allowedStatuses: ['PUBLISHED'],
+            });
+            if (updatedRows.length !== 1) {
+              throw new PropertySubmissionDomainError(
+                'Cannot deactivate listing: submission status changed concurrently.',
+                409
+              );
+            }
+
+            if (currentInTx.resaleListingId) {
+              const resalePause: Partial<typeof resaleListings.$inferSelect> = {
+                lifecycleStatus: 'PAUSED',
+                updatedAt: now,
+              };
+              await tx
+                .update(resaleListings)
+                .set(resalePause)
+                .where(eq(resaleListings.id, currentInTx.resaleListingId));
+            }
+            if (currentInTx.rentalListingId) {
+              const rentalPause: Partial<typeof rentalListings.$inferSelect> = {
+                lifecycleStatus: 'PAUSED',
+                updatedAt: now,
+              };
+              await tx
+                .update(rentalListings)
+                .set(rentalPause)
+                .where(eq(rentalListings.id, currentInTx.rentalListingId));
+            }
+
+            const deactivateReview: PropertySubmissionReviewInsertRow = {
+              id: reviewId,
+              submissionId,
+              staffUserId: staffId,
+              eventType: 'DEACTIVATED',
+              previousStatus: currentInTx.submissionStatus,
+              newStatus: 'DEACTIVATED',
+              submitterFeedback: reason,
+              internalNote: internalNote || null,
+              createdAt: now,
+            };
+            await this.dbInsertReview(tx, deactivateReview);
+          });
+        });
+      }
+
+      resaleListingService.invalidatePublishedCache();
+      rentalListingService.invalidatePublishedCache();
+      safeRevalidateListingPaths(['/', '/buy', '/rent', '/locations']);
+
+      await safeAuditRecord(
+        staffId,
+        actorRole,
+        'DEACTIVATE',
+        submissionId,
+        submissionId,
+        { status: currentStatus },
+        { status: 'DEACTIVATED', reason }
+      );
+      await safeCreateNotification({
+        customerId: detail.submission.submitterCustomerId,
+        type: 'LISTING_DEACTIVATED',
+        title: 'Listing Deactivated',
+        message: reason,
+        resourceId: submissionId,
+        dedupKey: `sub_deactivated_${submissionId}_${reviewId}`,
+        metadata: { submissionId, status: 'DEACTIVATED' },
       });
+
+      return { success: true, submissionStatus: 'DEACTIVATED' };
+    } finally {
+      this.inFlightTransitions.delete(submissionId);
     }
-
-    resaleListingService.invalidatePublishedCache();
-    rentalListingService.invalidatePublishedCache();
-    safeRevalidateListingPaths(['/', '/buy', '/rent', '/locations']);
-
-    await safeAuditRecord(
-      staffId,
-      actorRole,
-      'DEACTIVATE',
-      submissionId,
-      submissionId,
-      { status: currentStatus },
-      { status: 'DEACTIVATED', reason }
-    );
-    await safeCreateNotification({
-      customerId: detail.submission.submitterCustomerId,
-      type: 'LISTING_DEACTIVATED',
-      title: 'Listing Deactivated',
-      message: reason,
-      resourceId: submissionId,
-      dedupKey: `sub_deactivated_${submissionId}_${reviewId}`,
-      metadata: { submissionId, status: 'DEACTIVATED' },
-    });
-
-    return { success: true, submissionStatus: 'DEACTIVATED' };
   }
 
-  async reactivateListing(submissionId: string, staffId: string, actorRole: string) {
-    assertRepoStaffCapability(actorRole, 'submission.reactivate');
-    const detail = await this.getSubmissionDetailForStaff(submissionId);
-    const currentStatus = detail.submission.submissionStatus;
-    if (currentStatus !== 'DEACTIVATED') {
-      throw new PropertySubmissionDomainError('Only deactivated submissions can be reactivated.', 409);
+  async reactivateListing(
+    submissionId: string,
+    staffId: string,
+    actorRole: string,
+    options?: {
+      legacyCarpetAreaException?: SuperAdminExceptionInput | null;
+      overrideReason?: string | null;
+      skipDeactivatedCheckForOverride?: boolean;
     }
+  ) {
+    if (!options?.skipDeactivatedCheckForOverride) {
+      assertRepoStaffCapability(actorRole, 'submission.reactivate');
+    }
+
+    const assertReactivationCarpetAreaGuard = (
+      propertyType: string | null | undefined,
+      carpetArea: number | string | null | undefined
+    ): string | null => {
+      if (propertyType === 'PLOT') return null;
+      const numericCarpet =
+        carpetArea === null || carpetArea === undefined ? null : Number(carpetArea);
+      if (numericCarpet !== null && Number.isFinite(numericCarpet) && numericCarpet > 0) {
+        return null;
+      }
+      const exc = options?.legacyCarpetAreaException;
+      if (actorRole !== 'SUPER_ADMIN' || !exc || exc.authorized !== true) {
+        throw new PropertySubmissionDomainError(
+          'MISSING_CARPET_AREA_REQUIRES_REMEDIATION: Non-Plot residential listings require a valid Carpet Area (> 0) before reactivation. Only SUPER_ADMIN may reactivate with an audited exception.',
+          400
+        );
+      }
+      const trimmedReason = typeof exc.reason === 'string' ? exc.reason.trim() : '';
+      if (trimmedReason.length < MIN_EXCEPTION_REASON_LENGTH) {
+        throw new PropertySubmissionDomainError(
+          `MISSING_CARPET_AREA_REQUIRES_REMEDIATION: Exception reason must be at least ${MIN_EXCEPTION_REASON_LENGTH} characters.`,
+          400
+        );
+      }
+      return trimmedReason;
+    };
+
     const reviewId = `rev_${uuidv4()}`;
     const now = new Date();
     const backend = this.resolvePersistenceBackend();
+    let currentStatus = '';
+    let linkedListingId: string | null = null;
+    let linkedSlug = '';
+    let submitterCustomerId = '';
+    let carpetExceptionReason: string | null = null;
 
     if (backend.mode === 'memory') {
-      const sub = memorySubmissions.get(submissionId)!;
-      memorySubmissions.set(submissionId, {
-        ...sub,
-        submissionStatus: 'PUBLISHED',
-        version: (typeof sub.version === 'number' ? sub.version : 1) + 1,
-        updatedAt: now,
+      await withMemorySubmissionLock(submissionId, async () => {
+        const sub = memorySubmissions.get(submissionId);
+        if (!sub) {
+          throw new PropertySubmissionDomainError('Submission not found', 404);
+        }
+        currentStatus = sub.submissionStatus;
+        submitterCustomerId = sub.submitterCustomerId;
+        if (!options?.skipDeactivatedCheckForOverride && currentStatus !== 'DEACTIVATED') {
+          throw new PropertySubmissionDomainError('Only deactivated submissions can be reactivated.', 409);
+        }
+        linkedListingId = sub.resaleListingId || sub.rentalListingId || null;
+        if (!linkedListingId) {
+          throw new PropertySubmissionDomainError(
+            'Cannot reactivate submission without a linked resale or rental listing.',
+            409
+          );
+        }
+
+        if (sub.resaleListingId) {
+          const rl = await resaleListingRepository.findById(sub.resaleListingId);
+          if (rl) {
+            carpetExceptionReason = assertReactivationCarpetAreaGuard(rl.propertyType, rl.carpetArea);
+            linkedSlug = rl.slug ?? '';
+            await resaleListingRepository.update(sub.resaleListingId, {
+              lifecycleStatus: 'PUBLISHED',
+            } as any);
+          }
+        }
+        if (sub.rentalListingId) {
+          const rl = await rentalListingRepository.findById(sub.rentalListingId);
+          if (rl) {
+            carpetExceptionReason = assertReactivationCarpetAreaGuard(rl.propertyType, rl.carpetArea);
+            linkedSlug = rl.slug ?? '';
+            await rentalListingRepository.update(sub.rentalListingId, {
+              lifecycleStatus: 'PUBLISHED',
+            } as any);
+          }
+        }
+        memorySubmissions.set(submissionId, {
+          ...sub,
+          submissionStatus: 'PUBLISHED',
+          overrideReason: options?.overrideReason ?? sub.overrideReason ?? null,
+          overrideByStaffId: options?.overrideReason ? staffId : sub.overrideByStaffId ?? null,
+          overrideAt: options?.overrideReason ? now : sub.overrideAt ?? null,
+          version: (typeof sub.version === 'number' ? sub.version : 1) + 1,
+          updatedAt: now,
+        });
+        const revs = memoryReviews.get(submissionId) || [];
+        revs.push({
+          id: reviewId,
+          submissionId,
+          staffUserId: staffId,
+          eventType: options?.overrideReason ? 'OVERRIDE' : 'REACTIVATED',
+          previousStatus: currentStatus,
+          newStatus: 'PUBLISHED',
+          submitterFeedback: options?.overrideReason || null,
+          internalNote: options?.overrideReason
+            ? `SUPER_ADMIN non-destructive override reactivation: ${options.overrideReason}`
+            : null,
+          metadata: carpetExceptionReason
+            ? {
+                legacyCarpetAreaException: {
+                  actorId: staffId,
+                  actorRole,
+                  reason: carpetExceptionReason,
+                },
+              }
+            : undefined,
+          createdAt: now,
+        });
+        memoryReviews.set(submissionId, revs);
       });
-      if (sub.resaleListingId) {
-        await resaleListingRepository.update(sub.resaleListingId, { lifecycleStatus: 'PUBLISHED' } as any);
-      }
-      if (sub.rentalListingId) {
-        await rentalListingRepository.update(sub.rentalListingId, { lifecycleStatus: 'PUBLISHED' } as any);
-      }
-      const revs = memoryReviews.get(submissionId) || [];
-      revs.push({
-        id: reviewId,
-        submissionId,
-        staffUserId: staffId,
-        eventType: 'REACTIVATED',
-        previousStatus: currentStatus,
-        newStatus: 'PUBLISHED',
-        createdAt: now,
-      });
-      memoryReviews.set(submissionId, revs);
     } else {
       await this.runWithPersistenceGuard(async () => {
         await backend.db.transaction(async (tx) => {
+          await tx.execute(
+            sql`SELECT id FROM property_submissions WHERE id = ${submissionId} FOR UPDATE`
+          );
+
+          const [lockedSub] = await this.dbSelectSubmissions(
+            tx,
+            eq(propertySubmissions.id, submissionId)
+          );
+          if (!lockedSub) {
+            throw new PropertySubmissionDomainError('Submission not found', 404);
+          }
+
+          currentStatus = lockedSub.submissionStatus;
+          submitterCustomerId = lockedSub.submitterCustomerId;
+          if (!options?.skipDeactivatedCheckForOverride && currentStatus !== 'DEACTIVATED') {
+            throw new PropertySubmissionDomainError('Only deactivated submissions can be reactivated.', 409);
+          }
+
+          linkedListingId = lockedSub.resaleListingId || lockedSub.rentalListingId || null;
+          if (!linkedListingId) {
+            throw new PropertySubmissionDomainError(
+              'Cannot reactivate submission without a linked resale or rental listing.',
+              409
+            );
+          }
+
+          if (lockedSub.resaleListingId) {
+            const [rl] = await tx
+              .select({
+                id: resaleListings.id,
+                slug: resaleListings.slug,
+                propertyType: resaleListings.propertyType,
+                carpetArea: resaleListings.carpetArea,
+              })
+              .from(resaleListings)
+              .where(eq(resaleListings.id, lockedSub.resaleListingId))
+              .limit(1);
+            if (rl) {
+              carpetExceptionReason = assertReactivationCarpetAreaGuard(rl.propertyType, rl.carpetArea);
+              linkedSlug = rl.slug ?? '';
+              const resalePub: Partial<typeof resaleListings.$inferSelect> = {
+                lifecycleStatus: 'PUBLISHED',
+                updatedAt: now,
+              };
+              await tx
+                .update(resaleListings)
+                .set(resalePub)
+                .where(eq(resaleListings.id, lockedSub.resaleListingId));
+            }
+          }
+          if (lockedSub.rentalListingId) {
+            const [rl] = await tx
+              .select({
+                id: rentalListings.id,
+                slug: rentalListings.slug,
+                propertyType: rentalListings.propertyType,
+                carpetArea: rentalListings.carpetArea,
+              })
+              .from(rentalListings)
+              .where(eq(rentalListings.id, lockedSub.rentalListingId))
+              .limit(1);
+            if (rl) {
+              carpetExceptionReason = assertReactivationCarpetAreaGuard(rl.propertyType, rl.carpetArea);
+              linkedSlug = rl.slug ?? '';
+              const rentalPub: Partial<typeof rentalListings.$inferSelect> = {
+                lifecycleStatus: 'PUBLISHED',
+                updatedAt: now,
+              };
+              await tx
+                .update(rentalListings)
+                .set(rentalPub)
+                .where(eq(rentalListings.id, lockedSub.rentalListingId));
+            }
+          }
+
+          const currentVersion = typeof lockedSub.version === 'number' ? lockedSub.version : 1;
           const reactivateUpdate: PropertySubmissionUpdateRow = {
             submissionStatus: 'PUBLISHED',
-            version: (typeof detail.submission.version === 'number' ? detail.submission.version : 1) + 1,
+            version: currentVersion + 1,
             updatedAt: now,
+            ...(options?.overrideReason
+              ? {
+                  overrideReason: options.overrideReason,
+                  overrideByStaffId: staffId,
+                  overrideAt: now,
+                }
+              : {}),
           };
-          await this.dbUpdateSubmission(tx, submissionId, reactivateUpdate);
-
-          if (detail.submission.resaleListingId) {
-            const resalePub: Partial<typeof resaleListings.$inferSelect> = {
-              lifecycleStatus: 'PUBLISHED',
-              updatedAt: now,
-            };
-            await tx
-              .update(resaleListings)
-              .set(resalePub)
-              .where(eq(resaleListings.id, detail.submission.resaleListingId));
-          }
-          if (detail.submission.rentalListingId) {
-            const rentalPub: Partial<typeof rentalListings.$inferSelect> = {
-              lifecycleStatus: 'PUBLISHED',
-              updatedAt: now,
-            };
-            await tx
-              .update(rentalListings)
-              .set(rentalPub)
-              .where(eq(rentalListings.id, detail.submission.rentalListingId));
+          const [updatedSub] = await this.dbUpdateSubmission(tx, submissionId, reactivateUpdate, {
+            expectedVersion: currentVersion,
+          });
+          if (!updatedSub) {
+            throw new PropertySubmissionDomainError('Submission state changed concurrently during reactivation.', 409);
           }
 
           const reactivateReview: PropertySubmissionReviewInsertRow = {
             id: reviewId,
             submissionId,
             staffUserId: staffId,
-            eventType: 'REACTIVATED',
+            eventType: options?.overrideReason ? 'OVERRIDE' : 'REACTIVATED',
             previousStatus: currentStatus,
             newStatus: 'PUBLISHED',
+            submitterFeedback: options?.overrideReason || null,
+            internalNote: options?.overrideReason
+              ? `SUPER_ADMIN non-destructive override reactivation: ${options.overrideReason}`
+              : null,
+            metadata: carpetExceptionReason
+              ? {
+                  legacyCarpetAreaException: {
+                    actorId: staffId,
+                    actorRole,
+                    reason: carpetExceptionReason,
+                  },
+                }
+              : undefined,
             createdAt: now,
           };
           await this.dbInsertReview(tx, reactivateReview);
@@ -6366,14 +8556,23 @@ export class PropertySubmissionRepository {
     await safeAuditRecord(
       staffId,
       actorRole,
-      'REACTIVATE',
+      options?.overrideReason ? 'OVERRIDE' : 'REACTIVATE',
       submissionId,
-      submissionId,
+      linkedSlug || submissionId,
       { status: currentStatus },
-      { status: 'PUBLISHED' }
+      { status: 'PUBLISHED', listingId: linkedListingId, slug: linkedSlug },
+      {
+        ...(options?.overrideReason ? { overrideReason: options.overrideReason } : {}),
+        ...(carpetExceptionReason
+          ? {
+              exceptionType: 'LEGACY_CARPET_AREA_REACTIVATION_EXCEPTION',
+              exceptionReason: carpetExceptionReason,
+            }
+          : {}),
+      }
     );
     await safeCreateNotification({
-      customerId: detail.submission.submitterCustomerId,
+      customerId: submitterCustomerId,
       type: 'SUBMISSION_PUBLISHED',
       title: 'Listing Reactivated',
       message: 'Your verified Great Homes listing has been reactivated and is live again.',
@@ -6382,7 +8581,13 @@ export class PropertySubmissionRepository {
       metadata: { submissionId, status: 'PUBLISHED' },
     });
 
-    return { success: true, submissionStatus: 'PUBLISHED' };
+    return {
+      success: true,
+      submissionStatus: 'PUBLISHED',
+      listingId: linkedListingId,
+      slug: linkedSlug,
+      reactivatedNonDestructively: true,
+    };
   }
 
   async overrideSubmission(
@@ -6402,6 +8607,8 @@ export class PropertySubmissionRepository {
       internalNote?: string;
       contactConfirmed?: boolean;
       checklist?: Record<string, boolean>;
+      customLocalityException?: SuperAdminExceptionInput | null;
+      legacyCarpetAreaException?: SuperAdminExceptionInput | null;
     }
   ) {
     if (actorRole !== 'SUPER_ADMIN') {
@@ -6422,9 +8629,19 @@ export class PropertySubmissionRepository {
     const currentStatus = detail.submission.submissionStatus;
 
     if (input.targetStatus === 'PUBLISHED') {
+      // Non-destructive reactivation if a linked listing already exists (NEVER overwrite Admin edits!)
+      if (detail.submission.resaleListingId || detail.submission.rentalListingId) {
+        return await this.reactivateListing(submissionId, staffId, actorRole, {
+          skipDeactivatedCheckForOverride: true,
+          overrideReason: reasonTrimmed,
+          legacyCarpetAreaException: input.legacyCarpetAreaException ?? null,
+        });
+      }
       return await this.publishSubmission(submissionId, staffId, actorRole, {
         skipApprovedCheckForOverride: true,
         overrideReason: reasonTrimmed,
+        customLocalityException: input.customLocalityException ?? null,
+        legacyCarpetAreaException: input.legacyCarpetAreaException ?? null,
       });
     }
 
@@ -6832,6 +9049,7 @@ export class PropertySubmissionRepository {
       status: 'APPROVED' | 'APPLIED' | 'REJECTED';
       staffResponse: string;
       deactivateListing?: boolean;
+      listingUpdates?: Record<string, unknown>;
     }
   ) {
     assertRepoStaffCapability(actorRole, 'submission.editCurated');
@@ -6943,6 +9161,28 @@ export class PropertySubmissionRepository {
       });
     }
 
+    // Apply targeted Admin listing updates directly via canonical listing services (never bulk re-publish from submission)
+    if (
+      requestType === 'CORRECTION' &&
+      input.status === 'APPLIED' &&
+      input.listingUpdates &&
+      Object.keys(input.listingUpdates).length > 0
+    ) {
+      if (detail.submission.resaleListingId) {
+        await resaleListingService.updateListing(
+          detail.submission.resaleListingId,
+          input.listingUpdates as any,
+          { actor: { id: staffId, role: actorRole } }
+        );
+      } else if (detail.submission.rentalListingId) {
+        await rentalListingService.updateListing(
+          detail.submission.rentalListingId,
+          input.listingUpdates as any,
+          { actor: { id: staffId, role: actorRole } }
+        );
+      }
+    }
+
     const shouldDeactivate =
       (requestType === 'REMOVAL' &&
         (input.status === 'APPROVED' || input.status === 'APPLIED') &&
@@ -6968,7 +9208,11 @@ export class PropertySubmissionRepository {
       submissionId,
       requestId,
       { status: 'PENDING' },
-      { status: input.status, staffResponse: input.staffResponse.trim() }
+      {
+        status: input.status,
+        staffResponse: input.staffResponse.trim(),
+        ...(input.listingUpdates ? { appliedListingFields: Object.keys(input.listingUpdates) } : {}),
+      }
     );
     await safeCreateNotification({
       customerId: detail.submission.submitterCustomerId,

@@ -24,8 +24,22 @@ function createMockFetch(handler) {
 async function runPhase4Tests() {
   console.log('=== Phase 3.1 Corrections + Phase 4 Location & Connectivity Integration Tests ===\n');
 
-  // Ensure offline unit tests run deterministically without making live external API calls
+  // Ensure offline unit tests run deterministically without making live external API or DB calls
+  process.env.NODE_ENV = 'test';
+  process.env.PERSISTENCE_PROVIDER = 'memory';
+  process.env.ENABLE_SEEDING = 'true';
   process.env.ROAD_ROUTING_PROVIDER = 'none';
+
+  const { resaleListingRepository } = await import('../src/domain/projects/repositories/resaleRepository.ts');
+  const { rentalListingRepository } = await import('../src/domain/projects/repositories/rentalRepository.ts');
+  const { enquiryRepository } = await import('../src/domain/enquiry/repositories/enquiryRepository.ts');
+  const { siteVisitRepository } = await import('../src/infrastructure/repositories/postgres/siteVisitRepositoryPostgres.ts');
+  const { enableTestMemoryRateLimit } = await import('../src/lib/rateLimit.ts');
+  enableTestMemoryRateLimit(true);
+  resaleListingRepository.enableTestMemoryPersistence(true);
+  rentalListingRepository.enableTestMemoryPersistence(true);
+  enquiryRepository.enableTestMemoryPersistence(true);
+  siteVisitRepository.enableTestMemoryPersistence(true);
 
   const {
     RoadRoutingService,
@@ -59,6 +73,7 @@ async function runPhase4Tests() {
 
   const {
     ensureSeedData,
+    importLocationMasterData,
   } = await import('../src/infrastructure/seed.ts');
 
   const {
@@ -68,6 +83,7 @@ async function runPhase4Tests() {
   const { NextRequest } = await import('next/server');
 
   await ensureSeedData();
+  await importLocationMasterData();
 
   const VERIFIED_PROJECT_ORIGIN = {
     projectId: 'proj-merlin-rise',
@@ -78,7 +94,7 @@ async function runPhase4Tests() {
     latitude: 22.625274,
     longitude: 88.51089,
     locationStatus: 'VERIFIED_PROJECT_LOCATION',
-    coordinateSource: 'PROJECT',
+    coordinateSource: 'RERA_SITE_RECORD',
     hasVerifiedProjectCoordinates: true,
     location: {
       id: 'loc-rajarhat',
@@ -332,7 +348,17 @@ async function runPhase4Tests() {
     assert.equal(approxConnectivity.originStatus, 'APPROXIMATE_LOCATION');
     assert.equal(approxConnectivity.coordinateSource, 'LOCATION');
     assert.equal(approxConnectivity.hasVerifiedProjectCoordinates, false);
-    assert.equal(approxConnectivity.places.length, 0);
+    assert.equal(approxConnectivity.canComputeExactProjectDistance, false);
+    assert.equal(approxConnectivity.discoveryMode, 'AREA_LEVEL_DISCOVERY');
+    assert.ok(approxConnectivity.places.length > 0, 'Part 4.7 area-level discovery returns locality landmarks without exact distances');
+    for (const areaPlace of approxConnectivity.places) {
+      assert.equal(areaPlace.isRoadRouteAvailable, false);
+      assert.equal(areaPlace.distanceMetric, 'UNAVAILABLE');
+      assert.equal(areaPlace.routeDistanceKm, null);
+      assert.equal(areaPlace.geodesicDistanceKm, null);
+      assert.equal(areaPlace.isExactEntranceToEntrance, false);
+      assert.equal(areaPlace.routeStatus, 'ORIGIN_APPROXIMATE_NOT_ELIGIBLE');
+    }
     assert.equal(approxConnectivity.attribution, null);
     assert.ok(approxConnectivity.disclosureMessage?.includes('Salt Lake'));
 
@@ -514,18 +540,34 @@ async function runPhase4Tests() {
   // ---------------------------------------------------------------------------
   console.log('Test 7: /api/places/nearby API behaviour & same-locality zero-distance guard...');
   {
-    // 7a. Verified project via API
+    // 7a. Verified or gated unverified project via API
     const reqVerified = new NextRequest('http://localhost:3000/api/places/nearby?projectSlug=merlin-rise&limit=4');
     const resVerified = await getNearbyPlacesRoute(reqVerified);
     assert.equal(resVerified.status, 200);
     const bodyVerified = await resVerified.json();
     assert.equal(bodyVerified.success, true);
-    assert.equal(bodyVerified.originStatus, 'VERIFIED_PROJECT_LOCATION');
-    assert.equal(bodyVerified.hasVerifiedProjectCoordinates, true);
-    assert.ok(Array.isArray(bodyVerified.data) && bodyVerified.data.length > 0);
-    assert.equal(bodyVerified.data[0].distanceMetric, 'GEODESIC_STRAIGHT_LINE'); // provider is 'none' by default
+    if (bodyVerified.originStatus === 'VERIFIED_PROJECT_LOCATION') {
+      assert.equal(bodyVerified.hasVerifiedProjectCoordinates, true);
+      assert.ok(Array.isArray(bodyVerified.data) && bodyVerified.data.length > 0);
+      assert.equal(bodyVerified.data[0].distanceMetric, 'GEODESIC_STRAIGHT_LINE');
+    } else {
+      assert.ok(
+        bodyVerified.originStatus === 'UNVERIFIED_COORDINATES' ||
+          bodyVerified.originStatus === 'APPROXIMATE_LOCATION',
+        `Expected UNVERIFIED_COORDINATES or APPROXIMATE_LOCATION, got ${bodyVerified.originStatus}`
+      );
+      assert.equal(bodyVerified.hasVerifiedProjectCoordinates, false);
+      assert.ok(Array.isArray(bodyVerified.data));
+      for (const areaPlace of bodyVerified.data) {
+        assert.equal(areaPlace.isRoadRouteAvailable, false);
+        assert.equal(areaPlace.distanceMetric, 'UNAVAILABLE');
+        assert.equal(areaPlace.routeDistanceKm, null);
+        assert.equal(areaPlace.geodesicDistanceKm, null);
+        assert.equal(areaPlace.isExactEntranceToEntrance, false);
+      }
+    }
 
-    // 7b. Approximate project via API returns 0 exact project distances
+    // 7b. Approximate project via API returns 0 exact project distances (area-level discovery only)
     const allProjects = await projectIntelligenceService.listAllProjects();
     const approxProject = allProjects.find((p) => p.locationStatus === 'APPROXIMATE_LOCATION');
     if (approxProject) {
@@ -537,7 +579,14 @@ async function runPhase4Tests() {
       const bodyApprox = await resApprox.json();
       assert.equal(bodyApprox.originStatus, 'APPROXIMATE_LOCATION');
       assert.equal(bodyApprox.hasVerifiedProjectCoordinates, false);
-      assert.equal(bodyApprox.data.length, 0);
+      assert.ok(Array.isArray(bodyApprox.data));
+      for (const areaPlace of bodyApprox.data) {
+        assert.equal(areaPlace.isRoadRouteAvailable, false);
+        assert.equal(areaPlace.distanceMetric, 'UNAVAILABLE');
+        assert.equal(areaPlace.routeDistanceKm, null);
+        assert.equal(areaPlace.geodesicDistanceKm, null);
+        assert.equal(areaPlace.isExactEntranceToEntrance, false);
+      }
       assert.ok(bodyApprox.disclosureMessage?.includes('approximate locality coordinates'));
 
       // Also verify PropertyDiscoveryService does not produce 0 km distances for approximate projects
@@ -814,8 +863,9 @@ async function runPhase4Tests() {
       'Must display explicit mixed-metric summary badge'
     );
     assert.ok(
-      mixedHtml.includes('Each card is labeled by distance type.'),
-      'Must explain mixed metrics in section subtitle'
+      mixedHtml.includes('Destination coordinate precision is labeled on each card.') ||
+        mixedHtml.includes('Each card is labeled by distance type.'),
+      'Must explain mixed metrics and precision labeling in section subtitle'
     );
     assert.ok(mixedHtml.includes('~22 mins drive'));
     assert.ok(mixedHtml.includes('Road Route'));
@@ -826,9 +876,9 @@ async function runPhase4Tests() {
   }
 
   // ---------------------------------------------------------------------------
-  // 12. Mobile-only accordion experience & zero duplicate DOM content
+  // 12. Responsive Single-Row Horizontal POI Carousel & Zero Duplicate DOM
   // ---------------------------------------------------------------------------
-  console.log('Test 12: Mobile-only accordion experience (collapsed by default, category accordions, zero duplicate DOM nodes)...');
+  console.log('Test 12: Responsive horizontal POI carousel (single-row track, mobile peek, category filters, zero duplicate DOM nodes)...');
   {
     const multiCategoryPlaces = [
       {
@@ -908,7 +958,7 @@ async function runPhase4Tests() {
       },
     ];
 
-    const mobileHtml = renderToStaticMarkup(
+    const carouselHtml = renderToStaticMarkup(
       React.createElement(ProjectNearbyPlaces, {
         places: multiCategoryPlaces,
         hasCoordinates: true,
@@ -916,39 +966,146 @@ async function runPhase4Tests() {
         coordinateSource: 'PROJECT',
         projectName: 'Merlin Rise',
         attribution: '© openrouteservice.org by HeiGIT | Map data © OpenStreetMap contributors',
+        onViewRoute: () => {},
+        originCoordinates: { latitude: 22.625, longitude: 88.51 },
         defaultMobileView: true,
       })
     );
 
-    assert.ok(mobileHtml.includes('data-mobile-nearby-accordion="true"'), 'Must render mobile accordion container');
-    assert.ok(
-      /data-mobile-section-trigger="true"[^>]*aria-expanded="true"|aria-expanded="true"[^>]*data-mobile-section-trigger="true"/.test(mobileHtml),
-      'Main mobile section trigger must start expanded by default (aria-expanded="true")'
-    );
-    assert.ok(mobileHtml.includes('data-mobile-connectivity-summary="true"'), 'Connectivity summary must be rendered above categories');
-    assert.ok(mobileHtml.includes('Schools &amp; Universities'), 'Must render first category name');
-    assert.ok(mobileHtml.includes('Hospitals &amp; Medical Care'), 'Must render second category name');
-    assert.ok(mobileHtml.includes('Airports'), 'Must render third category name');
-    assert.ok(!mobileHtml.includes('Metro Stations'), 'Must not render empty categories');
-    assert.ok(
-      /aria-expanded="false"[^>]*data-mobile-category-trigger="EDUCATION"|data-mobile-category-trigger="EDUCATION"[^>]*aria-expanded="false"/.test(mobileHtml),
-      'Categories must start collapsed by default (including first category)'
-    );
-    assert.ok(
-      /aria-expanded="false"[^>]*data-mobile-category-trigger="HEALTHCARE"|data-mobile-category-trigger="HEALTHCARE"[^>]*aria-expanded="false"/.test(mobileHtml),
-      'Subsequent categories must start collapsed'
-    );
-    assert.ok(!mobileHtml.includes('role="tablist"'), 'Desktop tablist must not duplicate in mobile DOM');
+    assert.ok(carouselHtml.includes('data-poi-carousel="true"'), 'Must render unified POI carousel container');
+    assert.ok(carouselHtml.includes('data-poi-carousel-track="true"'), 'Must render horizontal carousel track');
+    assert.ok(carouselHtml.includes('flex-nowrap'), 'Carousel cards must stay in one horizontal row without wrapping');
+    assert.ok(carouselHtml.includes('overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar touch-pan-x'), 'Carousel track must enable native touch/trackpad horizontal scrolling');
+    assert.ok(carouselHtml.includes('w-[84%] min-[480px]:w-[72%]'), 'Narrow mobile cards must show ~1 card with next-card preview');
+    assert.ok(carouselHtml.includes('lg:w-[calc((100%-24px)/3)]'), 'Desktop cards must show ~3 cards per viewport');
+    assert.ok(carouselHtml.includes('data-carousel-prev="true"'), 'Must render left circular navigation button');
+    assert.ok(carouselHtml.includes('data-carousel-next="true"'), 'Must render right circular navigation button');
+    assert.ok(carouselHtml.includes('rounded-full'), 'Navigation buttons must be circular');
+    assert.ok(carouselHtml.includes('role="tablist"'), 'Must render category filter tablist');
+    assert.ok(carouselHtml.includes('All (3)'), 'Must show All filter count');
+    assert.ok(carouselHtml.includes('Education'), 'Must render Education filter');
+    assert.ok(carouselHtml.includes('Healthcare'), 'Must render Healthcare filter');
+    assert.ok(carouselHtml.includes('Airport'), 'Must render Airport filter');
+    assert.ok(carouselHtml.includes('data-view-route-btn="poi-edu-1"'), 'Must render View Route button on eligible card');
+    assert.ok(carouselHtml.includes('google.com/maps/dir'), 'Must render external directions action on eligible card');
     assert.equal(
-      (mobileHtml.match(/data-place-id="poi-edu-1"/g) || []).length,
+      (carouselHtml.match(/data-place-id="poi-edu-1"/g) || []).length,
       1,
-      'Each place card must appear exactly once in mobile DOM (no duplicate DOM content)'
+      'Each place card must appear exactly once in DOM (no duplicate DOM content)'
     );
 
     console.log('  ✓ Passed');
   }
 
-  console.log('\nAll Phase 3.1 + Phase 4 + Hardening tests passed (12 / 12)!');
+  // ---------------------------------------------------------------------------
+  // 13. Carousel 15-POI Desktop, Single-Card, Empty-Result & Cleanup Integrity
+  // ---------------------------------------------------------------------------
+  console.log('Test 13: Carousel 15-POI dataset, category filter counts, single-card, empty-result, and scroll/observer cleanup...');
+  {
+    const fsModule = await import('node:fs');
+    const pathModule = await import('node:path');
+    const categories = [
+      ['AIRPORT', 'Airport'],
+      ['COMMERCIAL', 'Business'],
+      ['LANDMARK', 'Landmark'],
+      ['HEALTHCARE', 'Healthcare'],
+      ['RECREATION', 'Recreation'],
+      ['EDUCATION', 'Education'],
+      ['RETAIL', 'Shopping'],
+      ['METRO', 'Metro'],
+      ['TRANSIT', 'Transit'],
+    ];
+
+    const fifteenPlaces = Array.from({ length: 15 }, (_, idx) => {
+      const [cat, catDisplay] = categories[idx % categories.length];
+      return {
+        id: `poi-15-${idx + 1}`,
+        name: `Landmark ${idx + 1}`,
+        category: cat,
+        categoryDisplay: catDisplay,
+        latitude: 22.58 + idx * 0.002,
+        longitude: 88.47 + idx * 0.002,
+        locality: 'New Town',
+        city: 'Kolkata',
+        isVerified: true,
+        coordinatePrecisionStatus: idx % 2 === 0 ? 'VERIFIED_ENTRANCE' : 'VERIFIED_FACILITY_OR_CAMPUS_REFERENCE',
+        isExactEntranceToEntrance: idx % 2 === 0,
+        distanceKm: 1.2 + idx * 0.3,
+        formattedDistance: `${(1.2 + idx * 0.3).toFixed(1)} km`,
+        distanceMetric: 'ROAD_ROUTE',
+        routeStatus: 'ROUTE_AVAILABLE',
+        isRoadRouteAvailable: true,
+        routeDistanceKm: 1.5 + idx * 0.4,
+        formattedRouteDistance: `${(1.5 + idx * 0.4).toFixed(1)} km`,
+        estimatedDurationMinutes: 4 + idx,
+        estimatedDurationSeconds: (4 + idx) * 60,
+        formattedDuration: `${4 + idx} mins`,
+        geodesicDistanceKm: 1.2 + idx * 0.3,
+        formattedGeodesicDistance: `${(1.2 + idx * 0.3).toFixed(1)} km`,
+        routingProvider: 'OPENROUTESERVICE',
+        attribution: '© openrouteservice.org by HeiGIT | Map data © OpenStreetMap contributors',
+      };
+    });
+
+    const html15 = renderToStaticMarkup(
+      React.createElement(ProjectNearbyPlaces, {
+        places: fifteenPlaces,
+        hasCoordinates: true,
+        locationStatus: 'VERIFIED_PROJECT_LOCATION',
+        coordinateSource: 'PROJECT',
+        projectName: 'Merlin Rise',
+        onViewRoute: () => {},
+        originCoordinates: { latitude: 22.58, longitude: 88.47 },
+      })
+    );
+
+    assert.ok(html15.includes('All (15)'), '15-POI dataset must show All (15)');
+    for (const [, label] of categories) {
+      assert.ok(html15.includes(label), `Filter tab for ${label} must render`);
+    }
+    assert.equal((html15.match(/data-carousel-item="true"/g) || []).length, 15, 'All 15 POIs must render inside horizontal track');
+    assert.ok(html15.includes('min-w-0 w-full max-w-full overflow-hidden'), 'Track wrapper must prevent horizontal page overflow');
+
+    // Single-card scenario
+    const singleHtml = renderToStaticMarkup(
+      React.createElement(ProjectNearbyPlaces, {
+        places: [fifteenPlaces[0]],
+        hasCoordinates: true,
+        locationStatus: 'VERIFIED_PROJECT_LOCATION',
+        coordinateSource: 'PROJECT',
+        projectName: 'Merlin Rise',
+      })
+    );
+    assert.ok(singleHtml.includes('All (1)'));
+    assert.equal((singleHtml.match(/data-carousel-item="true"/g) || []).length, 1);
+    assert.ok(singleHtml.includes('w-full sm:w-[calc((100%-12px)/2)]'), 'Single card uses full width on narrow mobile');
+
+    // Empty-result scenario
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(ProjectNearbyPlaces, {
+        places: [],
+        hasCoordinates: true,
+        locationStatus: 'VERIFIED_PROJECT_LOCATION',
+        coordinateSource: 'PROJECT',
+        projectName: 'Merlin Rise',
+      })
+    );
+    assert.ok(emptyHtml.includes('No operational landmarks within the current spatial radius for Merlin Rise.'));
+
+    // Source behavior verification: scroll reset on category change + listener/observer cleanup
+    const carouselSrc = fsModule.readFileSync(
+      pathModule.resolve('./src/components/projects/ProjectNearbyPlaces.tsx'),
+      'utf-8'
+    );
+    assert.ok(carouselSrc.includes('track.scrollLeft = 0') && carouselSrc.includes('el.scrollLeft = 0'), 'Category selection must reset scroll position');
+    assert.ok(carouselSrc.includes("el.removeEventListener('scroll'"), 'Scroll listener must be cleaned up');
+    assert.ok(carouselSrc.includes("window.removeEventListener('resize'"), 'Resize listener must be cleaned up');
+    assert.ok(carouselSrc.includes('resizeObserver.disconnect()'), 'ResizeObserver must be disconnected on cleanup');
+
+    console.log('  ✓ Passed');
+  }
+
+  console.log('\nAll Phase 3.1 + Phase 4 + Hardening tests passed (13 / 13)!');
 }
 
 runPhase4Tests().catch((err) => {

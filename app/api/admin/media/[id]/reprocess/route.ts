@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { verifyInternalStaff } from '@/src/domain/auth/authorizationBoundary';
+import { hasAnyCapability, getRequiredMediaCapabilities } from '@/src/domain/auth/capabilities';
 import {
   mediaProcessingService,
   isSingleDerivativeWatermarkedAsset,
@@ -14,12 +15,22 @@ export async function POST(
   props: { params: Promise<{ id: string }> }
 ) {
   const reqContext = extractRequestContext(req);
-  const auth = await verifyStaffCapability(req, 'MANAGE_MEDIA');
-  if (!auth.authorized) {
+  const auth = await verifyInternalStaff(req);
+  if (!auth.authorized || !auth.role) {
     return withCorrelationHeaders(
       NextResponse.json(
         { success: false, error: auth.error || 'Unauthorized' },
-        { status: auth.status || 401 }
+        { status: auth.status || auth.statusCode || 401 }
+      ),
+      reqContext.requestId
+    );
+  }
+
+  if (!hasAnyCapability(auth.role, ['MANAGE_MEDIA', 'resale.manageMedia', 'rental.manageMedia'])) {
+    return withCorrelationHeaders(
+      NextResponse.json(
+        { success: false, error: `Forbidden: role '${auth.role}' lacks media permission.` },
+        { status: 403 }
       ),
       reqContext.requestId
     );
@@ -30,6 +41,16 @@ export async function POST(
   if (!existing) {
     return withCorrelationHeaders(
       NextResponse.json({ success: false, error: 'Media asset not found.' }, { status: 404 }),
+      reqContext.requestId
+    );
+  }
+
+  if (!hasAnyCapability(auth.role, getRequiredMediaCapabilities(existing.entityType))) {
+    return withCorrelationHeaders(
+      NextResponse.json(
+        { success: false, error: `Forbidden: role '${auth.role}' lacks media permission for entityType '${existing.entityType}'.` },
+        { status: 403 }
+      ),
       reqContext.requestId
     );
   }

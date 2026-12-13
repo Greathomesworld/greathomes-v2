@@ -1,9 +1,80 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import { requirePostgresDb } from '@/src/lib/persistenceGuard';
 import { places } from '@/src/db/schema';
-import { Place, NearbyPlace, PlaceCategory, PLACE_CATEGORY_REGISTRY } from '@/src/domain/places/entities';
+import {
+  Place,
+  NearbyPlace,
+  PlaceCategory,
+  PlaceImportanceTier,
+  PlaceOperationalStatus,
+  PlaceSourceProvider,
+  PLACE_CATEGORY_REGISTRY,
+} from '@/src/domain/places/entities';
 import { PlaceRepository, NearbyPlaceQuery } from '@/src/domain/places/repositories/placeRepository';
 import { calculateGeodesicDistanceKm, formatDistanceKm } from '@/src/domain/places/spatial/distance';
+import {
+  enrichPlaceGovernance,
+  isEligibleOperationalPlace,
+  normalizePlaceCoordinatePrecisionStatus,
+  normalizePlaceImportanceTier,
+  normalizePlaceOperationalStatus,
+  normalizePlaceSourceProvider,
+  resolvePlaceCoordinatePrecisionStatus,
+} from '@/src/domain/places/poiGovernance';
+
+const legacyPlaceSelect = {
+  id: places.id,
+  name: places.name,
+  category: places.category,
+  categoryDisplay: places.categoryDisplay,
+  latitude: places.latitude,
+  longitude: places.longitude,
+  address: places.address,
+  locality: places.locality,
+  city: places.city,
+  isVerified: places.isVerified,
+  createdAt: places.createdAt,
+  updatedAt: places.updatedAt,
+};
+
+const post0017PlaceSelect = {
+  ...legacyPlaceSelect,
+  corridor: places.corridor,
+  operationalStatus: places.operationalStatus,
+  importanceTier: places.importanceTier,
+  sourceProvider: places.sourceProvider,
+  externalProviderId: places.externalProviderId,
+  lastVerifiedAt: places.lastVerifiedAt,
+  dataProvenance: places.dataProvenance,
+};
+
+const PRE_0017_PLACE_COLUMNS = [
+  'corridor',
+  'operational_status',
+  'importance_tier',
+  'source_provider',
+  'external_provider_id',
+  'last_verified_at',
+  'data_provenance',
+] as const;
+
+function isMissing0018PlaceColumnError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const msg = `${String((err as any).message || '')} ${String((err as any).cause?.message || '')}`;
+  return msg.includes('coordinate_precision_status');
+}
+
+function isMissing0017PlaceColumnError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as any).code || (err as any).cause?.code;
+  const msg = `${String((err as any).message || '')} ${String((err as any).cause?.message || '')}`;
+  if (PRE_0017_PLACE_COLUMNS.some((col) => msg.includes(col))) {
+    return true;
+  }
+  return code === '42703';
+}
+
+// Canonical enum normalization delegated to poiGovernance.ts
 
 export class PlaceRepositoryPostgres implements PlaceRepository {
   /**
@@ -37,15 +108,39 @@ export class PlaceRepositoryPostgres implements PlaceRepository {
     `.trim();
   }
 
-  async findAll(): Promise<Place[]> {
+  private async selectPlacesWithFallback(whereExpr?: any): Promise<any[]> {
     const db = requirePostgresDb('Place');
+    try {
+      return whereExpr
+        ? await db.select().from(places).where(whereExpr)
+        : await db.select().from(places);
+    } catch (err) {
+      if (isMissing0018PlaceColumnError(err)) {
+        try {
+          return whereExpr
+            ? await db.select(post0017PlaceSelect).from(places).where(whereExpr)
+            : await db.select(post0017PlaceSelect).from(places);
+        } catch (err0017) {
+          if (!isMissing0017PlaceColumnError(err0017)) throw err0017;
+          return whereExpr
+            ? await db.select(legacyPlaceSelect).from(places).where(whereExpr)
+            : await db.select(legacyPlaceSelect).from(places);
+        }
+      }
+      if (!isMissing0017PlaceColumnError(err)) throw err;
+      return whereExpr
+        ? await db.select(legacyPlaceSelect).from(places).where(whereExpr)
+        : await db.select(legacyPlaceSelect).from(places);
+    }
+  }
 
-    let rows = await db.select().from(places);
+  async findAll(): Promise<Place[]> {
+    let rows = await this.selectPlacesWithFallback();
     if (rows.length < 10) {
       await this.seedDefaultVerifiedPlaces();
-      rows = await db.select().from(places);
+      rows = await this.selectPlacesWithFallback();
     }
-    return rows.map(r => this.mapRowToEntity(r));
+    return rows.map((r) => this.mapRowToEntity(r));
   }
 
   private async seedDefaultVerifiedPlaces(): Promise<void> {
@@ -222,23 +317,25 @@ export class PlaceRepositoryPostgres implements PlaceRepository {
   }
 
   async findById(id: string): Promise<Place | null> {
-    const db = requirePostgresDb('Place');
-
-    const rows = await db.select().from(places).where(eq(places.id, id));
+    const rows = await this.selectPlacesWithFallback(eq(places.id, id));
     if (rows.length === 0) return null;
     return this.mapRowToEntity(rows[0]);
   }
 
   async findByCategory(category: PlaceCategory): Promise<Place[]> {
-    const db = requirePostgresDb('Place');
-
-    const rows = await db.select().from(places).where(eq(places.category, category));
-    return rows.map(r => this.mapRowToEntity(r));
+    const rows = await this.selectPlacesWithFallback(eq(places.category, category));
+    return rows.map((r) => this.mapRowToEntity(r));
   }
 
   async findNearby(query: NearbyPlaceQuery): Promise<NearbyPlace[]> {
-    const { origin, radiusKm = 15, category, limit = 20 } = query;
-    const allPlaces = await this.findAll();
+    const {
+      origin,
+      radiusKm = 15,
+      category,
+      limit = 50,
+      verifiedOnly = true,
+      operationalOnly = true,
+    } = query;
 
     const categoriesFilter = category
       ? Array.isArray(category)
@@ -246,10 +343,40 @@ export class PlaceRepositoryPostgres implements PlaceRepository {
         : [category]
       : null;
 
+    // Bounding-box SQL pre-filter avoids scanning unrelated distant rows while
+    // remaining 100% compatible with the existing Neon test_DB schema (numeric lat/lng).
+    const latDelta = radiusKm / 111.0 + 0.02;
+    const cosLat = Math.max(0.2, Math.cos((origin.latitude * Math.PI) / 180));
+    const lngDelta = radiusKm / (111.0 * cosLat) + 0.02;
+    const minLat = origin.latitude - latDelta;
+    const maxLat = origin.latitude + latDelta;
+    const minLng = origin.longitude - lngDelta;
+    const maxLng = origin.longitude + lngDelta;
+
+    const conditions = [
+      gte(sql`CAST(${places.latitude} AS DOUBLE PRECISION)`, minLat),
+      lte(sql`CAST(${places.latitude} AS DOUBLE PRECISION)`, maxLat),
+      gte(sql`CAST(${places.longitude} AS DOUBLE PRECISION)`, minLng),
+      lte(sql`CAST(${places.longitude} AS DOUBLE PRECISION)`, maxLng),
+    ];
+
+    if (verifiedOnly) {
+      conditions.push(eq(places.isVerified, true));
+    }
+    if (categoriesFilter && categoriesFilter.length > 0) {
+      conditions.push(inArray(places.category, categoriesFilter));
+    }
+
+    const rows = await this.selectPlacesWithFallback(and(...conditions));
+    const candidates = rows.map((r) => this.mapRowToEntity(r));
+
     const nearbyList: NearbyPlace[] = [];
 
-    for (const place of allPlaces) {
-      if (categoriesFilter && !categoriesFilter.includes(place.category)) {
+    for (const place of candidates) {
+      if (verifiedOnly && !place.isVerified) {
+        continue;
+      }
+      if (operationalOnly && !isEligibleOperationalPlace(place)) {
         continue;
       }
 
@@ -273,30 +400,184 @@ export class PlaceRepositoryPostgres implements PlaceRepository {
     return nearbyList.slice(0, limit);
   }
 
+  private readonly dbOverride?: any;
+
+  constructor(dbOverride?: any) {
+    this.dbOverride = dbOverride;
+  }
+
   async create(data: Omit<Place, 'id' | 'createdAt' | 'updatedAt'>): Promise<Place> {
+    const db = this.dbOverride ?? requirePostgresDb('Place');
+
+    const resolvedPrecision = resolvePlaceCoordinatePrecisionStatus(data.coordinatePrecisionStatus);
+    const hasNonDefaultPrecision =
+      data.coordinatePrecisionStatus !== undefined &&
+      resolvedPrecision !== 'UNVERIFIED_LEGACY_COORDINATE';
+
+    const baseValues = {
+      name: data.name,
+      category: data.category,
+      categoryDisplay: data.categoryDisplay || PLACE_CATEGORY_REGISTRY[data.category]?.label || data.category,
+      latitude: data.latitude.toString(),
+      longitude: data.longitude.toString(),
+      address: data.address,
+      locality: data.locality,
+      city: data.city,
+      isVerified: data.isVerified ?? false,
+    };
+
+    const post0017Values = {
+      ...baseValues,
+      corridor: data.corridor ?? null,
+      operationalStatus: data.operationalStatus ?? 'OPERATIONAL',
+      importanceTier: data.importanceTier ?? 'PRIMARY',
+      sourceProvider: data.sourceProvider ?? 'LEGACY_SEED',
+      externalProviderId: data.externalProviderId ?? null,
+      lastVerifiedAt: data.lastVerifiedAt ? new Date(data.lastVerifiedAt) : null,
+      dataProvenance: data.dataProvenance ?? null,
+    };
+
+    const fullValues = {
+      ...post0017Values,
+      coordinatePrecisionStatus: resolvedPrecision,
+    };
+
+    try {
+      const [row] = await db
+        .insert(places)
+        .values(fullValues as any)
+        .returning();
+      return this.mapRowToEntity(row);
+    } catch (err) {
+      if (isMissing0018PlaceColumnError(err)) {
+        if (hasNonDefaultPrecision) {
+          const migErr = new Error(
+            `Cannot persist coordinate_precision_status '${resolvedPrecision}' until Migration 0018 (0018_poi_coordinate_precision_governance.sql) is applied.`
+          ) as Error & { code?: string };
+          migErr.code = 'MIGRATION_0018_REQUIRED';
+          throw migErr;
+        }
+        const [row] = await db
+          .insert(places)
+          .values(post0017Values as any)
+          .returning(post0017PlaceSelect);
+        return this.mapRowToEntity(row);
+      }
+      if (!isMissing0017PlaceColumnError(err)) throw err;
+      if (hasNonDefaultPrecision) {
+        const migErr = new Error(
+          `Cannot persist coordinate_precision_status '${resolvedPrecision}' until Migration 0018 (0018_poi_coordinate_precision_governance.sql) is applied.`
+        ) as Error & { code?: string };
+        migErr.code = 'MIGRATION_0018_REQUIRED';
+        throw migErr;
+      }
+      const [row] = await db
+        .insert(places)
+        .values(baseValues as any)
+        .returning(legacyPlaceSelect);
+      return this.mapRowToEntity(row);
+    }
+  }
+
+  async update(
+    id: string,
+    patch: Partial<
+      Pick<
+        Place,
+        | 'name'
+        | 'category'
+        | 'categoryDisplay'
+        | 'latitude'
+        | 'longitude'
+        | 'address'
+        | 'locality'
+        | 'corridor'
+        | 'city'
+        | 'isVerified'
+        | 'operationalStatus'
+        | 'importanceTier'
+        | 'sourceProvider'
+        | 'externalProviderId'
+        | 'lastVerifiedAt'
+        | 'dataProvenance'
+        | 'coordinatePrecisionStatus'
+      >
+    >
+  ): Promise<Place | null> {
     const db = requirePostgresDb('Place');
+    const baseValues: Record<string, unknown> = {
+      updatedAt: new Date(),
+    };
 
-    const [row] = await db
-      .insert(places)
-      .values({
-        name: data.name,
-        category: data.category,
-        categoryDisplay: data.categoryDisplay || PLACE_CATEGORY_REGISTRY[data.category]?.label || data.category,
-        latitude: data.latitude.toString(),
-        longitude: data.longitude.toString(),
-        address: data.address,
-        locality: data.locality,
-        city: data.city,
-        isVerified: data.isVerified ?? true,
-      } as any)
-      .returning();
+    if (patch.name !== undefined) baseValues.name = patch.name;
+    if (patch.category !== undefined) {
+      baseValues.category = patch.category;
+      baseValues.categoryDisplay =
+        patch.categoryDisplay || PLACE_CATEGORY_REGISTRY[patch.category]?.label || patch.category;
+    } else if (patch.categoryDisplay !== undefined) {
+      baseValues.categoryDisplay = patch.categoryDisplay;
+    }
+    if (patch.latitude !== undefined) baseValues.latitude = patch.latitude.toString();
+    if (patch.longitude !== undefined) baseValues.longitude = patch.longitude.toString();
+    if (patch.address !== undefined) baseValues.address = patch.address;
+    if (patch.locality !== undefined) baseValues.locality = patch.locality;
+    if (patch.city !== undefined) baseValues.city = patch.city;
+    if (patch.isVerified !== undefined) baseValues.isVerified = patch.isVerified;
 
-    return this.mapRowToEntity(row);
+    const post0017Values: Record<string, unknown> = { ...baseValues };
+    if (patch.corridor !== undefined) post0017Values.corridor = patch.corridor;
+    if (patch.operationalStatus !== undefined) post0017Values.operationalStatus = patch.operationalStatus;
+    if (patch.importanceTier !== undefined) post0017Values.importanceTier = patch.importanceTier;
+    if (patch.sourceProvider !== undefined) post0017Values.sourceProvider = patch.sourceProvider;
+    if (patch.externalProviderId !== undefined) post0017Values.externalProviderId = patch.externalProviderId;
+    if (patch.lastVerifiedAt !== undefined) {
+      post0017Values.lastVerifiedAt = patch.lastVerifiedAt ? new Date(patch.lastVerifiedAt) : null;
+    }
+    if (patch.dataProvenance !== undefined) post0017Values.dataProvenance = patch.dataProvenance;
+
+    const fullValues: Record<string, unknown> = { ...post0017Values };
+    if (patch.coordinatePrecisionStatus !== undefined) {
+      fullValues.coordinatePrecisionStatus = resolvePlaceCoordinatePrecisionStatus(
+        patch.coordinatePrecisionStatus
+      );
+    }
+
+    try {
+      const [row] = await db
+        .update(places)
+        .set(fullValues)
+        .where(eq(places.id, id))
+        .returning();
+      return row ? this.mapRowToEntity(row) : null;
+    } catch (err) {
+      if (isMissing0018PlaceColumnError(err)) {
+        if (patch.coordinatePrecisionStatus !== undefined) {
+          const migErr = new Error(
+            'Cannot persist coordinate_precision_status until Migration 0018 (0018_poi_coordinate_precision_governance.sql) is applied.'
+          ) as Error & { code?: string };
+          migErr.code = 'MIGRATION_0018_REQUIRED';
+          throw migErr;
+        }
+        const [row] = await db
+          .update(places)
+          .set(post0017Values)
+          .where(eq(places.id, id))
+          .returning(post0017PlaceSelect);
+        return row ? this.mapRowToEntity(row) : null;
+      }
+      if (!isMissing0017PlaceColumnError(err)) throw err;
+      const [row] = await db
+        .update(places)
+        .set(baseValues)
+        .where(eq(places.id, id))
+        .returning(legacyPlaceSelect);
+      return row ? this.mapRowToEntity(row) : null;
+    }
   }
 
   private mapRowToEntity(row: any): Place {
     const category = row.category as PlaceCategory;
-    return {
+    return enrichPlaceGovernance({
       id: row.id,
       name: row.name,
       category,
@@ -305,10 +586,18 @@ export class PlaceRepositoryPostgres implements PlaceRepository {
       longitude: parseFloat(row.longitude),
       address: row.address ?? undefined,
       locality: row.locality ?? undefined,
+      corridor: row.corridor ?? undefined,
       city: row.city,
-      isVerified: row.isVerified,
+      isVerified: Boolean(row.isVerified),
+      operationalStatus: normalizePlaceOperationalStatus(row.operationalStatus),
+      importanceTier: normalizePlaceImportanceTier(row.importanceTier),
+      sourceProvider: normalizePlaceSourceProvider(row.sourceProvider),
+      externalProviderId: row.externalProviderId ?? null,
+      lastVerifiedAt: row.lastVerifiedAt ? new Date(row.lastVerifiedAt) : null,
+      dataProvenance: row.dataProvenance ?? null,
+      coordinatePrecisionStatus: normalizePlaceCoordinatePrecisionStatus(row.coordinatePrecisionStatus),
       createdAt: new Date(row.createdAt),
       updatedAt: new Date(row.updatedAt),
-    };
+    });
   }
 }

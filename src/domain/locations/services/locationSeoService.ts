@@ -111,18 +111,24 @@ export class LocationSeoService {
     const curated = CURATED_SEO_METADATA[cleanSlug];
     const cityAncestor = path.find(p => p.type === 'CITY' && p.id !== location.id);
     const districtAncestor = path.find(p => p.type === 'DISTRICT' && p.id !== location.id);
+    const stateAncestor = path.find(p => p.type === 'STATE' && p.id !== location.id);
     const areaAncestor = path.find(p => p.type === 'AREA' && p.id !== location.id);
 
     const isTopLevelRegion =
       location.type === 'STATE' || location.type === 'CITY' || location.type === 'DISTRICT';
+    const isNonWbState = Boolean(
+      stateAncestor && stateAncestor.name.trim().toLowerCase() !== 'west bengal'
+    );
     const regionContextName = cityAncestor
       ? cityAncestor.name
       : districtAncestor
         ? districtAncestor.name
         : isTopLevelRegion
           ? ''
-          : 'Kolkata';
-    const cityNameForDesc = regionContextName || location.name || 'Kolkata';
+          : isNonWbState
+            ? stateAncestor!.name
+            : 'Kolkata';
+    const cityNameForDesc = regionContextName || location.name || stateAncestor?.name || 'India';
 
     const locLower = location.name.trim().toLowerCase();
     const regionLower = regionContextName.trim().toLowerCase();
@@ -422,6 +428,14 @@ export class LocationSeoService {
     });
 
     const levelPublicName = LOCATION_LEVEL_PUBLIC_NAMES[location.type] || location.type;
+    const stateAncestorForSchema = path.find(p => p.type === 'STATE' && p.id !== location.id);
+    const districtOrCityAncestorForSchema =
+      path.find(p => p.type === 'CITY' && p.id !== location.id) ||
+      path.find(p => p.type === 'DISTRICT' && p.id !== location.id);
+    const schemaRegionText =
+      location.type === 'STATE'
+        ? `${levelPublicName} in India`
+        : `${levelPublicName} in ${stateAncestorForSchema?.name || districtOrCityAncestorForSchema?.name || 'India'}, India`;
 
     return {
       '@context': 'https://schema.org',
@@ -432,7 +446,7 @@ export class LocationSeoService {
           description: description || undefined,
           url: canonicalUrl,
           additionalType: `https://schema.org/${location.type === 'CITY' ? 'City' : 'AdministrativeArea'}`,
-          disambiguatingDescription: `${levelPublicName} in West Bengal, India`,
+          disambiguatingDescription: schemaRegionText,
           ...(location.latitude !== null && location.latitude !== undefined && location.longitude !== null && location.longitude !== undefined
             ? {
                 geo: {
@@ -445,6 +459,7 @@ export class LocationSeoService {
           address: {
             '@type': 'PostalAddress',
             addressLocality: location.name,
+            ...(stateAncestorForSchema?.name ? { addressRegion: stateAncestorForSchema.name } : {}),
             addressCountry: 'IN',
           },
         },

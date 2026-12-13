@@ -15,6 +15,7 @@ import {
   sanitizeMetaDescription,
   SITE_ORIGIN,
 } from '@/src/domain/seo/metadataBuilder';
+import { resolveLocationHierarchyContext } from '@/src/domain/projects/reraAuthority';
 
 export const revalidate = 120;
 
@@ -39,7 +40,16 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   }
 
   const localityName = listing.location?.name || listing.customLocalityDisplay || 'Kolkata';
-  const locationWithCity = formatLocationWithCity(localityName, 'Kolkata');
+  const locCtx = resolveLocationHierarchyContext(
+    listing.location ? { name: listing.location.name } : { name: localityName }
+  );
+  const resolvedCity =
+    locCtx.cityName ||
+    (locCtx.stateName && locCtx.stateName.toLowerCase() !== 'west bengal' ? locCtx.stateName : 'Kolkata');
+  const locationWithCity =
+    listing.locationDisplay && listing.locationDisplay.toLowerCase().includes(localityName.toLowerCase())
+      ? listing.locationDisplay
+      : formatLocationWithCity(localityName, resolvedCity);
   const locationContext = listing.project?.name
     ? ` at ${listing.project.name}, ${locationWithCity}`
     : listing.customProjectDisplay
@@ -167,10 +177,13 @@ export default async function RentalListingDetailPage({ params }: PageProps) {
     .map((m) => normalizePublicSeoImageUrl(m.url))
     .filter((u): u is string => Boolean(u));
 
-  const fallbackSchemaDesc = `${listing.title} for rent in ${formatLocationWithCity(
-    listing.location?.name || listing.customLocalityDisplay,
-    'Kolkata'
-  )}`;
+  const schemaLocCtx = resolveLocationHierarchyContext({
+    name: listing.location?.name || listing.customLocalityDisplay || null,
+  });
+  const fallbackSchemaDesc = `${listing.title} for rent in ${
+    listing.locationDisplay ||
+    formatLocationWithCity(listing.location?.name || listing.customLocalityDisplay, schemaLocCtx.cityName || 'Kolkata')
+  }`;
   const cleanSchemaDesc = sanitizeMetaDescription(listing.description, fallbackSchemaDesc, {
     minLength: 40,
     maxLength: 260,
@@ -201,7 +214,7 @@ export default async function RentalListingDetailPage({ params }: PageProps) {
     address: {
       '@type': 'PostalAddress',
       addressLocality: listing.location?.name || listing.customLocalityDisplay || 'Kolkata',
-      addressRegion: 'West Bengal',
+      addressRegion: schemaLocCtx.stateName || 'West Bengal',
       addressCountry: 'IN',
     },
   };

@@ -18,6 +18,7 @@ export type StaffCapability =
   | 'location.create'
   | 'location.update'
   | 'location.archive'
+  | 'location.verifyEntrance'
   | 'MANAGE_LOCATIONS'
 
   // Projects
@@ -56,6 +57,12 @@ export type StaffCapability =
   | 'amenity.update'
   | 'amenity.delete'
 
+  // Furnishings Master Catalogue (separate from Amenities)
+  | 'furnishing.read'
+  | 'furnishing.create'
+  | 'furnishing.update'
+  | 'furnishing.delete'
+
   // FAQ
   | 'faq.read'
   | 'faq.create'
@@ -77,9 +84,11 @@ export type StaffCapability =
   | 'resale.review'
   | 'resale.approve'
   | 'resale.publish'
+  | 'resale.pause'
   | 'resale.archive'
   | 'resale.manageMedia'
   | 'resale.manageAmenities'
+  | 'resale.manageFurnishings'
   | 'resale.manageVerification'
   | 'MANAGE_RESALE'
 
@@ -91,9 +100,11 @@ export type StaffCapability =
   | 'rental.review'
   | 'rental.approve'
   | 'rental.publish'
+  | 'rental.pause'
   | 'rental.archive'
   | 'rental.manageMedia'
   | 'rental.manageAmenities'
+  | 'rental.manageFurnishings'
   | 'rental.manageVerification'
   | 'MANAGE_RENTAL'
 
@@ -109,6 +120,7 @@ export type StaffCapability =
   | 'listing.archive'
   | 'listing.manageMedia'
   | 'listing.manageAmenities'
+  | 'listing.manageFurnishings'
   | 'listing.manageVerification'
 
   // Enquiries
@@ -166,7 +178,16 @@ export type StaffCapability =
   | 'partner.reject'
   | 'partner.suspend'
   | 'partner.revoke'
-  | 'partner.reactivate';
+  | 'partner.reactivate'
+
+  // Property Portfolio Engine
+  | 'portfolio.read'
+  | 'portfolio.create'
+  | 'portfolio.update'
+  | 'portfolio.publish'
+  | 'portfolio.share'
+  | 'portfolio.delete'
+  | 'portfolio.manageAll';
 
 const ALL_RESALE_CAPS: StaffCapability[] = [
   'resale.read',
@@ -176,9 +197,11 @@ const ALL_RESALE_CAPS: StaffCapability[] = [
   'resale.review',
   'resale.approve',
   'resale.publish',
+  'resale.pause',
   'resale.archive',
   'resale.manageMedia',
   'resale.manageAmenities',
+  'resale.manageFurnishings',
   'resale.manageVerification',
   'MANAGE_RESALE',
 ];
@@ -191,9 +214,11 @@ const ALL_RENTAL_CAPS: StaffCapability[] = [
   'rental.review',
   'rental.approve',
   'rental.publish',
+  'rental.pause',
   'rental.archive',
   'rental.manageMedia',
   'rental.manageAmenities',
+  'rental.manageFurnishings',
   'rental.manageVerification',
   'MANAGE_RENTAL',
 ];
@@ -210,6 +235,7 @@ const ALL_LISTING_CAPS: StaffCapability[] = [
   'listing.archive',
   'listing.manageMedia',
   'listing.manageAmenities',
+  'listing.manageFurnishings',
   'listing.manageVerification',
 ];
 
@@ -236,6 +262,25 @@ const ALL_PARTNER_CAPS: StaffCapability[] = [
   'partner.reactivate',
 ];
 
+const ALL_PORTFOLIO_CAPS: StaffCapability[] = [
+  'portfolio.read',
+  'portfolio.create',
+  'portfolio.update',
+  'portfolio.publish',
+  'portfolio.share',
+  'portfolio.delete',
+  'portfolio.manageAll',
+];
+
+const SCOPED_PORTFOLIO_CAPS: StaffCapability[] = [
+  'portfolio.read',
+  'portfolio.create',
+  'portfolio.update',
+  'portfolio.publish',
+  'portfolio.share',
+  'portfolio.delete',
+];
+
 const ALL_CAPABILITIES_LIST: StaffCapability[] = [
   'dashboard.read',
   'VIEW_DASHBOARD',
@@ -249,6 +294,7 @@ const ALL_CAPABILITIES_LIST: StaffCapability[] = [
   'location.create',
   'location.update',
   'location.archive',
+  'location.verifyEntrance',
   'MANAGE_LOCATIONS',
   'project.read',
   'project.create',
@@ -276,6 +322,10 @@ const ALL_CAPABILITIES_LIST: StaffCapability[] = [
   'amenity.create',
   'amenity.update',
   'amenity.delete',
+  'furnishing.read',
+  'furnishing.create',
+  'furnishing.update',
+  'furnishing.delete',
   'faq.read',
   'faq.create',
   'faq.update',
@@ -318,6 +368,7 @@ const ALL_CAPABILITIES_LIST: StaffCapability[] = [
   'submission.resolveCorrection',
   'submission.resolveRemoval',
   ...ALL_PARTNER_CAPS,
+  ...ALL_PORTFOLIO_CAPS,
 ];
 
 export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
@@ -335,6 +386,7 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'location.create',
     'location.update',
     'location.archive',
+    'location.verifyEntrance',
     'MANAGE_LOCATIONS',
     'project.read',
     'project.create',
@@ -362,6 +414,10 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'amenity.create',
     'amenity.update',
     'amenity.delete',
+    'furnishing.read',
+    'furnishing.create',
+    'furnishing.update',
+    'furnishing.delete',
     'faq.read',
     'faq.create',
     'faq.update',
@@ -397,17 +453,20 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'submission.resolveCorrection',
     'submission.resolveRemoval',
     ...ALL_PARTNER_CAPS,
+    ...ALL_PORTFOLIO_CAPS,
   ],
   VERIFICATION_EXECUTIVE: [
     'dashboard.read',
     'VIEW_DASHBOARD',
     'location.read',
+    'location.verifyEntrance',
     'project.read',
     'developer.read',
     'configuration.read',
     'rera.read',
     'media.read',
     'amenity.read',
+    'furnishing.read',
     'resale.read',
     'rental.read',
     'listing.read',
@@ -452,6 +511,10 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'amenity.create',
     'amenity.update',
     'amenity.delete',
+    'furnishing.read',
+    'furnishing.create',
+    'furnishing.update',
+    'furnishing.delete',
     'faq.read',
     'faq.create',
     'faq.update',
@@ -504,6 +567,10 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'amenity.create',
     'amenity.update',
     'amenity.delete',
+    'furnishing.read',
+    'furnishing.create',
+    'furnishing.update',
+    'furnishing.delete',
     'faq.read',
     'faq.create',
     'faq.update',
@@ -523,16 +590,24 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'developer.read',
     'location.read',
     'media.read',
+    'amenity.read',
+    'furnishing.read',
     'resale.read',
     'resale.create',
     'resale.update',
     'resale.submit',
     'resale.review',
+    'resale.manageAmenities',
+    'resale.manageFurnishings',
+    'resale.manageMedia',
     'rental.read',
     'rental.create',
     'rental.update',
     'rental.submit',
     'rental.review',
+    'rental.manageAmenities',
+    'rental.manageFurnishings',
+    'rental.manageMedia',
     'listing.read',
     'listing.create',
     'listing.update',
@@ -552,6 +627,7 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'customer_intelligence.read',
     'customer_intelligence.write',
     'customer_intelligence.pii',
+    ...ALL_PORTFOLIO_CAPS,
   ],
   SALES_EXECUTIVE: [
     'dashboard.read',
@@ -561,14 +637,22 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'developer.read',
     'location.read',
     'media.read',
+    'amenity.read',
+    'furnishing.read',
     'resale.read',
     'resale.create',
     'resale.update',
     'resale.submit',
+    'resale.manageAmenities',
+    'resale.manageFurnishings',
+    'resale.manageMedia',
     'rental.read',
     'rental.create',
     'rental.update',
     'rental.submit',
+    'rental.manageAmenities',
+    'rental.manageFurnishings',
+    'rental.manageMedia',
     'listing.read',
     'listing.create',
     'listing.update',
@@ -585,6 +669,7 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'customer_intelligence.read',
     'customer_intelligence.write',
     'customer_intelligence.pii',
+    ...SCOPED_PORTFOLIO_CAPS,
   ],
   TELECALLER: [
     'dashboard.read',
@@ -614,14 +699,22 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'developer.read',
     'location.read',
     'media.read',
+    'amenity.read',
+    'furnishing.read',
     'resale.read',
     'resale.create',
     'resale.update',
     'resale.submit',
+    'resale.manageAmenities',
+    'resale.manageFurnishings',
+    'resale.manageMedia',
     'rental.read',
     'rental.create',
     'rental.update',
     'rental.submit',
+    'rental.manageAmenities',
+    'rental.manageFurnishings',
+    'rental.manageMedia',
     'listing.read',
     'listing.create',
     'listing.update',
@@ -638,6 +731,7 @@ export const ROLE_CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     'customer_intelligence.read',
     'customer_intelligence.write',
     'customer_intelligence.pii',
+    ...SCOPED_PORTFOLIO_CAPS,
   ],
   ANALYST: [
     'dashboard.read',
@@ -670,23 +764,9 @@ export function hasCapability(role: StaffRole, capability: StaffCapability): boo
   const caps = getRoleCapabilities(role);
   if (caps.includes(capability)) return true;
 
-  // Cross-alias checks for legacy & specialized capabilities
+  // Dashboard legacy alias
   if (capability === 'dashboard.read' && caps.includes('VIEW_DASHBOARD')) return true;
   if (capability === 'VIEW_DASHBOARD' && caps.includes('dashboard.read')) return true;
-
-  if (capability.startsWith('listing.')) {
-    const sub = capability.replace('listing.', '');
-    if (caps.includes(`resale.${sub}` as StaffCapability) || caps.includes(`rental.${sub}` as StaffCapability)) {
-      return true;
-    }
-  }
-
-  if (capability.startsWith('resale.') || capability.startsWith('rental.')) {
-    const sub = capability.replace(/^(resale|rental)\./, '');
-    if (caps.includes(`listing.${sub}` as StaffCapability)) {
-      return true;
-    }
-  }
 
   return false;
 }
@@ -709,6 +789,7 @@ export function assertCapability(role: StaffRole, capability: StaffCapability): 
 
 export interface StaffSessionContext {
   authenticated: boolean;
+  staffId?: string | null;
   role: StaffRole;
   displayName: string;
   capabilities: StaffCapability[];

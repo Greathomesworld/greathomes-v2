@@ -10,7 +10,7 @@ export interface PostPropertyLocationOption {
 
 const EXCLUDED_HIERARCHY_TYPES = new Set(['STATE', 'CITY', 'DISTRICT']);
 
-export function buildSelectableKolkataLocations(rawLocations: any[]): PostPropertyLocationOption[] {
+export function buildSelectableLocations(rawLocations: any[]): PostPropertyLocationOption[] {
   if (!Array.isArray(rawLocations) || rawLocations.length === 0) {
     return [];
   }
@@ -41,15 +41,22 @@ export function buildSelectableKolkataLocations(rawLocations: any[]): PostProper
       const baseName = String(loc.name || '').trim();
       const parent = loc.parentId ? byId.get(String(loc.parentId)) : null;
       const parentType = String(parent?.type || '').toUpperCase();
+      const parentName = String(parent?.name || '').trim();
+      const parentSlug = String(parent?.slug || '').trim().toLowerCase();
       const isAmbiguous = (nameCounts.get(baseName.toLowerCase()) || 0) > 1;
+      const isNonKolkataParentCityOrDistrict =
+        (parentType === 'CITY' || parentType === 'DISTRICT') && parentSlug !== 'kolkata';
       const parentUseful =
-        Boolean(parent?.name) &&
-        !EXCLUDED_HIERARCHY_TYPES.has(parentType) &&
-        !baseName.toLowerCase().includes(String(parent.name).toLowerCase());
+        Boolean(parentName) &&
+        (!EXCLUDED_HIERARCHY_TYPES.has(parentType) || isNonKolkataParentCityOrDistrict) &&
+        !baseName.toLowerCase().includes(parentName.toLowerCase());
 
       const label =
-        (String(loc.type || '').toUpperCase() === 'NEIGHBOURHOOD' || isAmbiguous) && parentUseful
-          ? `${baseName} (${String(parent.name).trim()})`
+        (String(loc.type || '').toUpperCase() === 'NEIGHBOURHOOD' ||
+          isAmbiguous ||
+          isNonKolkataParentCityOrDistrict) &&
+        parentUseful
+          ? `${baseName} (${parentName})`
           : baseName;
 
       return {
@@ -69,3 +76,5 @@ export function buildSelectableKolkataLocations(rawLocations: any[]): PostProper
     })
     .map(({ id, name, label, slug, type }) => ({ id, name, label, slug, type }));
 }
+
+export const buildSelectableKolkataLocations = buildSelectableLocations;

@@ -120,6 +120,69 @@
       "when": 1799500000000,
       "tag": "0016_customer_interests_and_perf_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1800000000000,
+      "tag": "0017_location_connectivity_governance",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1800500000000,
+      "tag": "0018_poi_coordinate_precision_governance",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1801000000000,
+      "tag": "0019_resale_rental_classification_and_config_linkage",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1801500000000,
+      "tag": "0020_furnishings_catalogue_and_listing_inventory",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1802000000000,
+      "tag": "0021_resale_rental_structural_property_specs",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1802500000000,
+      "tag": "0022_property_portfolio_engine",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1803000000000,
+      "tag": "0023_portfolio_recommendation_tier",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1803500000000,
+      "tag": "0024_portfolio_version_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1804000000000,
+      "tag": "0025_portfolio_perf_indexes",
+      "breakpoints": true
     }
   ]
 }

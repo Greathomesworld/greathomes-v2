@@ -92,7 +92,7 @@ export function DiscoveryNearbyBanner({
   };
 
   const isPreciseGps = meta.source === 'GPS';
-  const areaLabel = meta.nearestLocationName || meta.approximateCity || 'Kolkata';
+  const areaLabel = meta.nearestLocationName || meta.approximateCity || 'your area';
   const itemWord =
     mode === 'projects'
       ? totalCount === 1
@@ -145,10 +145,10 @@ export function DiscoveryNearbyBanner({
                     'Sorted by nearest first. Resale and rental distances are generalized to their micro-market for owner privacy.'
                   )
                 ) : (
-                  'Your current location appears outside Kolkata Metro. Expand your radius or pick a Kolkata locality below.'
+                  'Your current location is outside active local listings. Expand your radius or pick a featured locality below.'
                 )
               ) : (
-                'Showing properties near your approximate area. Enable current location for closer results or choose any Kolkata locality.'
+                'Showing properties near your approximate area. Enable current location for closer results or choose a specific locality.'
               )}
             </p>
           </div>
@@ -200,7 +200,7 @@ export function DiscoveryNearbyBanner({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 text-xs font-display font-semibold text-neutral-800 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3 h-3 text-neutral-500" aria-hidden="true" />
-            <span>Search all Kolkata</span>
+            <span>Search all locations</span>
           </button>
         </div>
       </div>
@@ -211,7 +211,7 @@ export function DiscoveryNearbyBanner({
           <div className="flex items-center gap-2 text-xs font-body text-neutral-700">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
             <span>
-              No verified {itemWord} matched within {meta.radiusKm} km. Try expanding to 25 km or explore a nearby Kolkata locality:
+              No verified {itemWord} matched within {meta.radiusKm} km. Try expanding to 25 km or explore a featured locality:
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">

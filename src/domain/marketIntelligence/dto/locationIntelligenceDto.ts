@@ -1,6 +1,7 @@
 import { LocationType } from '../../locations/entities';
 import { MetricScope } from '../types';
 import { MarketFreshnessInfo } from '../entities';
+import { PlaceCoordinatePrecisionStatus } from '../../places/entities';
 
 export interface LocationBreadcrumbDto {
   name: string;
@@ -100,12 +101,20 @@ export interface ConnectivityPlaceDto {
   distanceDisplay: string;
   latitude?: number | null;
   longitude?: number | null;
+  locality?: string | null;
+  distanceMetric?: 'ROAD_ROUTE' | 'GEODESIC_STRAIGHT_LINE' | 'UNAVAILABLE';
+  isApproximateOrigin?: boolean;
+  operationalStatus?: string;
+  coordinatePrecisionStatus?: PlaceCoordinatePrecisionStatus;
 }
 
 export interface ConnectivityIntelligenceDto {
   status: 'AVAILABLE' | 'NOT_AVAILABLE';
   placesByCategory: Record<string, ConnectivityPlaceDto[]>;
   totalNearbyPlaces: number;
+  isApproximateOrigin?: boolean;
+  distanceMetric?: 'GEODESIC_STRAIGHT_LINE' | 'ROAD_ROUTE' | 'UNAVAILABLE';
+  disclosureMessage?: string | null;
 }
 
 export interface PublicProjectRefDto {

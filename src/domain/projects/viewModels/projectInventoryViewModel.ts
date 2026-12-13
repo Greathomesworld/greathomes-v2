@@ -8,6 +8,12 @@ import {
   sanitizeMetaDescription,
   SITE_ORIGIN,
 } from '../../seo/metadataBuilder';
+import { resolveLocationHierarchyContext } from '../reraAuthority';
+import { formatProjectLocationShortLabel } from './projectLocationViewModel';
+import {
+  parseBhkQueryParamStrict,
+  parseConfigurationTypology,
+} from '../typology';
 
 export const PROJECT_INVENTORY_PAGE_SIZE = 9;
 export const PROJECT_CAROUSEL_MAX_ITEMS = 6;
@@ -139,12 +145,12 @@ export function resolveCanonicalProjectHeroMedia(
     return null;
   }
 
-  const localityName = project.location?.name?.trim() || 'Kolkata';
+  const shortLocationLabel = formatProjectLocationShortLabel(project.location) || 'India';
   const modeLabel = mode === 'RESALE' ? 'Resale Apartments' : 'Apartments for Rent';
   const customAlt = candidate.altText?.trim() || candidate.caption?.trim();
   const alt = customAlt
-    ? `${project.name} (${customAlt}) — ${modeLabel} in ${localityName}, Kolkata`
-    : `${project.name} — ${modeLabel} in ${localityName}, Kolkata`;
+    ? `${project.name} (${customAlt}) — ${modeLabel} in ${shortLocationLabel}`
+    : `${project.name} — ${modeLabel} in ${shortLocationLabel}`;
 
   return {
     url: candidate.url.trim(),
@@ -205,14 +211,21 @@ export function buildProjectInventorySeoMetadata(options: {
 
   const isResale = mode === 'RESALE';
   const rawLocality = project.location?.name?.trim();
-  const locationClause = formatLocationWithCity(rawLocality, 'Kolkata');
+  const locCtx = resolveLocationHierarchyContext(project.location);
+  const resolvedCity =
+    locCtx.cityName ||
+    locCtx.districtName ||
+    locCtx.stateName ||
+    null;
+  const locationClause = formatLocationWithCity(rawLocality, resolvedCity);
   const canonicalPath = `/projects/${project.slug}/${isResale ? 'resale' : 'rent'}`;
 
   const cleanProjectName = project.name.split(/\s*[—–]\s*/)[0].trim() || project.name.trim();
+  const shortTitleLoc = rawLocality || resolvedCity;
 
   const baseTitle = isResale
-    ? `Resale Flats in ${cleanProjectName}, ${rawLocality && rawLocality.toLowerCase() !== 'kolkata' ? rawLocality : 'Kolkata'}`
-    : `Flats for Rent in ${cleanProjectName}, ${rawLocality && rawLocality.toLowerCase() !== 'kolkata' ? rawLocality : 'Kolkata'}`;
+    ? `Resale Flats in ${cleanProjectName}, ${shortTitleLoc}`
+    : `Flats for Rent in ${cleanProjectName}, ${shortTitleLoc}`;
 
   const titleCountBucket = formatInventoryTitleCountBucket(totalEligibleCount);
   const rawTitle = titleCountBucket
@@ -272,7 +285,11 @@ export function parseProjectResaleSearchParams(
   searchParams: Record<string, string | string[] | undefined>
 ): ParsedProjectResaleSearchParams {
   const bhkRaw = getFirstString(searchParams.bhk);
-  const bedroomCount = bhkRaw ? parsePositiveInt(bhkRaw, 0) || undefined : undefined;
+  const bhkParsed = parseBhkQueryParamStrict(bhkRaw);
+  const bedroomCount = bhkParsed.status === 'valid' ? bhkParsed.value : undefined;
+
+  const typologyRaw = getFirstString(searchParams.typology);
+  const typology = typologyRaw ? parseConfigurationTypology(typologyRaw) ?? undefined : undefined;
 
   const minPrice = parsePositiveNumber(getFirstString(searchParams.minPrice));
   const maxPrice = parsePositiveNumber(getFirstString(searchParams.maxPrice));
@@ -301,6 +318,7 @@ export function parseProjectResaleSearchParams(
 
   const hasActiveFilters = Boolean(
     bedroomCount !== undefined ||
+      typology !== undefined ||
       minPrice !== undefined ||
       maxPrice !== undefined ||
       furnishing ||
@@ -315,6 +333,7 @@ export function parseProjectResaleSearchParams(
   return {
     filter: {
       bedroomCount,
+      typology,
       minPrice,
       maxPrice,
       furnishing,
@@ -345,7 +364,11 @@ export function parseProjectRentalSearchParams(
   searchParams: Record<string, string | string[] | undefined>
 ): ParsedProjectRentalSearchParams {
   const bhkRaw = getFirstString(searchParams.bhk);
-  const bedroomCount = bhkRaw ? parsePositiveInt(bhkRaw, 0) || undefined : undefined;
+  const bhkParsed = parseBhkQueryParamStrict(bhkRaw);
+  const bedroomCount = bhkParsed.status === 'valid' ? bhkParsed.value : undefined;
+
+  const typologyRaw = getFirstString(searchParams.typology);
+  const typology = typologyRaw ? parseConfigurationTypology(typologyRaw) ?? undefined : undefined;
 
   const minRent = parsePositiveNumber(getFirstString(searchParams.minRent));
   const maxRent = parsePositiveNumber(getFirstString(searchParams.maxRent));
@@ -374,6 +397,7 @@ export function parseProjectRentalSearchParams(
 
   const hasActiveFilters = Boolean(
     bedroomCount !== undefined ||
+      typology !== undefined ||
       minRent !== undefined ||
       maxRent !== undefined ||
       furnishing ||
@@ -388,6 +412,7 @@ export function parseProjectRentalSearchParams(
   return {
     filter: {
       bedroomCount,
+      typology,
       minRent,
       maxRent,
       furnishing,

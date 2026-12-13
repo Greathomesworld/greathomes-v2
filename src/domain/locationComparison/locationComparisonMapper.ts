@@ -233,6 +233,7 @@ export function buildLocationComparisonDTO(
   const connectivityRows: ConnectivityRow[] = connectivityCategories.map(({ cat, display }) => {
     const closestNames: Record<string, string | null> = {};
     const closestDistances: Record<string, number | null> = {};
+    const closestPrecisionStatus: Record<string, import('../places/entities').PlaceCoordinatePrecisionStatus | null> = {};
     const counts: Record<string, number> = {};
 
     for (const loc of sortedItems) {
@@ -243,9 +244,11 @@ export function buildLocationComparisonDTO(
         const sorted = [...places].sort((a, b) => a.distanceKm - b.distanceKm);
         closestNames[loc.slug] = sorted[0].name;
         closestDistances[loc.slug] = sorted[0].distanceKm;
+        closestPrecisionStatus[loc.slug] = sorted[0].coordinatePrecisionStatus ?? null;
       } else {
         closestNames[loc.slug] = null;
         closestDistances[loc.slug] = null;
+        closestPrecisionStatus[loc.slug] = null;
       }
     }
 
@@ -254,6 +257,7 @@ export function buildLocationComparisonDTO(
       categoryDisplay: display,
       closestPlaceName: closestNames,
       closestDistanceKm: closestDistances,
+      closestPrecisionStatus,
       placeCount: counts,
     };
   });

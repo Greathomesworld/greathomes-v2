@@ -8,6 +8,7 @@ import { clearStaffSession, buildStaffContext } from '@/src/lib/adminAuth';
 
 interface AdminAuthContextType {
   authenticated: boolean;
+  staffId: string | null;
   role: StaffRole;
   displayName: string;
   capabilities: StaffCapability[];
@@ -52,15 +53,22 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
       try {
-        const res = await fetch('/api/admin/auth', { method: 'GET', credentials: 'same-origin', cache: 'no-store' });
+        const res = await fetch('/api/admin/auth', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
         // Parse safe server error details even on non-2xx responses so the setup screen can
         // distinguish a bad token, disabled bootstrap, an already-initialized account, or DB issues.
         const data = await res.json().catch(() => null);
         if (cancelled) return;
         if (data?.authenticated && data.context?.role) {
           authenticatedRef.current = true;
-          setSession(buildStaffContext(data.context.role, data.context.displayName));
+          setSession(buildStaffContext(data.context.role, data.context.displayName, data.context.staffId ?? null));
         } else {
           authenticatedRef.current = false;
           clearStaffSession();
@@ -73,6 +81,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
           setSession(buildStaffContext(null));
         }
       } finally {
+        clearTimeout(timeoutId);
         if (!cancelled) setLoading(false);
       }
     }
@@ -94,24 +103,30 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
       });
       const data = await res.json().catch(() => null);
       if (resetPassword && data?.success && data?.passwordReset === true && data?.authenticated === false) {
+        authenticatedRef.current = false;
         clearStaffSession(); setSession(buildStaffContext(null));
         return 'password-reset';
       }
       if (bootstrap && data?.success && data?.accountCreated === true && data?.authenticated === false) {
+        authenticatedRef.current = false;
         clearStaffSession(); setSession(buildStaffContext(null));
         return 'bootstrap-complete';
       }
       if (!res.ok) {
+        authenticatedRef.current = false;
         clearStaffSession(); setSession(buildStaffContext(null));
         return { error: typeof data?.error === 'string' ? data.error : `Authentication request failed (HTTP ${res.status}).` };
       }
       if (!data?.success || !data?.authenticated || !data?.context?.role) {
+        authenticatedRef.current = false;
         clearStaffSession(); setSession(buildStaffContext(null));
         return { error: typeof data?.error === 'string' ? data.error : 'The server did not establish a valid staff session.' };
       }
-      setSession(buildStaffContext(data.context.role, data.context.displayName));
+      authenticatedRef.current = true;
+      setSession(buildStaffContext(data.context.role, data.context.displayName, data.context.staffId ?? null));
       return true;
     } catch {
+      authenticatedRef.current = false;
       clearStaffSession(); setSession(buildStaffContext(null)); return { error: 'Could not reach the staff authentication service. Check the Preview deployment and try again.' };
     } finally { setLoading(false); }
   };
@@ -123,7 +138,23 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     void fetch('/api/admin/auth', { method: 'DELETE', credentials: 'same-origin', cache: 'no-store' }).catch(() => undefined);
   };
 
-  return <AdminAuthContext.Provider value={{ authenticated: session.authenticated, role: session.role, displayName: session.displayName, capabilities: session.capabilities, loading, hasCapability, login, logout }}>{children}</AdminAuthContext.Provider>;
+  return (
+    <AdminAuthContext.Provider
+      value={{
+        authenticated: session.authenticated,
+        staffId: session.staffId ?? null,
+        role: session.role,
+        displayName: session.displayName,
+        capabilities: session.capabilities,
+        loading,
+        hasCapability,
+        login,
+        logout,
+      }}
+    >
+      {children}
+    </AdminAuthContext.Provider>
+  );
 }
 
 export function useAdminAuth() {

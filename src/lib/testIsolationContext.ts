@@ -8,6 +8,7 @@ const testIsolationStorage = new AsyncLocalStorage<boolean>();
 
 export const TEST_SANDBOX_DIR = '/tmp/gh-media-test-sandbox';
 export const TEST_STORAGE_DIR = path.join(TEST_SANDBOX_DIR, 'storage');
+export const TEST_PRIVATE_STORAGE_DIR = path.join(TEST_SANDBOX_DIR, 'private-storage');
 export const TEST_DB_FILE = path.join(TEST_SANDBOX_DIR, 'media_assets.json');
 export const TEST_AUDIT_FILE = path.join(TEST_SANDBOX_DIR, 'audit_logs.json');
 export const TEST_ENTITY_MEDIA_FILE = path.join(TEST_SANDBOX_DIR, 'entity_media.json');

@@ -19,7 +19,7 @@ export function ProjectConsiderations({ project }: ProjectConsiderationsProps) {
   if (project.rera.hasVerifiedReraBadge && project.rera.registrationNumber) {
     whyConsiderPoints.push({
       title: 'Verified RERA Compliance',
-      desc: `Officially verified under ${project.rera.authority || 'WBRERA'} registration ${project.rera.registrationNumber}, ensuring statutory transparency.`,
+      desc: `Officially verified under ${project.rera.authority || 'RERA'} registration ${project.rera.registrationNumber}, ensuring statutory transparency.`,
       icon: ShieldCheck,
     });
   }

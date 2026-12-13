@@ -129,6 +129,7 @@ export async function handleGetCustomerSubmissionDetail(
         resaleListingId: detail.resaleListingId,
         rentalListingId: detail.rentalListingId,
         publishedListingSlug: detail.publishedListingSlug,
+        linkedListingStatus: detail.linkedListingStatus ?? null,
         createdAt: detail.createdAt,
         updatedAt: detail.updatedAt,
         submittedAt: detail.submittedAt,
@@ -208,6 +209,60 @@ export async function handleWithdrawCustomerSubmission(
       return withCorrelationHeaders(response, requestId);
     }
     const errMsg = err instanceof Error ? err.message : 'Failed to withdraw property submission.';
+    const isNotFound = errMsg.includes('not found');
+    const status =
+      err instanceof PropertySubmissionDomainError
+        ? err.statusCode
+        : isNotFound
+        ? 404
+        : 409;
+    const response = NextResponse.json({ success: false, error: errMsg }, { status });
+    return withCorrelationHeaders(response, requestId);
+  }
+}
+
+export async function handleDeleteCustomerDraft(
+  req: NextRequest,
+  submissionId: string,
+  deps?: CustomerSubmissionRouteDependencies
+): Promise<NextResponse> {
+  const { requestId } = extractRequestContext(req);
+  const verifyAuth = deps?.authVerifier ?? verifyCustomerAuth;
+  const service = deps?.service ?? propertySubmissionService;
+
+  const auth = await verifyAuth(req);
+  if (!auth.authorized || !auth.customerId) {
+    const response = NextResponse.json(
+      { success: false, error: auth.error || 'Customer authentication required.' },
+      { status: auth.statusCode || 401 }
+    );
+    return withCorrelationHeaders(response, requestId);
+  }
+
+  try {
+    const result = await service.deleteDraft(submissionId, auth.customerId);
+    const response = NextResponse.json({
+      success: true,
+      deleted: result.deleted,
+      submissionId: result.submissionId,
+      deletedMediaCount: result.deletedMediaCount,
+      deletedDuplicateFlagsCount: result.deletedDuplicateFlagsCount,
+      message: 'Your draft property submission has been permanently deleted.',
+    });
+    response.headers.set('Cache-Control', 'no-store, max-age=0');
+    return withCorrelationHeaders(response, requestId);
+  } catch (err: unknown) {
+    if (isPersistenceUnavailableError(err)) {
+      const response = NextResponse.json(
+        {
+          success: false,
+          error: 'Property submission service is temporarily unavailable. Please try again later.',
+        },
+        { status: 503 }
+      );
+      return withCorrelationHeaders(response, requestId);
+    }
+    const errMsg = err instanceof Error ? err.message : 'Failed to delete draft.';
     const isNotFound = errMsg.includes('not found');
     const status =
       err instanceof PropertySubmissionDomainError

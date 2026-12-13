@@ -28,6 +28,7 @@ import {
 import { useAdminAuth } from '@/src/components/admin/AdminAuthProvider';
 import { getAdminHeaders } from '@/src/lib/adminAuth';
 import { safeFetchJson } from '@/src/lib/safeApiFetch';
+import { formatCanonicalPropertyTypeLabel } from '@/src/domain/properties/canonicalContract';
 
 interface StaffSubmissionDetailWorkspaceProps {
   submissionId: string;
@@ -192,21 +193,24 @@ export function StaffSubmissionDetailWorkspace({
 
       const originalPayload = json.originalPayload || sub.originalPayload || json.payload || sub.payload || {};
       const curatedPayload = json.curatedPayload || sub.curatedPayload || {};
+      const effectivePayload = json.effectivePayload || json.payload || curatedPayload || originalPayload;
       const origDet = originalPayload.details || {};
       const origLoc = originalPayload.location || {};
-      const curDet = curatedPayload.details || {};
-      const curLoc = curatedPayload.location || {};
+      const effDet = effectivePayload.details || {};
+      const effLoc = effectivePayload.location || {};
 
       setCuratedHeadline(
-        curDet.title ||
-          curDet.headline ||
-          curatedPayload.headline ||
-          origDet.title ||
+        effDet.headline ||
+          effDet.title ||
+          effectivePayload.headline ||
+          curatedPayload.details?.headline ||
+          curatedPayload.details?.title ||
           origDet.headline ||
+          origDet.title ||
           ''
       );
-      setCuratedDescription(curDet.description ?? origDet.description ?? '');
-      setCuratedLocality(curLoc.customLocalityDisplay ?? curLoc.locality ?? origLoc.locality ?? '');
+      setCuratedDescription(effDet.description ?? origDet.description ?? '');
+      setCuratedLocality(effLoc.customLocalityDisplay ?? effLoc.locality ?? origLoc.locality ?? '');
     } catch (err: any) {
       setError(err.message || 'Error loading submission.');
     } finally {
@@ -549,7 +553,10 @@ export function StaffSubmissionDetailWorkspace({
     reviews = [],
     duplicateFlags = [],
     changeRequests = [],
+    curationConflicts = [],
     publishedListingSlug,
+    linkedListingStatus = null,
+    statusConsistency = null,
   } = data;
 
   const payload = data.effectivePayload || data.payload || submission.payload || {};
@@ -573,7 +580,7 @@ export function StaffSubmissionDetailWorkspace({
     det.title ||
     det.headline ||
     curatedPayload?.headline ||
-    `${isPlot ? 'Residential Plot' : `${bedroomCount ? `${bedroomCount} BHK ` : ''}${propertyType === 'INDEPENDENT_HOUSE' ? 'Independent House' : 'Apartment'}`} in ${loc.locality || loc.city || 'Kolkata'}`;
+    `${isPlot ? 'Residential Plot' : `${det.typology === 'STUDIO' ? 'Studio ' : bedroomCount ? `${bedroomCount} BHK ` : ''}${formatCanonicalPropertyTypeLabel(propertyType)}`} in ${loc.locality || loc.city || 'Kolkata'}`;
   const derivedReferenceId = submission.id ? `SUB-${String(submission.id).slice(-8).toUpperCase()}` : '—';
   const derivedPriceLabel = isResale
     ? det.askingPrice
@@ -585,16 +592,18 @@ export function StaffSubmissionDetailWorkspace({
 
   const publicAttributionBadge =
     submission.listingSource === 'PARTNER' ? 'Listing Partner' : 'Owner Listed';
-  const liveListingHref =
-    submission.submissionStatus === 'PUBLISHED'
-      ? isResale
-        ? `/buy/${encodeURIComponent(
-            String(publishedListingSlug || submission.resaleListingId || '')
-          )}`
-        : `/rent/${encodeURIComponent(
-            String(publishedListingSlug || submission.rentalListingId || '')
-          )}`
-      : null;
+  const isLinkedListingLive =
+    submission.submissionStatus === 'PUBLISHED' &&
+    (!linkedListingStatus || linkedListingStatus.lifecycleStatus === 'PUBLISHED');
+  const liveListingHref = isLinkedListingLive
+    ? isResale
+      ? `/buy/${encodeURIComponent(
+          String(publishedListingSlug || submission.resaleListingId || '')
+        )}`
+      : `/rent/${encodeURIComponent(
+          String(publishedListingSlug || submission.rentalListingId || '')
+        )}`
+    : null;
 
   return (
     <div className="p-6 md:p-8 max-w-7xl mx-auto space-y-6">
@@ -615,6 +624,18 @@ export function StaffSubmissionDetailWorkspace({
             <span className="px-3 py-1 rounded-md text-xs font-bold bg-neutral-900 text-white font-display">
               {submission.submissionStatus}
             </span>
+            {linkedListingStatus?.lifecycleStatus && (
+              <span
+                className={`px-2.5 py-0.5 rounded-md text-xs font-semibold border font-display ${
+                  linkedListingStatus.lifecycleStatus === 'PUBLISHED'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-amber-50 text-amber-900 border-amber-200'
+                }`}
+              >
+                {linkedListingStatus.listingType === 'RENTAL' ? 'Rental' : 'Resale'} Listing:{' '}
+                {linkedListingStatus.lifecycleStatus}
+              </span>
+            )}
             <span className="px-2.5 py-0.5 rounded-md text-xs font-semibold bg-neutral-100 text-neutral-700 font-display">
               Role: {role || 'STAFF'}
             </span>
@@ -652,6 +673,22 @@ export function StaffSubmissionDetailWorkspace({
           )}
         </div>
       </div>
+
+      {/* Status Consistency Warning Banner (Surfaces any submission <-> listing mismatch) */}
+      {statusConsistency && !statusConsistency.consistent && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex items-start gap-2.5 text-xs sm:text-sm text-amber-950 font-body"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-display font-bold text-amber-950">
+              Submission &amp; Linked Listing Status Mismatch Detected
+            </p>
+            <p className="mt-0.5">{statusConsistency.message}</p>
+          </div>
+        </div>
+      )}
 
       {/* Inline Feedback Banner (Replaces all window.alert calls) */}
       {actionFeedback && (
@@ -889,6 +926,35 @@ export function StaffSubmissionDetailWorkspace({
               </div>
             )}
 
+            {Array.isArray(det.furnishings) && det.furnishings.length > 0 && (
+              <div className="pt-3 border-t border-neutral-100">
+                <span className="text-xs text-neutral-400 block mb-1.5 font-display">
+                  Submitted Furnishing Inventory ({det.furnishings.length})
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {det.furnishings.map((item: Record<string, any>, idx: number) => {
+                    const label = item.name || item.slug || item.furnishingItemId || `Item #${idx + 1}`;
+                    const qty = item.quantity ? ` × ${item.quantity}` : '';
+                    const unit = item.unit && item.unit !== 'UNIT' ? ` ${item.unit}` : '';
+                    const spec = item.specification ? ` · ${item.specification}` : '';
+                    const brand = item.brand ? ` (${item.brand})` : '';
+                    return (
+                      <span
+                        key={`${label}-${idx}`}
+                        className="px-2.5 py-1 rounded-md bg-[#FAF7F2] border border-[#E5E0D8] text-neutral-800 text-xs font-medium font-body"
+                      >
+                        {label}
+                        {qty}
+                        {unit}
+                        {brand}
+                        {spec}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="pt-3 border-t border-neutral-100">
               <span className="text-xs text-neutral-400 block mb-1 font-display">
                 Submitted Property Description
@@ -937,6 +1003,56 @@ export function StaffSubmissionDetailWorkspace({
                 email, and name are never exposed publicly).
               </p>
             </div>
+
+            {/* Resubmission vs Previous Curation Conflicts (Visible to Staff) */}
+            {Array.isArray(curationConflicts) && curationConflicts.length > 0 && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2.5"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-display font-bold text-amber-950">
+                      Customer Resubmission Updated {curationConflicts.length} Previously Curated{' '}
+                      {curationConflicts.length === 1 ? 'Field' : 'Fields'}
+                    </p>
+                    <p className="text-xs text-amber-900 font-body">
+                      Latest customer corrections are currently active. Review each conflict below
+                      and re-curate if staff adjustments are still needed.
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-1.5 pl-6">
+                  {curationConflicts.map((conflict: any) => (
+                    <div
+                      key={conflict.field}
+                      className="rounded-lg border border-amber-200 bg-white/80 px-3 py-2 text-xs font-body text-neutral-800"
+                    >
+                      <span className="font-display font-semibold text-neutral-900 block">
+                        {conflict.field}
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-1 text-[11px]">
+                        <span className="text-neutral-600">
+                          <strong>Previous curated:</strong>{' '}
+                          {conflict.previousCuratedValue === null ||
+                          conflict.previousCuratedValue === undefined
+                            ? '—'
+                            : String(conflict.previousCuratedValue)}
+                        </span>
+                        <span className="text-emerald-800">
+                          <strong>Latest customer (active):</strong>{' '}
+                          {conflict.latestCustomerValue === null ||
+                          conflict.latestCustomerValue === undefined
+                            ? '—'
+                            : String(conflict.latestCustomerValue)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Original vs Curated Comparison */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-body">
@@ -1135,72 +1251,162 @@ export function StaffSubmissionDetailWorkspace({
             </div>
           </div>
 
-          {/* Duplicate Detection Flags */}
+          {/* Duplicate Detection Flags (Cross-Platform Advisory Review) */}
           {duplicateFlags.length > 0 && (
             <div className="bg-white rounded-2xl border border-amber-200 p-6 shadow-xs space-y-4">
-              <h2 className="text-base font-display font-bold text-neutral-900 flex items-center gap-2 border-b border-neutral-100 pb-3">
-                <CopyCheck className="w-4 h-4 text-amber-700" /> Duplicate Detection Flags (
-                {duplicateFlags.length})
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+                <h2 className="text-base font-display font-bold text-neutral-900 flex items-center gap-2">
+                  <CopyCheck className="w-4 h-4 text-amber-700" /> Possible Duplicate Properties (
+                  {duplicateFlags.length})
+                </h2>
+                <span className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-md font-display">
+                  Advisory Review Only — Does Not Block Publication
+                </span>
+              </div>
               <div className="space-y-3">
-                {duplicateFlags.map((flag: any) => (
-                  <div
-                    key={flag.id}
-                    className="p-3.5 rounded-xl border border-neutral-200 bg-neutral-50 space-y-2 text-xs font-body"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-display font-bold text-neutral-900">
-                        Reason: {flag.matchReason} · Confidence: {flag.confidenceScore}%
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold font-display">
-                        {flag.resolutionStatus}
-                      </span>
-                    </div>
-                    <p className="text-neutral-600">
-                      Matched Entity ({flag.matchedEntityType || 'UNKNOWN'}):{' '}
-                      <span className="font-mono">{flag.matchedEntityId || '—'}</span>
-                    </p>
-                    {flag.resolutionNote && (
-                      <p className="text-neutral-700">
-                        <strong>Resolution Note:</strong> {flag.resolutionNote}
-                      </p>
-                    )}
-                    {flag.resolutionStatus === 'OPEN' && canResolveDuplicate && (
-                      <div className="flex flex-wrap items-center gap-2 pt-2">
-                        <input
-                          type="text"
-                          placeholder="Resolution note..."
-                          value={duplicateResolutionNotes[flag.id] || ''}
-                          onChange={(e) =>
-                            setDuplicateResolutionNotes((prev) => ({
-                              ...prev,
-                              [flag.id]: e.target.value,
-                            }))
-                          }
-                          className="flex-1 min-w-[180px] px-2.5 py-1.5 bg-white border border-neutral-300 rounded-md text-xs"
-                        />
-                        <button
-                          type="button"
-                          disabled={actionLoading}
-                          onClick={() => handleResolveDuplicateFlag(flag.id, 'DISMISSED')}
-                          className="px-3 py-1.5 bg-neutral-900 text-white rounded-md font-semibold font-display cursor-pointer"
+                {duplicateFlags.map((flag: any) => {
+                  const sig = (flag.signals || {}) as Record<string, any>;
+                  const confidenceLevel =
+                    sig.confidenceLevel ||
+                    (flag.confidenceScore >= 80
+                      ? 'HIGH'
+                      : flag.confidenceScore >= 65
+                      ? 'MEDIUM'
+                      : 'LOW');
+                  const matchCategoryLabelMap: Record<string, string> = {
+                    CROSS_CATEGORY_RESALE_RENTAL: 'Cross-Category (Resale ↔ Rental)',
+                    CROSS_CHANNEL_OWNER_PARTNER: 'Cross-Channel (Owner ↔ Partner)',
+                    CROSS_CHANNEL_AND_CATEGORY: 'Cross-Channel & Cross-Category',
+                    PUBLISHED_LISTING_MATCH: 'Existing Published Listing Match',
+                    DRAFT_MATCH: 'Active Draft Match',
+                    SAME_CHANNEL_POTENTIAL_DUPLICATE: 'Potential Duplicate',
+                  };
+                  const matchCategoryLabel =
+                    matchCategoryLabelMap[String(sig.matchCategory || '')] || 'Potential Duplicate';
+                  const matchedDimensions: string[] = Array.isArray(sig.matchedDimensions)
+                    ? sig.matchedDimensions
+                    : [];
+                  const advisoryNote =
+                    typeof sig.advisoryNote === 'string' && sig.advisoryNote.trim()
+                      ? sig.advisoryNote
+                      : null;
+
+                  return (
+                    <div
+                      key={flag.id}
+                      className="p-4 rounded-xl border border-neutral-200 bg-neutral-50 space-y-2.5 text-xs font-body"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold font-display ${
+                              confidenceLevel === 'HIGH'
+                                ? 'bg-rose-100 text-rose-900'
+                                : confidenceLevel === 'MEDIUM'
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-neutral-200 text-neutral-800'
+                            }`}
+                          >
+                            {confidenceLevel} Confidence · {flag.confidenceScore}%
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-white border border-neutral-200 text-neutral-800 font-semibold font-display">
+                            {matchCategoryLabel}
+                          </span>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded font-semibold font-display ${
+                            flag.resolutionStatus === 'CONFIRMED_DUPLICATE'
+                              ? 'bg-rose-100 text-rose-900'
+                              : flag.resolutionStatus === 'DISMISSED'
+                              ? 'bg-emerald-100 text-emerald-900'
+                              : 'bg-amber-100 text-amber-900'
+                          }`}
                         >
-                          Dismiss Flag
-                        </button>
-                        <button
-                          type="button"
-                          disabled={actionLoading}
-                          onClick={() =>
-                            handleResolveDuplicateFlag(flag.id, 'CONFIRMED_DUPLICATE')
-                          }
-                          className="px-3 py-1.5 bg-rose-600 text-white rounded-md font-semibold font-display cursor-pointer"
-                        >
-                          Confirm Duplicate
-                        </button>
+                          {flag.resolutionStatus === 'DISMISSED'
+                            ? 'FALSE POSITIVE (DISMISSED)'
+                            : flag.resolutionStatus}
+                        </span>
                       </div>
-                    )}
-                  </div>
-                ))}
+
+                      <div className="text-neutral-700 space-y-1">
+                        <p>
+                          <strong>Matched Candidate:</strong>{' '}
+                          <span className="font-display font-semibold">
+                            {flag.matchedEntityType || 'UNKNOWN'}
+                          </span>{' '}
+                          (<span className="font-mono">{flag.matchedEntityId || '—'}</span>)
+                          {sig.matchedListingType ? ` · ${sig.matchedListingType}` : ''}
+                          {sig.matchedListingSource ? ` · ${sig.matchedListingSource}` : ''}
+                          {sig.matchedStatus ? ` · Status: ${sig.matchedStatus}` : ''}
+                        </p>
+                        <p className="text-neutral-600">
+                          <strong>Summary:</strong> {flag.matchReason}
+                        </p>
+                      </div>
+
+                      {matchedDimensions.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {matchedDimensions.map((dim: string, idx: number) => (
+                            <span
+                              key={`${flag.id}_dim_${idx}`}
+                              className="px-2 py-0.5 rounded bg-white border border-neutral-200 text-[11px] text-neutral-700 font-body"
+                            >
+                              {dim}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {advisoryNote && (
+                        <p className="p-2.5 rounded-lg bg-amber-50/80 border border-amber-200 text-amber-950 text-[11px]">
+                          {advisoryNote}
+                        </p>
+                      )}
+
+                      {flag.resolutionNote && (
+                        <p className="text-neutral-700">
+                          <strong>Resolution Note:</strong> {flag.resolutionNote}
+                          {flag.resolvedAt ? ` · Resolved ${formatDateTimeIST(flag.resolvedAt)}` : ''}
+                        </p>
+                      )}
+
+                      {flag.resolutionStatus === 'OPEN' && canResolveDuplicate && (
+                        <div className="flex flex-wrap items-center gap-2 pt-2">
+                          <input
+                            type="text"
+                            placeholder="Review note (e.g., dual sale/rent listing or confirmed duplicate)..."
+                            value={duplicateResolutionNotes[flag.id] || ''}
+                            onChange={(e) =>
+                              setDuplicateResolutionNotes((prev) => ({
+                                ...prev,
+                                [flag.id]: e.target.value,
+                              }))
+                            }
+                            className="flex-1 min-w-[200px] px-2.5 py-1.5 bg-white border border-neutral-300 rounded-md text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={actionLoading}
+                            onClick={() => handleResolveDuplicateFlag(flag.id, 'DISMISSED')}
+                            className="px-3 py-1.5 bg-neutral-900 text-white rounded-md font-semibold font-display cursor-pointer"
+                          >
+                            Mark False Positive
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionLoading}
+                            onClick={() =>
+                              handleResolveDuplicateFlag(flag.id, 'CONFIRMED_DUPLICATE')
+                            }
+                            className="px-3 py-1.5 bg-rose-600 text-white rounded-md font-semibold font-display cursor-pointer"
+                          >
+                            Confirm Duplicate
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

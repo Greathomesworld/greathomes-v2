@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
 import { projectIntelligenceService } from '@/src/domain/projects/services/projectIntelligenceService';
-import { projectRepository } from '@/src/infrastructure/repositories/memory/projectRepositoryMemory';
+import { projectRepository } from '@/src/infrastructure/repositories/projectProvider';
 import { ensureSeedData } from '@/src/infrastructure/seed';
+import { resolveReraAuthority } from '@/src/domain/projects/reraAuthority';
 
 interface RouteContext {
   params: Promise<{ projectId: string }>;
@@ -33,11 +34,20 @@ export async function POST(req: NextRequest, context: RouteContext) {
       );
     }
 
+    const locationPath = project.locationId
+      ? await projectIntelligenceService.resolveLocationPath(project.locationId).catch(() => [])
+      : [];
+    const resolvedAuthority = resolveReraAuthority({
+      explicitAuthority: body.authority,
+      registrationNumber: registrationNumber.trim(),
+      locationPath,
+    });
+
     const updatedRera = await projectIntelligenceService.upsertRera(
       projectId,
       {
         status: 'VERIFIED',
-        authority: body.authority || 'WBRERA',
+        authority: resolvedAuthority,
         registrationNumber: registrationNumber.trim(),
         verifiedAt: new Date(),
         verifiedBy: staffUser,

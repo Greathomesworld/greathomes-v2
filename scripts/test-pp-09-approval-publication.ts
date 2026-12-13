@@ -4,6 +4,8 @@ import { hasCapability } from '../src/domain/auth/capabilityModel.ts';
 import { resaleListingRepository } from '../src/domain/projects/repositories/resaleRepository.ts';
 import { rentalListingRepository } from '../src/domain/projects/repositories/rentalRepository.ts';
 
+import { locationRepository } from '../src/infrastructure/repositories/memory/locationRepositoryMemory.ts';
+
 (process.env as any).NODE_ENV = 'test';
 process.env.PERSISTENCE_PROVIDER = 'memory';
 resaleListingRepository.enableTestMemoryPersistence(true);
@@ -13,6 +15,13 @@ async function runPP09Tests() {
   console.log('=== STARTING PP-09 APPROVAL & PUBLICATION TESTS ===');
 
   const testRepo = PropertySubmissionRepository.createForTesting();
+  const seededLoc = await locationRepository.create({
+    name: 'Ballygunge',
+    slug: 'ballygunge-pp09-test',
+    type: 'LOCALITY',
+    city: 'Kolkata',
+    isActive: true,
+  } as any);
 
   // 1. Test RBAC capabilities for approval, publication, deactivation
   console.log('Test 1: Verifying staff capability model for PP-09...');
@@ -46,6 +55,7 @@ async function runPP09Tests() {
     location: {
       city: 'Kolkata',
       locality: 'Ballygunge',
+      locationId: seededLoc.id,
       pinCode: '700019',
       fullAddress: '12 Ballygunge Circular Road, Kolkata',
     },

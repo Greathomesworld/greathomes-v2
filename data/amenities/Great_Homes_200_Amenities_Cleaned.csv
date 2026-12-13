@@ -1,0 +1,201 @@
+Source #,Source Group,Amenity Name,Canonical Category,Proposed Slug,Proposed Icon Key,Duplicate / Review Status,Import Status,Review Notes
+1,Fitness & Wellness,Swimming Pool,WELLNESS,swimming-pool,waves,Exact existing record,SKIP_EXISTING_EXACT,Matches existing master amenity: Swimming Pool (swimming-pool). Skip on import.
+2,Fitness & Wellness,Rooftop Pool,WELLNESS,rooftop-pool,waves,No exact name/slug match identified,READY_TO_IMPORT,Verified aquatic icon (waves).
+3,Fitness & Wellness,Kids' Splash Pool,WELLNESS,kids-splash-pool,waves,No exact name/slug match identified,READY_TO_IMPORT,Verified aquatic icon (waves).
+4,Fitness & Wellness,Infinity Pool,WELLNESS,infinity-pool,waves,No exact name/slug match identified,READY_TO_IMPORT,Verified aquatic icon (waves).
+5,Fitness & Wellness,Temperature-Controlled Pool,WELLNESS,temperature-controlled-pool,thermometer,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from waves to thermometer.
+6,Fitness & Wellness,Jacuzzi,WELLNESS,jacuzzi,bath,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from waves to bath.
+7,Fitness & Wellness,Steam & Sauna,WELLNESS,steam-and-sauna,thermometer,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from sparkles to thermometer.
+8,Fitness & Wellness,Equipped Gym,FITNESS,equipped-gym,dumbbell,Possible semantic overlap,KEEP_SEPARATE_REVIEW,Possible semantic overlap with existing State-of-the-Art Fitness Center; approved to retain separately.
+9,Fitness & Wellness,Outdoor Gym,FITNESS,outdoor-gym,dumbbell,No exact name/slug match identified,READY_TO_IMPORT,Verified fitness icon (dumbbell).
+10,Fitness & Wellness,CrossFit Zone,FITNESS,crossfit-zone,dumbbell,No exact name/slug match identified,READY_TO_IMPORT,Verified fitness icon (dumbbell).
+11,Fitness & Wellness,Yoga Studio,WELLNESS,yoga-studio,activity,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from sparkles to activity.
+12,Fitness & Wellness,Meditation Pavilion,WELLNESS,meditation-pavilion,flower-2,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from sparkles to flower-2.
+13,Fitness & Wellness,Jogging Track,FITNESS,jogging-track,footprints,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from dumbbell to footprints.
+14,Fitness & Wellness,Acupressure Walk,WELLNESS,acupressure-walk,footprints,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from sparkles to footprints.
+15,Fitness & Wellness,Aerobics & Zumba Studio,FITNESS,aerobics-and-zumba-studio,activity,No exact name/slug match identified,READY_TO_IMPORT,Corrected category WELLNESS -> FITNESS; upgraded icon sparkles -> activity.
+16,Fitness & Wellness,Spa & Wellness Center,WELLNESS,spa-and-wellness-center,sparkles,No exact name/slug match identified,READY_TO_IMPORT,Verified spa wellness icon (sparkles).
+17,Fitness & Wellness,Salon & Health Club,WELLNESS,salon-and-health-club,sparkles,No exact name/slug match identified,READY_TO_IMPORT,Corrected category FITNESS -> WELLNESS; upgraded icon dumbbell -> sparkles.
+18,Fitness & Wellness,Physiotherapy Room,WELLNESS,physiotherapy-room,heart-pulse,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from sparkles to heart-pulse.
+19,Fitness & Wellness,Massage Room,WELLNESS,massage-room,sparkles,No exact name/slug match identified,READY_TO_IMPORT,Verified wellness icon (sparkles).
+20,Fitness & Wellness,Open-Air Yoga Lawn,WELLNESS,open-air-yoga-lawn,flower-2,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from sparkles to flower-2.
+21,Fitness & Wellness,Hydrotherapy Pool,WELLNESS,hydrotherapy-pool,bath,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from waves to bath.
+22,Fitness & Wellness,Calisthenics Park,FITNESS,calisthenics-park,dumbbell,No exact name/slug match identified,READY_TO_IMPORT,Verified fitness icon (dumbbell).
+23,Fitness & Wellness,Pilates Studio,FITNESS,pilates-studio,activity,No exact name/slug match identified,READY_TO_IMPORT,Corrected category WELLNESS -> FITNESS; upgraded icon sparkles -> activity.
+24,Fitness & Wellness,Wellness Consultation Room,WELLNESS,wellness-consultation-room,heart-pulse,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from sparkles to heart-pulse.
+25,Fitness & Wellness,Oxygen & Relaxation Lounge,WELLNESS,oxygen-and-relaxation-lounge,wind,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from sparkles to wind.
+26,Indoor & Outdoor Sports,Badminton Court,FITNESS,badminton-court,trophy,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> trophy.
+27,Indoor & Outdoor Sports,Lawn Tennis Court,FITNESS,lawn-tennis-court,trophy,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> trophy.
+28,Indoor & Outdoor Sports,Basketball Court,FITNESS,basketball-court,volleyball,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> volleyball.
+29,Indoor & Outdoor Sports,Squash Court,FITNESS,squash-court,trophy,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> trophy.
+30,Indoor & Outdoor Sports,Volleyball Court,FITNESS,volleyball-court,volleyball,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> volleyball.
+31,Indoor & Outdoor Sports,Multipurpose Court,FITNESS,multipurpose-court,volleyball,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> volleyball.
+32,Indoor & Outdoor Sports,Futsal Arena,FITNESS,futsal-arena,volleyball,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> volleyball.
+33,Indoor & Outdoor Sports,Box Cricket Pitch,FITNESS,box-cricket-pitch,volleyball,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> volleyball.
+34,Indoor & Outdoor Sports,Table Tennis Room,INDOOR,table-tennis-room,circle-dot,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from gamepad-2 to circle-dot.
+35,Indoor & Outdoor Sports,Billiards & Pool Room,INDOOR,billiards-and-pool-room,circle-dot,No exact name/slug match identified,READY_TO_IMPORT,Corrected category WELLNESS -> INDOOR; fixed substring icon error waves -> circle-dot.
+36,Indoor & Outdoor Sports,Carrom & Chess Lounge,INDOOR,carrom-and-chess-lounge,dices,No exact name/slug match identified,READY_TO_IMPORT,Fixed substring icon error car -> dices.
+37,Indoor & Outdoor Sports,Indoor Games Room,INDOOR,indoor-games-room,gamepad-2,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> INDOOR.
+38,Indoor & Outdoor Sports,Skating Rink,FITNESS,skating-rink,activity,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> activity.
+39,Indoor & Outdoor Sports,Cycling Track,FITNESS,cycling-track,bike,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> bike.
+40,Indoor & Outdoor Sports,Golf Putting Green,FITNESS,golf-putting-green,flag,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> flag.
+41,Indoor & Outdoor Sports,Virtual Golf Simulator,INDOOR,virtual-golf-simulator,target,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> INDOOR; corrected icon trees -> target.
+42,Indoor & Outdoor Sports,Archery Zone,FITNESS,archery-zone,target,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> target.
+43,Indoor & Outdoor Sports,Rock Climbing Wall,FITNESS,rock-climbing-wall,mountain,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> mountain.
+44,Indoor & Outdoor Sports,Adventure Rope Course,FITNESS,adventure-rope-course,mountain,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> mountain.
+45,Indoor & Outdoor Sports,Bowling Alley,INDOOR,bowling-alley,circle-dot,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> INDOOR; upgraded icon gamepad-2 -> circle-dot.
+46,Indoor & Outdoor Sports,Arcade & Dart Zone,INDOOR,arcade-and-dart-zone,gamepad-2,No exact name/slug match identified,READY_TO_IMPORT,Verified indoor games icon (gamepad-2).
+47,Indoor & Outdoor Sports,Pickleball Court,FITNESS,pickleball-court,trophy,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> trophy.
+48,Indoor & Outdoor Sports,Padel Tennis Court,FITNESS,padel-tennis-court,trophy,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> trophy.
+49,Indoor & Outdoor Sports,Kabaddi & Kho-Kho Court,FITNESS,kabaddi-and-kho-kho-court,medal,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> medal.
+50,Indoor & Outdoor Sports,Golf Driving Range,FITNESS,golf-driving-range,flag,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> flag.
+51,Indoor & Outdoor Sports,Jogging & Cycling Loop,FITNESS,jogging-and-cycling-loop,footprints,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from dumbbell to footprints.
+52,Indoor & Outdoor Sports,Half Basketball Court,FITNESS,half-basketball-court,volleyball,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> volleyball.
+53,Indoor & Outdoor Sports,Badminton Lawn,FITNESS,badminton-lawn,trophy,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; corrected icon trees -> trophy.
+54,Indoor & Outdoor Sports,Boxing Ring,FITNESS,boxing-ring,medal,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; upgraded icon dumbbell -> medal.
+55,Indoor & Outdoor Sports,Martial Arts Studio,FITNESS,martial-arts-studio,medal,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> FITNESS; upgraded icon dumbbell -> medal.
+56,"Clubhouse, Social & Entertainment",Grand Clubhouse,CLUBHOUSE,grand-clubhouse,building-2,Possible semantic overlap,KEEP_SEPARATE_REVIEW,Possible semantic overlap with existing Luxury Clubhouse; approved to retain separately.
+57,"Clubhouse, Social & Entertainment",Banquet Hall,CLUBHOUSE,banquet-hall,building-2,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to building-2.
+58,"Clubhouse, Social & Entertainment",Party Lawn,OUTDOOR,party-lawn,party-popper,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> OUTDOOR; upgraded icon trees -> party-popper.
+59,"Clubhouse, Social & Entertainment",Mini-Theatre,INDOOR,mini-theatre,film,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> INDOOR; upgraded icon building -> film.
+60,"Clubhouse, Social & Entertainment",Open-Air Amphitheatre,CLUBHOUSE,open-air-amphitheatre,mic,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to mic.
+61,"Clubhouse, Social & Entertainment",Barbeque Deck,OUTDOOR,barbeque-deck,flame,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> OUTDOOR; corrected icon coffee -> flame.
+62,"Clubhouse, Social & Entertainment",Sky Lounge,CLUBHOUSE,sky-lounge,armchair,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to armchair.
+63,"Clubhouse, Social & Entertainment",Skywalk,OUTDOOR,skywalk,compass,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> OUTDOOR; corrected icon arrow-up-down -> compass.
+64,"Clubhouse, Social & Entertainment",Coffee Lounge,CLUBHOUSE,coffee-lounge,coffee,No exact name/slug match identified,READY_TO_IMPORT,Verified cafe icon (coffee).
+65,"Clubhouse, Social & Entertainment",Library & Reading Room,INDOOR,library-and-reading-room,book-open,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> INDOOR; upgraded icon building -> book-open.
+66,"Clubhouse, Social & Entertainment",Cards Room,INDOOR,cards-room,dices,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> INDOOR; fixed substring icon error car -> dices.
+67,"Clubhouse, Social & Entertainment",Karaoke & Music Room,INDOOR,karaoke-and-music-room,music,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> INDOOR; upgraded icon building -> music.
+68,"Clubhouse, Social & Entertainment",Art & Craft Studio,INDOOR,art-and-craft-studio,palette,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> INDOOR; upgraded icon building -> palette.
+69,"Clubhouse, Social & Entertainment",Festival Podium,CLUBHOUSE,festival-podium,party-popper,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to party-popper.
+70,"Clubhouse, Social & Entertainment",Adda Zone,COMMUNITY,adda-zone,users,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> COMMUNITY; upgraded icon building -> users.
+71,"Clubhouse, Social & Entertainment",Waterfront Deck,OUTDOOR,waterfront-deck,waves,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> OUTDOOR; upgraded icon building -> waves.
+72,"Clubhouse, Social & Entertainment",Stargazing Deck,OUTDOOR,stargazing-deck,telescope,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> OUTDOOR; corrected icon sun -> telescope.
+73,"Clubhouse, Social & Entertainment",Bonfire Pit,OUTDOOR,bonfire-pit,flame,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> OUTDOOR; corrected icon shield-check -> flame.
+74,"Clubhouse, Social & Entertainment",Resident Lounge,CLUBHOUSE,resident-lounge,armchair,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to armchair.
+75,"Clubhouse, Social & Entertainment",Guest Suites,CLUBHOUSE,guest-suites,bed-double,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to bed-double.
+76,"Clubhouse, Social & Entertainment",Cigar & Wine Lounge,CLUBHOUSE,cigar-and-wine-lounge,wine,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to wine.
+77,"Clubhouse, Social & Entertainment",Private Dining Room,CLUBHOUSE,private-dining-room,utensils,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from coffee to utensils.
+78,"Clubhouse, Social & Entertainment",Podcast & Media Studio,CLUBHOUSE,podcast-and-media-studio,mic,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from wifi to mic.
+79,"Clubhouse, Social & Entertainment",Culinary & Baking Studio,CLUBHOUSE,culinary-and-baking-studio,chef-hat,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from coffee to chef-hat.
+80,"Clubhouse, Social & Entertainment",Rooftop Observatory,OUTDOOR,rooftop-observatory,telescope,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> OUTDOOR; corrected icon sun -> telescope.
+81,"Clubhouse, Social & Entertainment",Exhibition Gallery,CLUBHOUSE,exhibition-gallery,palette,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to palette.
+82,"Clubhouse, Social & Entertainment",Puja & Cultural Plaza,COMMUNITY,puja-and-cultural-plaza,party-popper,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> COMMUNITY; upgraded icon building -> party-popper.
+83,"Clubhouse, Social & Entertainment",Open-Air Cinema,OUTDOOR,open-air-cinema,film,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> OUTDOOR; upgraded icon building -> film.
+84,"Clubhouse, Social & Entertainment",Poolside Cabanas,WELLNESS,poolside-cabanas,umbrella,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from waves to umbrella.
+85,"Clubhouse, Social & Entertainment",Sunken Seating Lounge,CLUBHOUSE,sunken-seating-lounge,armchair,No exact name/slug match identified,READY_TO_IMPORT,Fixed substring icon error sun -> armchair.
+86,"Clubhouse, Social & Entertainment",Terrace Party Deck,CLUBHOUSE,terrace-party-deck,party-popper,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to party-popper.
+87,"Clubhouse, Social & Entertainment",Gaming & E-Sports Lounge,INDOOR,gaming-and-e-sports-lounge,gamepad-2,No exact name/slug match identified,READY_TO_IMPORT,Corrected category OUTDOOR -> INDOOR.
+88,"Clubhouse, Social & Entertainment",Community Radio & AV Room,CLUBHOUSE,community-radio-and-av-room,radio,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from wifi to radio.
+89,"Clubhouse, Social & Entertainment",Heritage Courtyard,OUTDOOR,heritage-courtyard,tent,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from trees to tent.
+90,"Clubhouse, Social & Entertainment",Gazebo Sit-Outs,OUTDOOR,gazebo-sit-outs,tent,No exact name/slug match identified,READY_TO_IMPORT,Corrected category CLUBHOUSE -> OUTDOOR; upgraded icon building -> tent.
+91,"Kids, Family & Senior Citizen Zones",Children's Play Area,COMMUNITY,childrens-play-area,baby,No exact name/slug match identified,READY_TO_IMPORT,Canonical submission alias aligned with children-play-area.
+92,"Kids, Family & Senior Citizen Zones",Toddler Creche,COMMUNITY,toddler-creche,baby,No exact name/slug match identified,READY_TO_IMPORT,Verified kids/creche icon (baby).
+93,"Kids, Family & Senior Citizen Zones",Sandpit & Swings,OUTDOOR,sandpit-and-swings,baby,No exact name/slug match identified,READY_TO_IMPORT,Corrected category COMMUNITY -> OUTDOOR.
+94,"Kids, Family & Senior Citizen Zones",Kids' Treehouse,OUTDOOR,kids-treehouse,trees,No exact name/slug match identified,READY_TO_IMPORT,Corrected category COMMUNITY -> OUTDOOR.
+95,"Kids, Family & Senior Citizen Zones",Senior Citizen Sit-Out,COMMUNITY,senior-citizen-sit-out,armchair,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from baby to armchair.
+96,"Kids, Family & Senior Citizen Zones",Senior Citizen Garden,OUTDOOR,senior-citizen-garden,trees,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping).
+97,"Kids, Family & Senior Citizen Zones",Pet Park,COMMUNITY,pet-park,paw-print,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from baby to paw-print.
+98,"Kids, Family & Senior Citizen Zones",Family Picnic Lawn,OUTDOOR,family-picnic-lawn,tent,No exact name/slug match identified,READY_TO_IMPORT,Corrected category COMMUNITY -> OUTDOOR; upgraded icon trees -> tent.
+99,"Kids, Family & Senior Citizen Zones",Daycare & Nursing Room,COMMUNITY,daycare-and-nursing-room,heart-handshake,Retained separate from #115,READY_TO_IMPORT,Fixed substring icon error car -> heart-handshake; approved to keep separately from Nursing & Baby Care Room.
+100,"Kids, Family & Senior Citizen Zones",Kids' Study Room,COMMUNITY,kids-study-room,book-open,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from baby to book-open.
+101,"Kids, Family & Senior Citizen Zones",Outdoor Board Games,OUTDOOR,outdoor-board-games,dices,No exact name/slug match identified,READY_TO_IMPORT,Corrected category COMMUNITY -> OUTDOOR; upgraded icon gamepad-2 -> dices.
+102,"Kids, Family & Senior Citizen Zones",Stroller-Friendly Ramps,COMMUNITY,stroller-friendly-ramps,accessibility,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from baby to accessibility.
+103,"Kids, Family & Senior Citizen Zones",Community Kitchen,COMMUNITY,community-kitchen,utensils,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from coffee to utensils.
+104,"Kids, Family & Senior Citizen Zones",Kids' Trampoline Zone,COMMUNITY,kids-trampoline-zone,activity,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from baby to activity.
+105,"Kids, Family & Senior Citizen Zones",Sensory Play Garden,OUTDOOR,sensory-play-garden,sprout,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> sprout.
+106,"Kids, Family & Senior Citizen Zones",Kids' Cycling Track,OUTDOOR,kids-cycling-track,bike,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from baby to bike.
+107,"Kids, Family & Senior Citizen Zones",Elderly Wellness Corner,WELLNESS,elderly-wellness-corner,heart-handshake,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from sparkles to heart-handshake.
+108,"Kids, Family & Senior Citizen Zones",Pet Grooming Station,COMMUNITY,pet-grooming-station,paw-print,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from baby to paw-print.
+109,"Kids, Family & Senior Citizen Zones",Pet Agility Zone,COMMUNITY,pet-agility-zone,paw-print,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from baby to paw-print.
+110,"Kids, Family & Senior Citizen Zones",Family Hammock Garden,OUTDOOR,family-hammock-garden,leaf,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> leaf.
+111,"Kids, Family & Senior Citizen Zones",Kids' Splash Pad,WELLNESS,kids-splash-pad,waves,No exact name/slug match identified,READY_TO_IMPORT,Corrected category COMMUNITY -> WELLNESS.
+112,"Kids, Family & Senior Citizen Zones",Toy Library,COMMUNITY,toy-library,book-open,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from baby to book-open.
+113,"Kids, Family & Senior Citizen Zones",Kids' Art Wall,COMMUNITY,kids-art-wall,palette,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from baby to palette.
+114,"Kids, Family & Senior Citizen Zones",Senior Chess & Adda Corner,COMMUNITY,senior-chess-and-adda-corner,dices,No exact name/slug match identified,READY_TO_IMPORT,Corrected category INDOOR -> COMMUNITY; upgraded icon gamepad-2 -> dices.
+115,"Kids, Family & Senior Citizen Zones",Nursing & Baby Care Room,COMMUNITY,nursing-and-baby-care-room,baby,Retained separate from #99,READY_TO_IMPORT,Fixed substring icon error car -> baby; approved to keep separately from Daycare & Nursing Room.
+116,"Landscaping, Greens & Water Features",Landscaped Gardens,OUTDOOR,landscaped-gardens-enclave,trees,Possible semantic overlap,KEEP_SEPARATE_REVIEW,Corrected category ECO -> OUTDOOR; approved distinct slug landscaped-gardens-enclave separate from existing Landscaped Reflexology Gardens.
+117,"Landscaping, Greens & Water Features",Podium Garden,OUTDOOR,podium-garden,leaf,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> leaf.
+118,"Landscaping, Greens & Water Features",Dense Tree Canopy,OUTDOOR,dense-tree-canopy,trees,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping).
+119,"Landscaping, Greens & Water Features",Natural Water Body,OUTDOOR,natural-water-body,waves,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR; corrected icon trees -> waves.
+120,"Landscaping, Greens & Water Features",Lakefront Promenade,OUTDOOR,lakefront-promenade,waves,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from trees to waves.
+121,"Landscaping, Greens & Water Features",Waterfall & Fountains,OUTDOOR,waterfall-and-fountains,waves,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (decorative water feature).
+122,"Landscaping, Greens & Water Features",Herbal Garden,OUTDOOR,herbal-garden,sprout,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> sprout.
+123,"Landscaping, Greens & Water Features",Butterfly Garden,OUTDOOR,butterfly-garden,bird,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> bird.
+124,"Landscaping, Greens & Water Features",Organic Kitchen Garden,OUTDOOR,organic-kitchen-garden,sprout,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR; upgraded icon trees -> sprout.
+125,"Landscaping, Greens & Water Features",Zen Rock Garden,OUTDOOR,zen-rock-garden,leaf,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> leaf.
+126,"Landscaping, Greens & Water Features",Pergola Walkways,OUTDOOR,pergola-walkways,tent,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from trees to tent.
+127,"Landscaping, Greens & Water Features",Viewing Deck,OUTDOOR,viewing-deck,compass,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from trees to compass.
+128,"Landscaping, Greens & Water Features",Lotus & Lily Pond,OUTDOOR,lotus-and-lily-pond,flower-2,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (decorative pond); upgraded icon waves -> flower-2.
+129,"Landscaping, Greens & Water Features",Aroma Garden,OUTDOOR,aroma-garden,flower-2,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> flower-2.
+130,"Landscaping, Greens & Water Features",Bamboo Grove,OUTDOOR,bamboo-grove,trees,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping).
+131,"Landscaping, Greens & Water Features",Miyawaki Forest,ECO,miyawaki-forest,trees,No exact name/slug match identified,READY_TO_IMPORT,Retained ECO (native biodiversity reforestation infrastructure).
+132,"Landscaping, Greens & Water Features",Sculpture Garden,OUTDOOR,sculpture-garden,palette,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> palette.
+133,"Landscaping, Greens & Water Features",Stepping Stone Pathways,OUTDOOR,stepping-stone-pathways,footprints,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from trees to footprints.
+134,"Landscaping, Greens & Water Features",Central Green Lawn,OUTDOOR,central-green-lawn,leaf,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> leaf.
+135,"Landscaping, Greens & Water Features",Vertical Green Walls,OUTDOOR,vertical-green-walls,sprout,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> sprout.
+136,"Landscaping, Greens & Water Features",Fruit Orchard,OUTDOOR,fruit-orchard,trees,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping).
+137,"Landscaping, Greens & Water Features",Sensory Herb Trail,OUTDOOR,sensory-herb-trail,sprout,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from trees to sprout.
+138,"Landscaping, Greens & Water Features",Bird-Watching Deck,OUTDOOR,bird-watching-deck,bird,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from trees to bird.
+139,"Landscaping, Greens & Water Features",Rain Garden,ECO,rain-garden,droplets,No exact name/slug match identified,READY_TO_IMPORT,Retained ECO (stormwater infiltration sustainability infrastructure); upgraded icon trees -> droplets.
+140,"Landscaping, Greens & Water Features",Terrace Garden,OUTDOOR,terrace-garden,leaf,No exact name/slug match identified,READY_TO_IMPORT,Corrected category ECO -> OUTDOOR (ornamental landscaping); upgraded icon trees -> leaf.
+141,"Security, Safety & Smart Tech",24/7 Gated Security,SECURITY,24-7-gated-security,shield-check,No exact name/slug match identified,READY_TO_IMPORT,Verified security icon (shield-check).
+142,"Security, Safety & Smart Tech",Multi-Tier Security,SECURITY,multi-tier-security,shield-check,No exact name/slug match identified,READY_TO_IMPORT,Verified security icon (shield-check).
+143,"Security, Safety & Smart Tech",CCTV Surveillance,SECURITY,cctv-surveillance,cctv,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from shield-check to cctv.
+144,"Security, Safety & Smart Tech",Video Door Phone,SECURITY,video-door-phone,phone,No exact name/slug match identified,READY_TO_IMPORT,Verified intercom/door-phone icon (phone).
+145,"Security, Safety & Smart Tech",Intercom Facility,SECURITY,intercom-facility,phone,No exact name/slug match identified,READY_TO_IMPORT,Canonical submission alias aligned with intercom.
+146,"Security, Safety & Smart Tech",Biometric Access,SECURITY,biometric-access,fingerprint,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from shield to fingerprint.
+147,"Security, Safety & Smart Tech",Firefighting System,SECURITY,firefighting-system,flame,No exact name/slug match identified,READY_TO_IMPORT,Canonical submission alias aligned with fire-safety; upgraded icon shield-check -> flame.
+148,"Security, Safety & Smart Tech",Seismic Sensors,SECURITY,seismic-sensors,siren,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from shield-check to siren.
+149,"Security, Safety & Smart Tech",Smart Home Automation,GENERAL,smart-home-automation,wifi,No exact name/slug match identified,READY_TO_IMPORT,Corrected category SECURITY -> GENERAL (smart living convenience).
+150,"Security, Safety & Smart Tech",Common Area Wi-Fi,GENERAL,common-area-wi-fi,wifi,No exact name/slug match identified,READY_TO_IMPORT,Corrected category SECURITY -> GENERAL; corrected icon shield -> wifi.
+151,"Security, Safety & Smart Tech",ANPR Vehicle Entry,SECURITY,anpr-vehicle-entry,cctv,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from car to cctv.
+152,"Security, Safety & Smart Tech",Boom Barriers,SECURITY,boom-barriers,shield-check,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from car to shield-check.
+153,"Security, Safety & Smart Tech",Panic Alarm Buttons,SECURITY,panic-alarm-buttons,siren,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from shield-check to siren.
+154,"Security, Safety & Smart Tech",Gas Leak Detectors,SECURITY,gas-leak-detectors,flame,No exact name/slug match identified,READY_TO_IMPORT,Verified gas safety icon (flame).
+155,"Security, Safety & Smart Tech",Smart Parcel Lockers,GENERAL,smart-parcel-lockers,package,No exact name/slug match identified,READY_TO_IMPORT,Corrected category SECURITY -> GENERAL; corrected icon shield -> package.
+156,"Security, Safety & Smart Tech",Visitor Management App,SECURITY,visitor-management-app,smartphone,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from wifi to smartphone.
+157,"Security, Safety & Smart Tech",RFID Parking Access,SECURITY,rfid-parking-access,car,No exact name/slug match identified,READY_TO_IMPORT,Verified vehicular access icon (car).
+158,"Security, Safety & Smart Tech",Emergency Medical Response,SECURITY,emergency-medical-response,heart-pulse,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from shield to heart-pulse.
+159,"Security, Safety & Smart Tech",Lightning Arresters,SECURITY,lightning-arresters,zap,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from shield-check to zap.
+160,"Security, Safety & Smart Tech",Fire Refuge Areas,SECURITY,fire-refuge-areas,siren,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from shield-check to siren.
+161,"Security, Safety & Smart Tech",Smart Lighting Control,ECO,smart-lighting-control,lightbulb,No exact name/slug match identified,READY_TO_IMPORT,Corrected category SECURITY -> ECO (energy efficiency); corrected icon shield -> lightbulb.
+162,"Security, Safety & Smart Tech",Digital Notice Boards,COMMUNITY,digital-notice-boards,smartphone,No exact name/slug match identified,READY_TO_IMPORT,Corrected category SECURITY -> COMMUNITY; upgraded icon wifi -> smartphone.
+163,"Security, Safety & Smart Tech",24/7 Control Room,SECURITY,24-7-control-room,cctv,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from shield to cctv.
+164,"Security, Safety & Smart Tech",App-Based Gate Pass,SECURITY,app-based-gate-pass,smartphone,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from wifi to smartphone.
+165,"Security, Safety & Smart Tech",Child-Safe Balcony Grills,SECURITY,child-safe-balcony-grills,shield-check,No exact name/slug match identified,READY_TO_IMPORT,Verified safety icon (shield-check).
+166,"Sustainability, Parking & Daily Convenience",100% DG Power Backup,GENERAL,100-percent-dg-power-backup,zap,No exact name/slug match identified,READY_TO_IMPORT,Canonical submission alias aligned with power-backup.
+167,"Sustainability, Parking & Daily Convenience",Rooftop Solar Panels,ECO,rooftop-solar-panels,sun,No exact name/slug match identified,READY_TO_IMPORT,Verified solar sustainability icon (sun).
+168,"Sustainability, Parking & Daily Convenience",Rainwater Harvesting,ECO,rainwater-harvesting,droplets,No exact name/slug match identified,READY_TO_IMPORT,Verified water sustainability icon (droplets).
+169,"Sustainability, Parking & Daily Convenience",Sewage Treatment Plant,ECO,sewage-treatment-plant,recycle,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from trees to recycle.
+170,"Sustainability, Parking & Daily Convenience",Organic Waste Converter,ECO,organic-waste-converter,recycle,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from trees to recycle.
+171,"Sustainability, Parking & Daily Convenience",EV Charging Stations,ECO,ev-charging-stations,battery-charging,No exact name/slug match identified,READY_TO_IMPORT,Corrected category GENERAL -> ECO (clean mobility); upgraded icon car -> battery-charging.
+172,"Sustainability, Parking & Daily Convenience",Covered Car Parking,GENERAL,covered-car-parking,car,No exact name/slug match identified,READY_TO_IMPORT,Verified parking icon (car).
+173,"Sustainability, Parking & Daily Convenience",Visitor Parking,GENERAL,visitor-parking,circle-parking,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from car to circle-parking.
+174,"Sustainability, Parking & Daily Convenience",Co-Working Space,COMMUNITY,co-working-space,laptop,No exact name/slug match identified,READY_TO_IMPORT,Corrected category WELLNESS -> COMMUNITY; corrected icon sparkles -> laptop.
+175,"Sustainability, Parking & Daily Convenience",Convenience Store & ATM,GENERAL,convenience-store-and-atm,store,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to store.
+176,"Sustainability, Parking & Daily Convenience",Pharmacy & Clinic,GENERAL,pharmacy-and-clinic,stethoscope,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to stethoscope.
+177,"Sustainability, Parking & Daily Convenience",Laundry & Dry Cleaning,GENERAL,laundry-and-dry-cleaning,washing-machine,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to washing-machine.
+178,"Sustainability, Parking & Daily Convenience",Car Wash Bay,GENERAL,car-wash-bay,car,No exact name/slug match identified,READY_TO_IMPORT,Verified car service icon (car).
+179,"Sustainability, Parking & Daily Convenience",Shuttle Bus Service,GENERAL,shuttle-bus-service,bus,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to bus.
+180,"Sustainability, Parking & Daily Convenience",High-Speed Elevators,GENERAL,high-speed-elevators,arrow-up-down,No exact name/slug match identified,READY_TO_IMPORT,Canonical submission alias aligned with lift-elevator.
+181,"Sustainability, Parking & Daily Convenience",Service & Stretcher Lifts,GENERAL,service-and-stretcher-lifts,arrow-up-down,No exact name/slug match identified,READY_TO_IMPORT,Verified elevator icon (arrow-up-down).
+182,"Sustainability, Parking & Daily Convenience",Water Treatment Plant,ECO,water-treatment-plant,droplets,No exact name/slug match identified,READY_TO_IMPORT,Verified water treatment icon (droplets).
+183,"Sustainability, Parking & Daily Convenience",Piped Gas Supply,GENERAL,piped-gas-supply,flame,No exact name/slug match identified,READY_TO_IMPORT,Verified gas utility icon (flame).
+184,"Sustainability, Parking & Daily Convenience",Driver Waiting Lounge,GENERAL,driver-waiting-lounge,armchair,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to armchair.
+185,"Sustainability, Parking & Daily Convenience",Driver Washrooms,GENERAL,driver-washrooms,wrench,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to wrench.
+186,"Sustainability, Parking & Daily Convenience",Bicycle Racks,GENERAL,bicycle-racks,bike,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to bike.
+187,"Sustainability, Parking & Daily Convenience",E-Waste Collection Point,ECO,e-waste-collection-point,recycle,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from trees to recycle.
+188,"Sustainability, Parking & Daily Convenience",Greywater Recycling,ECO,greywater-recycling,droplets,No exact name/slug match identified,READY_TO_IMPORT,Verified water recycling icon (droplets).
+189,"Sustainability, Parking & Daily Convenience",Smart Water Meters,ECO,smart-water-meters,gauge,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from droplets to gauge.
+190,"Sustainability, Parking & Daily Convenience",Concierge Desk,GENERAL,concierge-desk,concierge-bell,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to concierge-bell.
+191,"Sustainability, Parking & Daily Convenience",Housekeeping Support,GENERAL,housekeeping-support,concierge-bell,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to concierge-bell.
+192,"Sustainability, Parking & Daily Convenience",On-Call Ambulance,SECURITY,on-call-ambulance,ambulance,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from shield to ambulance.
+193,"Sustainability, Parking & Daily Convenience",Grocery Drop-Off Room,GENERAL,grocery-drop-off-room,shopping-bag,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to shopping-bag.
+194,"Sustainability, Parking & Daily Convenience",Banquet Catering Kitchen,CLUBHOUSE,banquet-catering-kitchen,utensils,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from coffee to utensils.
+195,"Sustainability, Parking & Daily Convenience",Mail & Courier Room,GENERAL,mail-and-courier-room,package,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to package.
+196,"Sustainability, Parking & Daily Convenience",Facility Management Office,GENERAL,facility-management-office,briefcase,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to briefcase.
+197,"Sustainability, Parking & Daily Convenience",Staff Quarters & Restrooms,GENERAL,staff-quarters-and-restrooms,bed-double,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to bed-double.
+198,"Sustainability, Parking & Daily Convenience",Air-Conditioned Lobbies,GENERAL,air-conditioned-lobbies,snowflake,No exact name/slug match identified,READY_TO_IMPORT,Upgraded icon from building to snowflake.
+199,"Sustainability, Parking & Daily Convenience",Zero-Discharge Drainage,ECO,zero-discharge-drainage,droplets,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from trees to droplets.
+200,"Sustainability, Parking & Daily Convenience",Solar Street Lighting,ECO,solar-street-lighting,sun,No exact name/slug match identified,READY_TO_IMPORT,Corrected icon from trees to sun.

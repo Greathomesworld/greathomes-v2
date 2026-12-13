@@ -1,4 +1,4 @@
-import { pgTable, serial, text, timestamp, uuid, pgEnum, decimal, boolean, integer, index, uniqueIndex, unique, foreignKey, check, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, serial, text, timestamp, uuid, pgEnum, decimal, boolean, integer, index, uniqueIndex, unique, foreignKey, check, jsonb, varchar, doublePrecision } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 // Enums
@@ -96,11 +96,20 @@ export const projects = pgTable('projects', {
   possession: text('possession'),
   latitude: decimal('latitude', { precision: 9, scale: 6 }),
   longitude: decimal('longitude', { precision: 9, scale: 6 }),
+  address: text('address'),
+  coordinateSource: varchar('coordinate_source', { length: 40 }).default('NONE'),
+  coordinateVerificationStatus: varchar('coordinate_verification_status', { length: 40 }).default('LOCATION_PENDING'),
+  coordinateVerifiedAt: timestamp('coordinate_verified_at', { withTimezone: true }),
+  coordinateVerifiedBy: text('coordinate_verified_by'),
+  coordinateNotes: text('coordinate_notes'),
+  coordinateEvidenceUrl: text('coordinate_evidence_url'),
   featured: boolean('featured').default(false).notNull(),
   isPublished: boolean('is_published').default(false).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('idx_projects_coordinate_verification_status').on(table.coordinateVerificationStatus),
+]);
 
 // Project Configurations
 export const projectConfigurations = pgTable('project_configurations', {
@@ -152,7 +161,9 @@ export const projectMedia = pgTable('project_media', {
   isFeatured: boolean('is_featured').default(false).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('idx_project_media_project_type_sort').on(table.projectId, table.mediaType, table.sortOrder),
+]);
 
 // Amenities
 export const amenities = pgTable('amenities', {
@@ -227,20 +238,56 @@ export const places = pgTable('places', {
   longitude: decimal('longitude', { precision: 9, scale: 6 }).notNull(),
   address: text('address'),
   locality: text('locality'),
+  corridor: varchar('corridor', { length: 80 }),
   city: text('city').notNull(),
   isVerified: boolean('is_verified').default(true).notNull(),
+  operationalStatus: varchar('operational_status', { length: 32 }).default('OPERATIONAL').notNull(),
+  importanceTier: varchar('importance_tier', { length: 24 }).default('PRIMARY').notNull(),
+  sourceProvider: varchar('source_provider', { length: 40 }).default('LEGACY_SEED').notNull(),
+  externalProviderId: varchar('external_provider_id', { length: 120 }),
+  lastVerifiedAt: timestamp('last_verified_at', { withTimezone: true }),
+  dataProvenance: text('data_provenance'),
+  coordinatePrecisionStatus: varchar('coordinate_precision_status', { length: 48 })
+    .default('UNVERIFIED_LEGACY_COORDINATE')
+    .notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('idx_places_verified_operational_geo').on(
+    table.isVerified,
+    table.operationalStatus,
+    table.category,
+    table.latitude,
+    table.longitude
+  ),
+  index('idx_places_corridor').on(table.corridor),
+  uniqueIndex('idx_places_source_external_id_unique')
+    .on(table.sourceProvider, table.externalProviderId)
+    .where(sql`${table.externalProviderId} IS NOT NULL`),
+  check(
+    'chk_places_coordinate_precision_status',
+    sql`${table.coordinatePrecisionStatus} IN ('VERIFIED_ENTRANCE', 'VERIFIED_FACILITY_OR_CAMPUS_REFERENCE', 'CANDIDATE_COORDINATE_REQUIRES_ADMIN_REVIEW', 'UNVERIFIED_LEGACY_COORDINATE')`
+  ),
+]);
 
 // Resale Listings
 export const resaleListings = pgTable('resale_listings', {
   id: text('id').primaryKey(),
   slug: text('slug'),
   projectId: uuid('project_id').references(() => projects.id),
+  projectConfigurationId: uuid('project_configuration_id'),
   propertyType: text('property_type').notNull(),
+  typology: text('typology').default('APARTMENT').notNull(),
   configuration: text('configuration'),
-  bedroomCount: integer('bedroom_count'),
+  bedroomCount: decimal('bedroom_count', { precision: 4, scale: 1 }),
+  bathroomCount: integer('bathroom_count'),
+  balconyCount: integer('balcony_count'),
+  coveredParking: integer('covered_parking'),
+  openParking: integer('open_parking'),
+  propertyAgeYears: integer('property_age_years'),
+  totalFloors: integer('total_floors'),
+  isCornerPlot: boolean('is_corner_plot'),
+  headline: varchar('headline', { length: 200 }),
   carpetArea: decimal('carpet_area', { precision: 12, scale: 2 }),
   builtUpArea: decimal('built_up_area', { precision: 12, scale: 2 }),
   superBuiltUpArea: decimal('super_built_up_area', { precision: 12, scale: 2 }),
@@ -278,8 +325,67 @@ export const resaleListings = pgTable('resale_listings', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
+  // Migration 0019 enforces PG15+ column-targeted `ON DELETE SET NULL ("project_configuration_id")`
+  // so deleting a project configuration preserves both the listing row and its project_id.
+  foreignKey({
+    columns: [table.projectId, table.projectConfigurationId],
+    foreignColumns: [projectConfigurations.projectId, projectConfigurations.id],
+    name: 'fk_resale_listings_project_configuration',
+  }).onDelete('set null').onUpdate('no action'),
+  check(
+    'chk_resale_listings_typology',
+    sql`${table.typology} IN ('APARTMENT', 'STUDIO', 'DUPLEX', 'PENTHOUSE', 'VILLA', 'BUNGALOW', 'OTHER')`
+  ),
+  check(
+    'chk_resale_listings_bedroom_count_half_step',
+    sql`${table.bedroomCount} IS NULL OR (${table.bedroomCount} >= 1.0 AND ${table.bedroomCount} <= 99.5 AND MOD((${table.bedroomCount} * 2)::numeric, 1) = 0)`
+  ),
+  check(
+    'chk_resale_listings_bedroom_completeness',
+    sql`CASE WHEN ${table.typology} = 'STUDIO' OR ${table.propertyType}::text = 'PLOT' THEN ${table.bedroomCount} IS NULL ELSE ${table.bedroomCount} IS NOT NULL END`
+  ),
+  check(
+    'chk_resale_listings_config_requires_project',
+    sql`${table.projectConfigurationId} IS NULL OR ${table.projectId} IS NOT NULL`
+  ),
+  check(
+    'chk_resale_listings_bathroom_count_bounds',
+    sql`${table.bathroomCount} IS NULL OR (${table.bathroomCount} >= 1 AND ${table.bathroomCount} <= 30)`
+  ),
+  check(
+    'chk_resale_listings_bathroom_count_plot_null',
+    sql`CASE WHEN ${table.propertyType}::text = 'PLOT' THEN ${table.bathroomCount} IS NULL ELSE TRUE END`
+  ),
+  check(
+    'chk_resale_listings_balcony_count_bounds',
+    sql`${table.balconyCount} IS NULL OR (${table.balconyCount} >= 0 AND ${table.balconyCount} <= 20)`
+  ),
+  check(
+    'chk_resale_listings_covered_parking_bounds',
+    sql`${table.coveredParking} IS NULL OR (${table.coveredParking} >= 0 AND ${table.coveredParking} <= 20)`
+  ),
+  check(
+    'chk_resale_listings_open_parking_bounds',
+    sql`${table.openParking} IS NULL OR (${table.openParking} >= 0 AND ${table.openParking} <= 20)`
+  ),
+  check(
+    'chk_resale_listings_property_age_years_bounds',
+    sql`${table.propertyAgeYears} IS NULL OR (${table.propertyAgeYears} >= 0 AND ${table.propertyAgeYears} <= 200)`
+  ),
+  check(
+    'chk_resale_listings_total_floors_bounds',
+    sql`${table.totalFloors} IS NULL OR (${table.totalFloors} >= 0 AND ${table.totalFloors} <= 200 AND ((${table.propertyType}::text = 'PLOT' AND ${table.totalFloors} = 0) OR (${table.propertyType}::text <> 'PLOT' AND ${table.totalFloors} >= 1)))`
+  ),
+  check(
+    'chk_resale_listings_corner_plot_applicability',
+    sql`${table.isCornerPlot} IS NULL OR ((${table.propertyType}::text = 'PLOT' AND ${table.typology} = 'OTHER') OR (${table.propertyType}::text IN ('INDEPENDENT_HOUSE', 'VILLA') AND ${table.typology} IN ('VILLA', 'BUNGALOW', 'DUPLEX', 'OTHER')) OR (${table.propertyType}::text = 'DUPLEX' AND ${table.typology} IN ('VILLA', 'BUNGALOW')))`
+  ),
   index('idx_resale_listings_location_id').on(table.locationId),
   index('idx_resale_listings_lifecycle_verif').on(table.lifecycleStatus, table.verificationStatus),
+  index('idx_resale_listings_typology').on(table.typology),
+  index('idx_resale_listings_project_config')
+    .on(table.projectId, table.projectConfigurationId)
+    .where(sql`${table.projectConfigurationId} IS NOT NULL`),
   uniqueIndex('uq_resale_listings_slug_not_null')
     .on(sql`LOWER(BTRIM(${table.slug}))`)
     .where(sql`${table.slug} IS NOT NULL AND BTRIM(${table.slug}) <> ''`),
@@ -312,9 +418,19 @@ export const rentalListings = pgTable('rental_listings', {
   id: text('id').primaryKey(),
   slug: text('slug'),
   projectId: uuid('project_id').references(() => projects.id),
+  projectConfigurationId: uuid('project_configuration_id'),
   propertyType: text('property_type').notNull(),
+  typology: text('typology').default('APARTMENT').notNull(),
   configuration: text('configuration'),
-  bedroomCount: integer('bedroom_count'),
+  bedroomCount: decimal('bedroom_count', { precision: 4, scale: 1 }),
+  bathroomCount: integer('bathroom_count'),
+  balconyCount: integer('balcony_count'),
+  coveredParking: integer('covered_parking'),
+  openParking: integer('open_parking'),
+  propertyAgeYears: integer('property_age_years'),
+  totalFloors: integer('total_floors'),
+  isCornerPlot: boolean('is_corner_plot'),
+  headline: varchar('headline', { length: 200 }),
   carpetArea: decimal('carpet_area', { precision: 12, scale: 2 }),
   builtUpArea: decimal('built_up_area', { precision: 12, scale: 2 }),
   superBuiltUpArea: decimal('super_built_up_area', { precision: 12, scale: 2 }),
@@ -356,8 +472,67 @@ export const rentalListings = pgTable('rental_listings', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
+  // Migration 0019 enforces PG15+ column-targeted `ON DELETE SET NULL ("project_configuration_id")`
+  // so deleting a project configuration preserves both the listing row and its project_id.
+  foreignKey({
+    columns: [table.projectId, table.projectConfigurationId],
+    foreignColumns: [projectConfigurations.projectId, projectConfigurations.id],
+    name: 'fk_rental_listings_project_configuration',
+  }).onDelete('set null').onUpdate('no action'),
+  check(
+    'chk_rental_listings_typology',
+    sql`${table.typology} IN ('APARTMENT', 'STUDIO', 'DUPLEX', 'PENTHOUSE', 'VILLA', 'BUNGALOW', 'OTHER')`
+  ),
+  check(
+    'chk_rental_listings_bedroom_count_half_step',
+    sql`${table.bedroomCount} IS NULL OR (${table.bedroomCount} >= 1.0 AND ${table.bedroomCount} <= 99.5 AND MOD((${table.bedroomCount} * 2)::numeric, 1) = 0)`
+  ),
+  check(
+    'chk_rental_listings_bedroom_completeness',
+    sql`CASE WHEN ${table.typology} = 'STUDIO' OR ${table.propertyType}::text = 'PLOT' THEN ${table.bedroomCount} IS NULL ELSE ${table.bedroomCount} IS NOT NULL END`
+  ),
+  check(
+    'chk_rental_listings_config_requires_project',
+    sql`${table.projectConfigurationId} IS NULL OR ${table.projectId} IS NOT NULL`
+  ),
+  check(
+    'chk_rental_listings_bathroom_count_bounds',
+    sql`${table.bathroomCount} IS NULL OR (${table.bathroomCount} >= 1 AND ${table.bathroomCount} <= 30)`
+  ),
+  check(
+    'chk_rental_listings_bathroom_count_plot_null',
+    sql`CASE WHEN ${table.propertyType}::text = 'PLOT' THEN ${table.bathroomCount} IS NULL ELSE TRUE END`
+  ),
+  check(
+    'chk_rental_listings_balcony_count_bounds',
+    sql`${table.balconyCount} IS NULL OR (${table.balconyCount} >= 0 AND ${table.balconyCount} <= 20)`
+  ),
+  check(
+    'chk_rental_listings_covered_parking_bounds',
+    sql`${table.coveredParking} IS NULL OR (${table.coveredParking} >= 0 AND ${table.coveredParking} <= 20)`
+  ),
+  check(
+    'chk_rental_listings_open_parking_bounds',
+    sql`${table.openParking} IS NULL OR (${table.openParking} >= 0 AND ${table.openParking} <= 20)`
+  ),
+  check(
+    'chk_rental_listings_property_age_years_bounds',
+    sql`${table.propertyAgeYears} IS NULL OR (${table.propertyAgeYears} >= 0 AND ${table.propertyAgeYears} <= 200)`
+  ),
+  check(
+    'chk_rental_listings_total_floors_bounds',
+    sql`${table.totalFloors} IS NULL OR (${table.totalFloors} >= 0 AND ${table.totalFloors} <= 200 AND ((${table.propertyType}::text = 'PLOT' AND ${table.totalFloors} = 0) OR (${table.propertyType}::text <> 'PLOT' AND ${table.totalFloors} >= 1)))`
+  ),
+  check(
+    'chk_rental_listings_corner_plot_applicability',
+    sql`${table.isCornerPlot} IS NULL OR ((${table.propertyType}::text = 'PLOT' AND ${table.typology} = 'OTHER') OR (${table.propertyType}::text IN ('INDEPENDENT_HOUSE', 'VILLA') AND ${table.typology} IN ('VILLA', 'BUNGALOW', 'DUPLEX', 'OTHER')) OR (${table.propertyType}::text = 'DUPLEX' AND ${table.typology} IN ('VILLA', 'BUNGALOW')))`
+  ),
   index('idx_rental_listings_location_id').on(table.locationId),
   index('idx_rental_listings_lifecycle_verif').on(table.lifecycleStatus, table.verificationStatus),
+  index('idx_rental_listings_typology').on(table.typology),
+  index('idx_rental_listings_project_config')
+    .on(table.projectId, table.projectConfigurationId)
+    .where(sql`${table.projectConfigurationId} IS NOT NULL`),
   uniqueIndex('uq_rental_listings_slug_not_null')
     .on(sql`LOWER(BTRIM(${table.slug}))`)
     .where(sql`${table.slug} IS NOT NULL AND BTRIM(${table.slug}) <> ''`),
@@ -384,6 +559,137 @@ export const rentalListingAmenities = pgTable('rental_listing_amenities', {
   rentalListingId: text('rental_listing_id').references(() => rentalListings.id).notNull(),
   amenityId: uuid('amenity_id').references(() => amenities.id).notNull(),
 });
+
+// Furnishings, Fixtures & Appliances Master Catalogue (Migration 0020 — separate from Amenities)
+export const furnishingItems = pgTable('furnishing_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  slug: text('slug').notNull(),
+  category: text('category').notNull(),
+  defaultUnit: text('default_unit').default('UNIT').notNull(),
+  allowedUnits: text('allowed_units').array().default(sql`ARRAY['UNIT']::text[]`).notNull(),
+  icon: text('icon').notNull(),
+  description: text('description'),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  unique('uq_furnishing_items_slug').on(table.slug),
+  uniqueIndex('uq_furnishing_items_name_lower').on(sql`LOWER(BTRIM(${table.name}))`),
+  index('idx_furnishing_items_category_sort').on(table.category, table.sortOrder, table.name),
+  index('idx_furnishing_items_active').on(table.isActive, table.category, table.sortOrder),
+  check('chk_furnishing_items_name_non_empty', sql`BTRIM(${table.name}) <> ''`),
+  check('chk_furnishing_items_slug_format', sql`${table.slug} ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'`),
+  check('chk_furnishing_items_icon_format', sql`${table.icon} ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'`),
+  check('chk_furnishing_items_sort_order_non_negative', sql`${table.sortOrder} >= 0`),
+  check(
+    'chk_furnishing_items_category',
+    sql`${table.category} IN ('FURNITURE', 'APPLIANCES', 'ELECTRICAL_FITTINGS', 'KITCHEN_BATH_FIXTURES', 'INTERIOR_FINISHES')`
+  ),
+  check(
+    'chk_furnishing_items_default_unit',
+    sql`${table.defaultUnit} IN ('UNIT', 'SET', 'PAIR', 'SQ_FT', 'RUNNING_FT')`
+  ),
+  check(
+    'chk_furnishing_items_allowed_units_bounds',
+    sql`array_ndims(${table.allowedUnits}) = 1 AND cardinality(${table.allowedUnits}) >= 1 AND cardinality(${table.allowedUnits}) <= 5`
+  ),
+  check(
+    'chk_furnishing_items_allowed_units_domain',
+    sql`${table.allowedUnits} <@ ARRAY['UNIT', 'SET', 'PAIR', 'SQ_FT', 'RUNNING_FT']::text[]`
+  ),
+  check(
+    'chk_furnishing_items_default_in_allowed',
+    sql`${table.defaultUnit} = ANY(${table.allowedUnits})`
+  ),
+]);
+
+// Resale Listing Furnishings Inventory (Migration 0020)
+export const resaleListingFurnishings = pgTable('resale_listing_furnishings', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  resaleListingId: text('resale_listing_id').notNull(),
+  furnishingItemId: uuid('furnishing_item_id').notNull(),
+  quantity: decimal('quantity', { precision: 10, scale: 2 }).default('1.00').notNull(),
+  unit: text('unit').default('UNIT').notNull(),
+  brand: text('brand'),
+  condition: text('condition'),
+  specification: text('specification'),
+  internalNotes: text('internal_notes'),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  foreignKey({
+    columns: [table.resaleListingId],
+    foreignColumns: [resaleListings.id],
+    name: 'fk_resale_listing_furnishings_listing',
+  }).onDelete('cascade').onUpdate('no action'),
+  foreignKey({
+    columns: [table.furnishingItemId],
+    foreignColumns: [furnishingItems.id],
+    name: 'fk_resale_listing_furnishings_item',
+  }).onDelete('restrict').onUpdate('no action'),
+  unique('uq_resale_listing_furnishings_listing_item').on(table.resaleListingId, table.furnishingItemId),
+  index('idx_resale_listing_furnishings_listing_sort').on(table.resaleListingId, table.sortOrder, table.createdAt),
+  index('idx_resale_listing_furnishings_item').on(table.furnishingItemId),
+  check(
+    'chk_resale_listing_furnishings_unit',
+    sql`${table.unit} IN ('UNIT', 'SET', 'PAIR', 'SQ_FT', 'RUNNING_FT')`
+  ),
+  check(
+    'chk_resale_listing_furnishings_quantity',
+    sql`${table.quantity} > 0 AND ${table.quantity} <= 999999.99 AND CASE WHEN ${table.unit} IN ('UNIT', 'SET', 'PAIR') THEN ${table.quantity} >= 1 AND MOD(${table.quantity}, 1) = 0 ELSE true END`
+  ),
+  check(
+    'chk_resale_listing_furnishings_condition',
+    sql`${table.condition} IS NULL OR ${table.condition} IN ('NEW', 'GOOD', 'FAIR', 'NEEDS_ATTENTION')`
+  ),
+  check('chk_resale_listing_furnishings_sort_order_non_negative', sql`${table.sortOrder} >= 0`),
+]);
+
+// Rental Listing Furnishings Inventory (Migration 0020)
+export const rentalListingFurnishings = pgTable('rental_listing_furnishings', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  rentalListingId: text('rental_listing_id').notNull(),
+  furnishingItemId: uuid('furnishing_item_id').notNull(),
+  quantity: decimal('quantity', { precision: 10, scale: 2 }).default('1.00').notNull(),
+  unit: text('unit').default('UNIT').notNull(),
+  brand: text('brand'),
+  condition: text('condition'),
+  specification: text('specification'),
+  internalNotes: text('internal_notes'),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  foreignKey({
+    columns: [table.rentalListingId],
+    foreignColumns: [rentalListings.id],
+    name: 'fk_rental_listing_furnishings_listing',
+  }).onDelete('cascade').onUpdate('no action'),
+  foreignKey({
+    columns: [table.furnishingItemId],
+    foreignColumns: [furnishingItems.id],
+    name: 'fk_rental_listing_furnishings_item',
+  }).onDelete('restrict').onUpdate('no action'),
+  unique('uq_rental_listing_furnishings_listing_item').on(table.rentalListingId, table.furnishingItemId),
+  index('idx_rental_listing_furnishings_listing_sort').on(table.rentalListingId, table.sortOrder, table.createdAt),
+  index('idx_rental_listing_furnishings_item').on(table.furnishingItemId),
+  check(
+    'chk_rental_listing_furnishings_unit',
+    sql`${table.unit} IN ('UNIT', 'SET', 'PAIR', 'SQ_FT', 'RUNNING_FT')`
+  ),
+  check(
+    'chk_rental_listing_furnishings_quantity',
+    sql`${table.quantity} > 0 AND ${table.quantity} <= 999999.99 AND CASE WHEN ${table.unit} IN ('UNIT', 'SET', 'PAIR') THEN ${table.quantity} >= 1 AND MOD(${table.quantity}, 1) = 0 ELSE true END`
+  ),
+  check(
+    'chk_rental_listing_furnishings_condition',
+    sql`${table.condition} IS NULL OR ${table.condition} IN ('NEW', 'GOOD', 'FAIR', 'NEEDS_ATTENTION')`
+  ),
+  check('chk_rental_listing_furnishings_sort_order_non_negative', sql`${table.sortOrder} >= 0`),
+]);
 
 // Staff & Authorization
 export const staffUsers = pgTable('staff_users', {
@@ -515,6 +821,12 @@ export const auditLogs = pgTable('audit_logs', {
   index('idx_audit_logs_action').on(table.action),
   index('idx_audit_logs_success').on(table.success),
   index('idx_audit_logs_request_id').on(table.requestId),
+  index('idx_audit_logs_after_portfolio_id')
+    .on(sql`(${table.after}->>'portfolioId')`)
+    .where(sql`(${table.after}->>'portfolioId') IS NOT NULL`),
+  index('idx_audit_logs_before_portfolio_id')
+    .on(sql`(${table.before}->>'portfolioId')`)
+    .where(sql`(${table.before}->>'portfolioId') IS NOT NULL`),
 ]);
 
 // Unified Media Assets & Derivatives
@@ -1349,3 +1661,328 @@ export const customerInterests = pgTable('customer_interests', {
   index('idx_customer_interests_location').on(table.locationId),
   index('idx_customer_interests_project').on(table.projectId),
 ]);
+
+// Persistent Coordinate-Hashed Project-to-Place Road Route Cache (Migration 0017)
+export const projectPlaceRoutes = pgTable('project_place_routes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: uuid('project_id').references(() => projects.id, { onDelete: 'cascade' }).notNull(),
+  placeId: uuid('place_id').references(() => places.id, { onDelete: 'cascade' }).notNull(),
+  profile: varchar('profile', { length: 32 }).default('driving-car').notNull(),
+  originCoordHash: varchar('origin_coord_hash', { length: 40 }).notNull(),
+  destinationCoordHash: varchar('destination_coord_hash', { length: 40 }).notNull(),
+  routeDistanceKm: doublePrecision('route_distance_km'),
+  estimatedDurationSeconds: doublePrecision('estimated_duration_seconds'),
+  routeGeometryGeojson: jsonb('route_geometry_geojson'),
+  routingProvider: varchar('routing_provider', { length: 40 }).default('OPENROUTESERVICE').notNull(),
+  routeStatus: varchar('route_status', { length: 40 }).default('ROUTE_AVAILABLE').notNull(),
+  attribution: text('attribution'),
+  computedAt: timestamp('computed_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).default(sql`(NOW() + INTERVAL '30 days')`).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('idx_project_place_routes_unique_key').on(
+    table.projectId,
+    table.placeId,
+    table.profile,
+    table.originCoordHash,
+    table.destinationCoordHash
+  ),
+  index('idx_project_place_routes_project_lookup').on(table.projectId, table.expiresAt),
+  index('idx_project_place_routes_place_invalidation').on(table.placeId),
+]);
+
+// ============================================================================
+// Property Portfolio Engine — Phase 1 (Migration 0022)
+// ============================================================================
+
+export const portfolioClients = pgTable('portfolio_clients', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  customerId: text('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+  sourceEnquiryId: text('source_enquiry_id').references(() => enquiries.id, { onDelete: 'set null' }),
+  fullName: text('full_name').notNull(),
+  email: text('email'),
+  phone: text('phone'),
+  whatsappNumber: text('whatsapp_number'),
+  city: text('city'),
+  requirementSummary: text('requirement_summary'),
+  budgetMin: decimal('budget_min', { precision: 19, scale: 4 }),
+  budgetMax: decimal('budget_max', { precision: 19, scale: 4 }),
+  preferredBedrooms: jsonb('preferred_bedrooms'),
+  preferredLocations: jsonb('preferred_locations'),
+  preferredPropertyTypes: jsonb('preferred_property_types'),
+  transactionIntent: text('transaction_intent').default('BUY').notNull(), // 'BUY' | 'RENT' | 'INVEST' | 'BOTH'
+  notes: text('notes'),
+  assignedStaffId: text('assigned_staff_id').references(() => staffUsers.id, { onDelete: 'set null' }),
+  createdByStaffId: text('created_by_staff_id').references(() => staffUsers.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check('chk_portfolio_clients_name_nonempty', sql`BTRIM(${table.fullName}) <> ''`),
+  check('chk_portfolio_clients_intent', sql`${table.transactionIntent} IN ('BUY', 'RENT', 'INVEST', 'BOTH')`),
+  check('chk_portfolio_clients_budget_min_nonneg', sql`${table.budgetMin} IS NULL OR ${table.budgetMin} >= 0`),
+  check('chk_portfolio_clients_budget_max_nonneg', sql`${table.budgetMax} IS NULL OR ${table.budgetMax} >= 0`),
+  check(
+    'chk_portfolio_clients_budget_range',
+    sql`${table.budgetMin} IS NULL OR ${table.budgetMax} IS NULL OR ${table.budgetMax} >= ${table.budgetMin}`
+  ),
+  index('idx_portfolio_clients_assigned_staff').on(table.assignedStaffId, table.updatedAt.desc()),
+  index('idx_portfolio_clients_created_by_staff').on(table.createdByStaffId),
+  index('idx_portfolio_clients_customer_id').on(table.customerId),
+  index('idx_portfolio_clients_source_enquiry').on(table.sourceEnquiryId),
+  index('idx_portfolio_clients_updated_at').on(table.updatedAt.desc()),
+]);
+
+export const propertyPortfolios = pgTable('property_portfolios', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  portfolioCode: text('portfolio_code').notNull().unique(),
+  clientId: uuid('client_id').references(() => portfolioClients.id, { onDelete: 'restrict' }).notNull(),
+  title: text('title').notNull(),
+  subtitle: text('subtitle'),
+  advisorIntroNote: text('advisor_intro_note'),
+  status: text('status').default('DRAFT').notNull(), // 'DRAFT' | 'READY' | 'SHARED' | 'ARCHIVED'
+  ownerStaffId: text('owner_staff_id').references(() => staffUsers.id, { onDelete: 'restrict' }).notNull(),
+  assignedStaffId: text('assigned_staff_id').references(() => staffUsers.id, { onDelete: 'set null' }),
+  advisorNameOverride: text('advisor_name_override'),
+  advisorRoleOverride: text('advisor_role_override'),
+  advisorPhoneOverride: text('advisor_phone_override'),
+  advisorWhatsappOverride: text('advisor_whatsapp_override'),
+  advisorEmailOverride: text('advisor_email_override'),
+  showComparisonMatrix: boolean('show_comparison_matrix').default(true).notNull(),
+  defaultShareExpiryDays: integer('default_share_expiry_days').default(30).notNull(),
+  defaultBrochureExpiryDays: integer('default_brochure_expiry_days').default(30).notNull(),
+  latestVersionNumber: integer('latest_version_number').default(0).notNull(),
+  lastGeneratedAt: timestamp('last_generated_at', { withTimezone: true }),
+  lastSharedAt: timestamp('last_shared_at', { withTimezone: true }),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check('chk_property_portfolios_title_nonempty', sql`BTRIM(${table.title}) <> ''`),
+  check('chk_property_portfolios_status', sql`${table.status} IN ('DRAFT', 'READY', 'SHARED', 'ARCHIVED')`),
+  check(
+    'chk_property_portfolios_share_expiry_bounds',
+    sql`${table.defaultShareExpiryDays} >= 1 AND ${table.defaultShareExpiryDays} <= 365`
+  ),
+  check(
+    'chk_property_portfolios_brochure_expiry_bounds',
+    sql`${table.defaultBrochureExpiryDays} >= 1 AND ${table.defaultBrochureExpiryDays} <= 365`
+  ),
+  check('chk_property_portfolios_latest_version_nonneg', sql`${table.latestVersionNumber} >= 0`),
+  index('idx_property_portfolios_client').on(table.clientId),
+  index('idx_property_portfolios_owner_status').on(table.ownerStaffId, table.status, table.updatedAt.desc()),
+  index('idx_property_portfolios_assigned_status').on(table.assignedStaffId, table.status, table.updatedAt.desc()),
+  index('idx_property_portfolios_status_updated').on(table.status, table.updatedAt.desc()),
+]);
+
+export const portfolioPropertyItems = pgTable('portfolio_property_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  portfolioId: uuid('portfolio_id').references(() => propertyPortfolios.id, { onDelete: 'cascade' }).notNull(),
+  itemType: text('item_type').notNull(), // 'PROJECT' | 'RESALE_LISTING' | 'RENTAL_LISTING'
+  projectId: uuid('project_id').references(() => projects.id, { onDelete: 'restrict' }),
+  resaleListingId: text('resale_listing_id').references(() => resaleListings.id, { onDelete: 'restrict' }),
+  rentalListingId: text('rental_listing_id').references(() => rentalListings.id, { onDelete: 'restrict' }),
+  projectConfigurationId: uuid('project_configuration_id'),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  advisorRecommended: boolean('advisor_recommended').default(false).notNull(),
+  recommendationTier: text('recommendation_tier'), // 'BEST_MATCH' | 'ALTERNATIVE' | null
+  advisorNotes: text('advisor_notes'),
+  curatedMediaIds: jsonb('curated_media_ids'),
+  includeBrochureLink: boolean('include_brochure_link').default(false).notNull(),
+  priceOverrideAmount: decimal('price_override_amount', { precision: 19, scale: 4 }),
+  priceOverrideLabel: text('price_override_label'),
+  priceOverrideNote: text('price_override_note'),
+  priceOverrideByStaffId: text('price_override_by_staff_id').references(() => staffUsers.id, { onDelete: 'set null' }),
+  priceOverrideAt: timestamp('price_override_at', { withTimezone: true }),
+  addedByStaffId: text('added_by_staff_id').references(() => staffUsers.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  // Migration 0022 enforces PG15+ column-targeted `ON DELETE SET NULL ("project_configuration_id")`
+  foreignKey({
+    columns: [table.projectId, table.projectConfigurationId],
+    foreignColumns: [projectConfigurations.projectId, projectConfigurations.id],
+    name: 'fk_portfolio_items_project_configuration',
+  }).onDelete('set null').onUpdate('no action'),
+  check(
+    'chk_portfolio_items_item_type',
+    sql`${table.itemType} IN ('PROJECT', 'RESALE_LISTING', 'RENTAL_LISTING')`
+  ),
+  check(
+    'chk_portfolio_items_target_integrity',
+    sql`(
+      (${table.itemType} = 'PROJECT' AND ${table.projectId} IS NOT NULL AND ${table.resaleListingId} IS NULL AND ${table.rentalListingId} IS NULL)
+      OR (${table.itemType} = 'RESALE_LISTING' AND ${table.projectId} IS NULL AND ${table.resaleListingId} IS NOT NULL AND ${table.rentalListingId} IS NULL)
+      OR (${table.itemType} = 'RENTAL_LISTING' AND ${table.projectId} IS NULL AND ${table.resaleListingId} IS NULL AND ${table.rentalListingId} IS NOT NULL)
+    )`
+  ),
+  check(
+    'chk_portfolio_items_config_project_only',
+    sql`${table.projectConfigurationId} IS NULL OR ${table.itemType} = 'PROJECT'`
+  ),
+  check(
+    'chk_portfolio_items_brochure_project_only',
+    sql`${table.itemType} = 'PROJECT' OR ${table.includeBrochureLink} = false`
+  ),
+  check('chk_portfolio_items_sort_order_nonneg', sql`${table.sortOrder} >= 0`),
+  check(
+    'chk_portfolio_items_price_override_positive',
+    sql`${table.priceOverrideAmount} IS NULL OR ${table.priceOverrideAmount} > 0`
+  ),
+  check(
+    'chk_portfolio_items_recommendation_tier',
+    sql`${table.recommendationTier} IS NULL OR ${table.recommendationTier} IN ('BEST_MATCH', 'ALTERNATIVE')`
+  ),
+  index('idx_portfolio_items_portfolio_sort').on(table.portfolioId, table.sortOrder, table.createdAt),
+  uniqueIndex('uq_portfolio_items_portfolio_project')
+    .on(table.portfolioId, table.projectId)
+    .where(sql`${table.projectId} IS NOT NULL`),
+  uniqueIndex('uq_portfolio_items_portfolio_resale')
+    .on(table.portfolioId, table.resaleListingId)
+    .where(sql`${table.resaleListingId} IS NOT NULL`),
+  uniqueIndex('uq_portfolio_items_portfolio_rental')
+    .on(table.portfolioId, table.rentalListingId)
+    .where(sql`${table.rentalListingId} IS NOT NULL`),
+  uniqueIndex('uq_portfolio_items_single_best_match')
+    .on(table.portfolioId)
+    .where(sql`${table.recommendationTier} = 'BEST_MATCH'`),
+]);
+
+export const portfolioVersions = pgTable('portfolio_versions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  portfolioId: uuid('portfolio_id').references(() => propertyPortfolios.id, { onDelete: 'cascade' }).notNull(),
+  versionNumber: integer('version_number').notNull(),
+  versionStatus: text('version_status').default('READY').notNull(), // 'GENERATING' | 'READY' | 'FAILED' | 'SUPERSEDED'
+  itemCount: integer('item_count').default(0).notNull(),
+  portfolioHeaderSnapshot: jsonb('portfolio_header_snapshot').notNull(),
+  comparisonMatrixSnapshot: jsonb('comparison_matrix_snapshot'),
+  pdfStorageProvider: text('pdf_storage_provider'),
+  pdfStorageKey: text('pdf_storage_key'),
+  pdfFilename: text('pdf_filename'),
+  pdfFileSizeBytes: integer('pdf_file_size_bytes'),
+  pdfPageCount: integer('pdf_page_count'),
+  pdfChecksumSha256: text('pdf_checksum_sha256'),
+  templateVersion: text('template_version'),
+  generatorVersion: text('generator_version'),
+  failureReason: text('failure_reason'),
+  generationStartedAt: timestamp('generation_started_at', { withTimezone: true }),
+  generationCompletedAt: timestamp('generation_completed_at', { withTimezone: true }),
+  supersededAt: timestamp('superseded_at', { withTimezone: true }),
+  shareExpiryDays: integer('share_expiry_days').default(30).notNull(),
+  brochureAccessExpiryDays: integer('brochure_access_expiry_days').default(30).notNull(),
+  generatedByStaffId: text('generated_by_staff_id').references(() => staffUsers.id, { onDelete: 'set null' }),
+  generatedAt: timestamp('generated_at', { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  unique('uq_portfolio_versions_portfolio_ver').on(table.portfolioId, table.versionNumber),
+  check(
+    'chk_portfolio_versions_status',
+    sql`${table.versionStatus} IN ('GENERATING', 'READY', 'FAILED', 'SUPERSEDED')`
+  ),
+  check('chk_portfolio_versions_number_positive', sql`${table.versionNumber} >= 1`),
+  check('chk_portfolio_versions_item_count_bounds', sql`${table.itemCount} >= 0 AND ${table.itemCount} <= 12`),
+  check('chk_portfolio_versions_share_expiry_bounds', sql`${table.shareExpiryDays} >= 1 AND ${table.shareExpiryDays} <= 365`),
+  check('chk_portfolio_versions_brochure_expiry_bounds', sql`${table.brochureAccessExpiryDays} >= 1 AND ${table.brochureAccessExpiryDays} <= 365`),
+  check('chk_portfolio_versions_pdf_size_nonneg', sql`${table.pdfFileSizeBytes} IS NULL OR ${table.pdfFileSizeBytes} >= 0`),
+  check('chk_portfolio_versions_pdf_pages_nonneg', sql`${table.pdfPageCount} IS NULL OR ${table.pdfPageCount} >= 0`),
+  check(
+    'chk_portfolio_versions_failure_reason_only_failed',
+    sql`${table.failureReason} IS NULL OR ${table.versionStatus} = 'FAILED'`
+  ),
+  check(
+    'chk_portfolio_versions_failure_reason_length',
+    sql`${table.failureReason} IS NULL OR (BTRIM(${table.failureReason}) <> '' AND CHAR_LENGTH(${table.failureReason}) <= 1000)`
+  ),
+  check(
+    'chk_portfolio_versions_completed_after_started',
+    sql`${table.generationStartedAt} IS NULL OR ${table.generationCompletedAt} IS NULL OR ${table.generationCompletedAt} >= ${table.generationStartedAt}`
+  ),
+  check(
+    'chk_portfolio_versions_superseded_at_only_superseded',
+    sql`${table.supersededAt} IS NULL OR ${table.versionStatus} = 'SUPERSEDED'`
+  ),
+  index('idx_portfolio_versions_portfolio_ver_desc').on(table.portfolioId, table.versionNumber.desc()),
+  uniqueIndex('uq_portfolio_versions_single_generating')
+    .on(table.portfolioId)
+    .where(sql`${table.versionStatus} = 'GENERATING'`),
+  index('idx_portfolio_versions_portfolio_status_ver').on(
+    table.portfolioId,
+    table.versionStatus,
+    table.versionNumber.desc()
+  ),
+  index('idx_portfolio_versions_generating_started')
+    .on(table.generationStartedAt)
+    .where(sql`${table.versionStatus} = 'GENERATING'`),
+]);
+
+export const portfolioVersionItemSnapshots = pgTable('portfolio_version_item_snapshots', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  versionId: uuid('version_id').references(() => portfolioVersions.id, { onDelete: 'cascade' }).notNull(),
+  portfolioItemId: uuid('portfolio_item_id').references(() => portfolioPropertyItems.id, { onDelete: 'set null' }),
+  itemType: text('item_type').notNull(), // 'PROJECT' | 'RESALE_LISTING' | 'RENTAL_LISTING'
+  projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+  resaleListingId: text('resale_listing_id').references(() => resaleListings.id, { onDelete: 'set null' }),
+  rentalListingId: text('rental_listing_id').references(() => rentalListings.id, { onDelete: 'set null' }),
+  projectConfigurationId: uuid('project_configuration_id'),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  advisorRecommended: boolean('advisor_recommended').default(false).notNull(),
+  recommendationTier: text('recommendation_tier'), // 'BEST_MATCH' | 'ALTERNATIVE' | null
+  advisorNotes: text('advisor_notes'),
+  includeBrochureLink: boolean('include_brochure_link').default(false).notNull(),
+  displayedPriceLabel: text('displayed_price_label').notNull(),
+  displayedPriceAmount: decimal('displayed_price_amount', { precision: 19, scale: 4 }),
+  isPriceOverride: boolean('is_price_override').default(false).notNull(),
+  priceOverrideNote: text('price_override_note'),
+  canonicalPublicUrl: text('canonical_public_url').notNull(),
+  snapshotData: jsonb('snapshot_data').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check(
+    'chk_portfolio_ver_snapshots_item_type',
+    sql`${table.itemType} IN ('PROJECT', 'RESALE_LISTING', 'RENTAL_LISTING')`
+  ),
+  check('chk_portfolio_ver_snapshots_sort_nonneg', sql`${table.sortOrder} >= 0`),
+  check(
+    'chk_portfolio_ver_snapshots_brochure_project_only',
+    sql`${table.itemType} = 'PROJECT' OR ${table.includeBrochureLink} = false`
+  ),
+  check(
+    'chk_portfolio_ver_snapshots_recommendation_tier',
+    sql`${table.recommendationTier} IS NULL OR ${table.recommendationTier} IN ('BEST_MATCH', 'ALTERNATIVE')`
+  ),
+  index('idx_portfolio_ver_snapshots_version_sort').on(table.versionId, table.sortOrder),
+]);
+
+export const portfolioSharingEvents = pgTable('portfolio_sharing_events', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  portfolioId: uuid('portfolio_id').references(() => propertyPortfolios.id, { onDelete: 'cascade' }).notNull(),
+  versionId: uuid('version_id').references(() => portfolioVersions.id, { onDelete: 'cascade' }).notNull(),
+  shareChannel: text('share_channel').notNull(), // 'LINK' | 'WHATSAPP_MVP' | 'EMAIL' | 'DIRECT_DOWNLOAD'
+  recipientName: text('recipient_name'),
+  recipientPhone: text('recipient_phone'),
+  shareTokenHash: text('share_token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  revokedByStaffId: text('revoked_by_staff_id').references(() => staffUsers.id, { onDelete: 'set null' }),
+  deliveryStatus: text('delivery_status').default('PREPARED').notNull(), // 'PREPARED' | 'SENT' | 'ACTIVE' | 'EXPIRED' | 'REVOKED'
+  accessCount: integer('access_count').default(0).notNull(),
+  lastAccessedAt: timestamp('last_accessed_at', { withTimezone: true }),
+  sharedByStaffId: text('shared_by_staff_id').references(() => staffUsers.id, { onDelete: 'set null' }),
+  metadata: jsonb('metadata'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check(
+    'chk_portfolio_sharing_channel',
+    sql`${table.shareChannel} IN ('LINK', 'WHATSAPP_MVP', 'EMAIL', 'DIRECT_DOWNLOAD')`
+  ),
+  check(
+    'chk_portfolio_sharing_delivery_status',
+    sql`${table.deliveryStatus} IN ('PREPARED', 'SENT', 'ACTIVE', 'EXPIRED', 'REVOKED')`
+  ),
+  check('chk_portfolio_sharing_access_count_nonneg', sql`${table.accessCount} >= 0`),
+  index('idx_portfolio_sharing_portfolio').on(table.portfolioId, table.createdAt.desc()),
+  index('idx_portfolio_sharing_version').on(table.versionId),
+  index('idx_portfolio_sharing_expires').on(table.expiresAt),
+]);
+

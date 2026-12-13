@@ -14,6 +14,7 @@ import {
 import { resaleListingRepository } from '../../projects/repositories/resaleRepository';
 import { rentalListingRepository } from '../../projects/repositories/rentalRepository';
 import { placeRepository } from '../../../infrastructure/repositories/memory/placeRepositoryMemory';
+import { nearbyPlaceService } from '../../places/services/nearbyPlaceService';
 import {
   isPublicCanonicalLocation,
   resolveLocationCorridor,
@@ -316,6 +317,14 @@ export class MarketIntelligenceService {
   private pgLocationsCache: { data: Array<{ id: string; name: string; slug: string; parentId?: string | null; status: string; type?: string; latitude?: number | null; longitude?: number | null }>; expiresAt: number } | null = null;
   private pgPlacesCache: { data: any[]; expiresAt: number } | null = null;
   private pgListingsCache: { resale: any[]; rental: any[]; expiresAt: number } | null = null;
+
+  /**
+   * Invalidates cached places and locations after admin POI or project coordinate updates.
+   */
+  invalidatePlacesCache(): void {
+    this.pgPlacesCache = null;
+    this.pgLocationsCache = null;
+  }
 
   /**
    * Resolves direct location ID and all descendant location IDs using canonical location hierarchy.
@@ -727,40 +736,43 @@ export class MarketIntelligenceService {
   }
 
   /**
-   * Computes factual PostGIS/Spatial connectivity metrics for a location (KM distance only).
-   * Filters local amenities to <= 10 km and major city-wide transit hubs (AIRPORT) to <= 35 km.
+   * Computes factual spatial connectivity metrics for a location landing page using
+   * the unified locality-aware & category-aware NearbyPlaceService engine.
+   *
+   * Enforces verified + OPERATIONAL POIs, category-specific radius limits (eliminating
+   * cross-city leakage), and explicit straight-line approximate-centroid disclosure.
    */
-  async getConnectivityMetrics(locationOrId: string | { id: string; slug?: string; latitude?: number | null; longitude?: number | null }): Promise<any[]> {
+  async getConnectivityMetrics(
+    locationOrId:
+      | string
+      | { id: string; name?: string; slug?: string; latitude?: number | null; longitude?: number | null }
+  ): Promise<any[]> {
     const db = getDb();
-    let lat: number | null = null;
-    let lng: number | null = null;
-    let placeRows: any[] = [];
-
     const passedLoc = typeof locationOrId === 'object' && locationOrId !== null ? locationOrId : null;
     const locationId = passedLoc ? passedLoc.id : (locationOrId as string);
 
-    if (!db) {
-      await ensureSeedData();
-      const loc = passedLoc && (passedLoc.latitude !== undefined || passedLoc.slug)
-        ? passedLoc
-        : (await locationRepository.findById(locationId)) || (await locationRepository.findBySlug(locationId));
-      if (!loc) return [];
-      const fallback = loc.slug ? FALLBACK_LOCATION_COORDS[loc.slug] : undefined;
-      lat = loc.latitude !== undefined && loc.latitude !== null ? Number(loc.latitude) : fallback ? fallback.lat : null;
-      lng = loc.longitude !== undefined && loc.longitude !== null ? Number(loc.longitude) : fallback ? fallback.lng : null;
-      if (lat === null || lng === null) return [];
-      placeRows = await placeRepository.findAll();
-    } else {
-      let loc: { slug?: string; latitude?: number | null; longitude?: number | null } | undefined =
-        passedLoc && (passedLoc.latitude !== undefined || passedLoc.slug) ? passedLoc : undefined;
-      if (!loc) {
+    let loc:
+      | { id?: string; name?: string; slug?: string; latitude?: number | null; longitude?: number | null }
+      | undefined =
+      passedLoc && (passedLoc.latitude !== undefined || passedLoc.slug) ? passedLoc : undefined;
+
+    if (!loc) {
+      if (!db) {
+        await ensureSeedData();
+        const found =
+          (await locationRepository.findById(locationId)) ||
+          (await locationRepository.findBySlug(locationId));
+        if (found) loc = found;
+      } else {
         if (this.pgLocationsCache && this.pgLocationsCache.expiresAt > Date.now()) {
-          loc = this.pgLocationsCache.data.find(l => l.id === locationId || l.slug === locationId);
+          loc = this.pgLocationsCache.data.find((l) => l.id === locationId || l.slug === locationId);
         }
         if (!loc) {
           const [dbLoc] = await db.select().from(locations).where(eq(locations.id, locationId)).limit(1);
           if (dbLoc) {
             loc = {
+              id: dbLoc.id,
+              name: dbLoc.name,
               slug: dbLoc.slug,
               latitude: dbLoc.latitude !== null && dbLoc.latitude !== undefined ? Number(dbLoc.latitude) : null,
               longitude: dbLoc.longitude !== null && dbLoc.longitude !== undefined ? Number(dbLoc.longitude) : null,
@@ -768,54 +780,52 @@ export class MarketIntelligenceService {
           }
         }
       }
-      if (!loc) return [];
-      const fallback = loc.slug ? FALLBACK_LOCATION_COORDS[loc.slug] : undefined;
-      lat = loc.latitude !== undefined && loc.latitude !== null ? Number(loc.latitude) : fallback ? fallback.lat : null;
-      lng = loc.longitude !== undefined && loc.longitude !== null ? Number(loc.longitude) : fallback ? fallback.lng : null;
-      if (lat === null || lng === null) return [];
-
-      const now = Date.now();
-      if (this.pgPlacesCache && this.pgPlacesCache.expiresAt > now) {
-        placeRows = this.pgPlacesCache.data;
-      } else {
-        placeRows = await db.select().from(places);
-        this.pgPlacesCache = { data: placeRows, expiresAt: now + 10_000 };
-      }
     }
 
-    const connectivity: any[] = [];
-    for (const p of placeRows) {
-      if (p.isActive === false) continue;
-      if (!p.latitude || !p.longitude) continue;
-      const pLat = Number(p.latitude);
-      const pLng = Number(p.longitude);
+    if (!loc) return [];
 
-      // Haversine distance in KM
-      const R = 6371; // Earth radius in km
-      const dLat = ((pLat - lat) * Math.PI) / 180;
-      const dLng = ((pLng - lng) * Math.PI) / 180;
-      const a =
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos((lat * Math.PI) / 180) * Math.cos((pLat * Math.PI) / 180) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
-      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-      const distanceKm = Math.round(R * c * 10) / 10;
+    // Prefer persisted location coordinates; only fall back to canonical city/area defaults if DB lacks coords
+    const fallback = loc.slug ? FALLBACK_LOCATION_COORDS[loc.slug] : undefined;
+    const lat =
+      loc.latitude !== undefined && loc.latitude !== null
+        ? Number(loc.latitude)
+        : fallback
+          ? fallback.lat
+          : null;
+    const lng =
+      loc.longitude !== undefined && loc.longitude !== null
+        ? Number(loc.longitude)
+        : fallback
+          ? fallback.lng
+          : null;
 
-      const catUpper = (p.category || 'LANDMARK').toUpperCase();
-      const maxAllowedKm = catUpper === 'AIRPORT' ? 35 : 10;
-      if (distanceKm > maxAllowedKm) continue;
+    if (lat === null || lng === null) return [];
 
-      connectivity.push({
-        id: p.id,
-        name: p.name,
-        category: p.category,
-        distanceKm,
-        distanceDisplay: `${distanceKm} km`,
-        latitude: pLat,
-        longitude: pLng,
-      });
-    }
+    const unified = await nearbyPlaceService.getLocationCentroidConnectivity(
+      {
+        id: loc.id,
+        name: loc.name,
+        slug: loc.slug,
+        latitude: lat,
+        longitude: lng,
+      },
+      { limit: 18 }
+    );
 
-    return connectivity.sort((a, b) => a.distanceKm - b.distanceKm).slice(0, 12);
+    return unified.places.map((p) => ({
+      id: p.id,
+      name: p.name,
+      category: p.category,
+      distanceKm: p.distanceKm,
+      distanceDisplay: `${p.distanceKm} km`,
+      latitude: p.latitude,
+      longitude: p.longitude,
+      locality: p.locality ?? null,
+      distanceMetric: 'GEODESIC_STRAIGHT_LINE' as const,
+      isApproximateOrigin: true,
+      operationalStatus: p.operationalStatus ?? 'OPERATIONAL',
+      coordinatePrecisionStatus: p.coordinatePrecisionStatus,
+    }));
   }
 
   /**

@@ -121,7 +121,9 @@ export function validateAndGetConfig(): AppConfig {
           lowerKey.includes('password') ||
           lowerKey.includes('database_url') ||
           lowerKey.includes('openrouteservice_api_key') ||
-          lowerKey.includes('google_routes_api_key')) &&
+          lowerKey.includes('google_routes_api_key') ||
+          lowerKey.startsWith('next_public_r2_private_') ||
+          lowerKey.includes('access_key_id')) &&
         value &&
         value.trim() !== ''
       ) {

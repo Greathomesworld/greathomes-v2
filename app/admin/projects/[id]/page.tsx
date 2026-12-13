@@ -22,7 +22,12 @@ import { TypologyFloorPlanControl } from '@/src/components/admin/typologies/Typo
 import { ConfigurationEditorModal } from '@/src/components/admin/typologies/ConfigurationEditorModal';
 import { ProjectFloorPlanViewer } from '@/src/components/projects/ProjectFloorPlanViewer';
 import { ProjectLocationMap } from '@/src/components/projects/ProjectLocationMap';
+import { AdminEntityAmenitiesManager } from '@/src/components/admin/amenities/AdminEntityAmenitiesManager';
+import type { AttachedAmenityItem } from '@/src/components/admin/amenities/AdminSelectedAmenitiesPanel';
+import { getLucideIconByKey } from '@/src/components/amenities/amenityIconRegistry';
+import { CANONICAL_AMENITY_CATEGORY_LABELS } from '@/src/domain/amenities/amenityTaxonomy';
 import { isValidCoordinate, resolveProjectCoordinates } from '@/src/domain/projects/viewModels/projectLocationViewModel';
+import { resolveReraAuthority } from '@/src/domain/projects/reraAuthority';
 import { ProjectIntelligenceControl } from '@/src/components/admin/intelligence/ProjectIntelligenceControl';
 import {
   formatIndianSqft,
@@ -143,14 +148,13 @@ export default function ProjectDetailPage() {
   const [previewErrorMessage, setPreviewErrorMessage] = useState<string | null>(null);
   const [previewRetryKey, setPreviewRetryKey] = useState(0);
 
-  // New Amenity state
-  const [selectedAmenityId, setSelectedAmenityId] = useState('');
-  const [newAmenityIsFeatured, setNewAmenityIsFeatured] = useState(false);
+  // Featured Highlights section quick-action loading state
+  const [featuredQuickActionId, setFeaturedQuickActionId] = useState<string | null>(null);
 
   // RERA management states
   const [reraStatus, setReraStatus] = useState('NOT_PROVIDED');
   const [reraRegistrationNumber, setReraRegistrationNumber] = useState('');
-  const [reraAuthority, setReraAuthority] = useState('WBRERA');
+  const [reraAuthority, setReraAuthority] = useState('');
   const [reraInternalNotes, setReraInternalNotes] = useState('');
 
   // SEO states
@@ -183,11 +187,21 @@ export default function ProjectDetailPage() {
       // Pre-fill RERA state
       setReraStatus(data.rera?.status || 'NOT_PROVIDED');
       setReraRegistrationNumber(data.rera?.registrationNumber || '');
-      setReraAuthority(data.rera?.authority || 'WBRERA');
+      const inferredAuthority = resolveReraAuthority({
+        explicitAuthority: data.rera?.authority,
+        registrationNumber: data.rera?.registrationNumber,
+        cityName: data.location?.name,
+        locationPath: data.location?.path,
+      });
+      setReraAuthority(inferredAuthority || '');
 
-      // Fetch all canonical master amenities for attachment dropdown
+      // Fetch all canonical master amenities for attachment multi-selector
       try {
-        const amenRes = await fetch('/api/admin/amenities', { headers: getAdminHeaders() });
+        const amenRes = await fetch('/api/admin/amenities', {
+          headers: getAdminHeaders(),
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
         if (amenRes.ok) {
           const amenJson = await amenRes.json();
           setAllAmenities(amenJson.data || []);
@@ -736,41 +750,62 @@ export default function ProjectDetailPage() {
     }
   };
 
-  // Toggle Amenity Featured Status
-  const handleToggleFeaturedAmenity = async (amenityId: string, currentIsFeatured: boolean) => {
+  // Toggle Amenity Featured Status (preserves existing sortOrder via PATCH)
+  const handleToggleFeaturedAmenity = async (
+    amenity: AttachedAmenityItem
+  ): Promise<{ ok: boolean; message?: string; error?: string }> => {
     try {
-      setSavingSub(true);
+      setFeaturedQuickActionId(amenity.id);
+      setSubError(null);
+      const nextFeatured = !Boolean(amenity.isFeatured);
       const res = await fetch(`/api/projects/${id}/amenities`, {
-        method: 'POST',
+        method: 'PATCH',
         headers: {
           ...getAdminHeaders(),
           'Content-Type': 'application/json',
         },
+        credentials: 'same-origin',
+        cache: 'no-store',
         body: JSON.stringify({
-          amenityId,
-          isFeatured: !currentIsFeatured,
-          sortOrder: 0,
+          amenityId: amenity.id,
+          isFeatured: nextFeatured,
         }),
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Failed to update feature status');
+        const msg = data.error || 'Failed to update featured status.';
+        setSubError(msg);
+        return { ok: false, error: msg };
       }
 
-      fetchProjectData();
+      if (Array.isArray(data.amenities)) {
+        setProject((prev: any) => (prev ? { ...prev, amenities: data.amenities } : prev));
+      }
+      await fetchProjectData(true);
+      return {
+        ok: true,
+        message: nextFeatured
+          ? `Marked "${amenity.name}" as a Featured Highlight.`
+          : `Removed "${amenity.name}" from Featured Highlights.`,
+      };
     } catch (err: any) {
-      alert(err.message);
+      const msg = err?.message || 'Failed to update featured status.';
+      setSubError(msg);
+      return { ok: false, error: msg };
     } finally {
-      setSavingSub(false);
+      setFeaturedQuickActionId(null);
     }
   };
 
-  // Attach Amenity
-  const handleAttachAmenity = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedAmenityId) return;
-    setSavingSub(true);
+  // Batch Attach Master Amenities
+  const handleAttachAmenitiesBatch = async (
+    amenityIds: string[],
+    options?: { isFeatured?: boolean }
+  ): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    if (!amenityIds.length) {
+      return { ok: false, error: 'Select at least one amenity to attach.' };
+    }
     setSubError(null);
 
     try {
@@ -780,39 +815,74 @@ export default function ProjectDetailPage() {
           ...getAdminHeaders(),
           'Content-Type': 'application/json',
         },
+        credentials: 'same-origin',
+        cache: 'no-store',
         body: JSON.stringify({
-          amenityId: selectedAmenityId,
-          isFeatured: newAmenityIsFeatured,
-          sortOrder: 0,
+          amenityIds,
+          isFeatured: Boolean(options?.isFeatured),
         }),
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Failed to attach amenity');
+        const msg = data.error || 'Failed to attach selected amenities.';
+        setSubError(msg);
+        return { ok: false, error: msg };
       }
 
-      setSelectedAmenityId('');
-      setNewAmenityIsFeatured(false);
-      fetchProjectData();
+      if (Array.isArray(data.amenities)) {
+        setProject((prev: any) => (prev ? { ...prev, amenities: data.amenities } : prev));
+      }
+      await fetchProjectData(true);
+
+      const attachedCount = typeof data.attachedCount === 'number' ? data.attachedCount : amenityIds.length;
+      const skippedCount = typeof data.skippedCount === 'number' ? data.skippedCount : 0;
+      const summary =
+        skippedCount > 0
+          ? `Attached ${attachedCount} new amenity association(s) (${skippedCount} already attached skipped).`
+          : `Attached ${attachedCount} amenity association(s) to this project.`;
+
+      return { ok: true, message: summary };
     } catch (err: any) {
-      setSubError(err.message);
-    } finally {
-      setSavingSub(false);
+      const msg = err?.message || 'Failed to attach selected amenities.';
+      setSubError(msg);
+      return { ok: false, error: msg };
     }
   };
 
-  // Remove Amenity
-  const handleRemoveAmenity = async (amenityId: string) => {
+  // Remove Individual Amenity Association (never deletes master amenity)
+  const handleRemoveAmenity = async (
+    amenityId: string
+  ): Promise<{ ok: boolean; message?: string; error?: string }> => {
     try {
-      const res = await fetch(`/api/projects/${id}/amenities?amenityId=${amenityId}`, {
-        method: 'DELETE',
-        headers: getAdminHeaders(),
-      });
-      if (!res.ok) throw new Error('Failed to dissociate amenity');
-      fetchProjectData();
+      setFeaturedQuickActionId(amenityId);
+      setSubError(null);
+      const res = await fetch(
+        `/api/projects/${id}/amenities?amenityId=${encodeURIComponent(amenityId)}`,
+        {
+          method: 'DELETE',
+          headers: getAdminHeaders(),
+          credentials: 'same-origin',
+          cache: 'no-store',
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data.error || 'Failed to remove amenity association.';
+        setSubError(msg);
+        return { ok: false, error: msg };
+      }
+      if (Array.isArray(data.amenities)) {
+        setProject((prev: any) => (prev ? { ...prev, amenities: data.amenities } : prev));
+      }
+      await fetchProjectData(true);
+      return { ok: true };
     } catch (err: any) {
-      alert(err.message);
+      const msg = err?.message || 'Failed to remove amenity association.';
+      setSubError(msg);
+      return { ok: false, error: msg };
+    } finally {
+      setFeaturedQuickActionId(null);
     }
   };
 
@@ -1046,12 +1116,17 @@ export default function ProjectDetailPage() {
                         </h5>
                       </div>
                       <div className="flex items-center gap-2">
-                        {resolved.source === 'PROJECT' && (
+                        {resolved.locationStatus === 'VERIFIED_PROJECT_LOCATION' && (
                           <span className="text-[10px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-full uppercase font-mono">
                             Project Override Pin
                           </span>
                         )}
-                        {resolved.source === 'LOCATION' && (
+                        {resolved.locationStatus === 'UNVERIFIED_COORDINATES' && (
+                          <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full uppercase font-mono">
+                            Unverified Project Pin
+                          </span>
+                        )}
+                        {resolved.locationStatus === 'APPROXIMATE_LOCATION' && (
                           <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full uppercase font-mono">
                             Location Master Default
                           </span>
@@ -1089,8 +1164,20 @@ export default function ProjectDetailPage() {
                               <span className="font-mono text-neutral-600">
                                 {formatCoordinates(resolved.latitude, resolved.longitude)}
                               </span>
-                              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 uppercase font-mono">
-                                {resolved.source === 'PROJECT' ? 'Verified Project GIS' : 'Verified Location Master'}
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded border uppercase font-mono ${
+                                  resolved.locationStatus === 'VERIFIED_PROJECT_LOCATION'
+                                    ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                    : resolved.locationStatus === 'UNVERIFIED_COORDINATES'
+                                      ? 'text-indigo-700 bg-indigo-50 border-indigo-200'
+                                      : 'text-amber-700 bg-amber-50 border-amber-200'
+                                }`}
+                              >
+                                {resolved.locationStatus === 'VERIFIED_PROJECT_LOCATION'
+                                  ? 'Verified Project GIS'
+                                  : resolved.locationStatus === 'UNVERIFIED_COORDINATES'
+                                    ? 'Unverified Coordinates'
+                                    : 'Approximate Location Master'}
                               </span>
                             </div>
                           </div>
@@ -1140,6 +1227,8 @@ export default function ProjectDetailPage() {
                               }}
                               projectName={project.name}
                               locationName={project.location?.name || project.name}
+                              locationStatus={resolved.locationStatus}
+                              coordinateSource={resolved.source}
                               className="h-full w-full"
                             />
                           </div>
@@ -1662,11 +1751,11 @@ export default function ProjectDetailPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-500 mb-1">RERA Authority</label>
-                  <input type="text" value={reraAuthority} onChange={(e) => setReraAuthority(e.target.value)} placeholder="e.g. WBRERA" className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:outline-hidden" />
+                  <input type="text" value={reraAuthority} onChange={(e) => setReraAuthority(e.target.value)} placeholder="e.g. WBRERA, MahaRERA, Karnataka RERA" className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:outline-hidden" />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-500 mb-1">Internal Verification Notes (Private)</label>
-                  <input type="text" value={reraInternalNotes} onChange={(e) => setReraInternalNotes(e.target.value)} placeholder="Verified via WBRERA portal registry lookup..." className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:outline-hidden" />
+                  <input type="text" value={reraInternalNotes} onChange={(e) => setReraInternalNotes(e.target.value)} placeholder="Verified via official state RERA portal registry lookup..." className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:outline-hidden" />
                 </div>
               </div>
 
@@ -1915,214 +2004,121 @@ export default function ProjectDetailPage() {
 
           {/* TAB 5: Features & Amenities */}
           {activeTab === 'amenities' && (
-            <div className="space-y-8 font-body">
+            <div className="space-y-6 font-body">
               {/* SECTION A: Project Highlights / Featured Amenities */}
-              <div className="bg-white border border-neutral-200/80 rounded-xl p-6 space-y-5 shadow-2xs">
-                <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-amber-500" />
-                    <div>
-                      <h4 className="text-sm font-bold text-neutral-800 uppercase tracking-wider font-display">
+              <div className="bg-white border border-neutral-200/80 rounded-xl p-5 sm:p-6 space-y-4 shadow-2xs">
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-neutral-100">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Sparkles className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-bold text-neutral-900 font-display">
                         Section A: Project Highlights / Featured Amenities
                       </h4>
-                      <p className="text-xs text-neutral-500 mt-0.5 font-sans">
-                        Prominently featured amenities rendered in the hero section and highlights grid on public project pages.
+                      <p className="text-xs text-neutral-500 mt-0.5 leading-relaxed">
+                        Prominently featured amenities rendered in the hero section and Key Project Highlights on public project pages.
                       </p>
                     </div>
                   </div>
-                  <span className="text-xs font-bold px-2.5 py-1 bg-amber-50 text-amber-700 rounded-full font-mono border border-amber-200/80">
+                  <span className="text-xs font-bold px-2.5 py-1 bg-amber-50 text-amber-800 rounded-lg font-mono border border-amber-200/80 shrink-0">
                     {project.amenities?.filter((a: any) => a.isFeatured).length || 0} Featured
                   </span>
                 </div>
 
-                {project.amenities?.filter((a: any) => a.isFeatured).length === 0 ? (
+                {!project.amenities || project.amenities.filter((a: any) => a.isFeatured).length === 0 ? (
                   <div className="p-6 text-center bg-amber-50/40 rounded-xl border border-dashed border-amber-200/80 space-y-2">
-                    <Star className="h-8 w-8 text-amber-400 mx-auto" />
+                    <Star className="h-7 w-7 text-amber-400 mx-auto" />
                     <p className="text-xs font-bold text-neutral-700 font-display">
                       No amenities marked as Featured Highlights yet
                     </p>
-                    <p className="text-xs text-neutral-500 max-w-md mx-auto">
-                      Mark key amenities (e.g. Swimming Pool, Clubhouse, Fitness Center) as Featured Highlights below to feature them prominently on the live portal.
+                    <p className="text-xs text-neutral-500 max-w-md mx-auto leading-relaxed">
+                      Attach amenities below and click Feature on any selected amenity to highlight it on the public project page.
                     </p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                     {project.amenities
-                      ?.filter((item: any) => item.isFeatured)
-                      .map((item: any) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between p-3.5 bg-gradient-to-r from-amber-50/60 to-white border border-amber-200/80 rounded-xl shadow-2xs"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <Star className="h-4 w-4 text-amber-500 fill-amber-500 shrink-0" />
-                            <div className="min-w-0">
-                              <span className="text-xs font-bold text-neutral-900 font-display block truncate">
-                                {item.name}
-                              </span>
-                              <span className="text-[10px] uppercase font-mono font-semibold text-amber-700 block">
-                                {item.category || 'FEATURED'}
-                              </span>
+                      .filter((item: any) => item.isFeatured)
+                      .map((item: any) => {
+                        const IconComp = getLucideIconByKey(item.icon) ?? Star;
+                        const categoryKey = (item.category || 'GENERAL').toUpperCase();
+                        const categoryLabel =
+                          CANONICAL_AMENITY_CATEGORY_LABELS[
+                            categoryKey as keyof typeof CANONICAL_AMENITY_CATEGORY_LABELS
+                          ] || categoryKey;
+                        const isBusy = featuredQuickActionId === item.id;
+
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex flex-col justify-between gap-3 p-3.5 bg-amber-50/45 border border-amber-200/90 rounded-xl"
+                          >
+                            <div className="flex items-start gap-2.5">
+                              <div className="h-8 w-8 rounded-lg bg-amber-100 text-amber-700 border border-amber-200 flex items-center justify-center shrink-0">
+                                <IconComp className="h-4 w-4" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-bold text-neutral-900 font-display leading-snug break-words">
+                                  {item.name}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-amber-200/80 text-[10px] font-semibold uppercase tracking-wide text-amber-800 font-mono">
+                                    {categoryLabel}
+                                  </span>
+                                  {typeof item.sortOrder === 'number' && (
+                                    <span className="text-[10px] font-mono text-neutral-500">
+                                      #{item.sortOrder}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-amber-200/60">
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleFeaturedAmenity(item)}
+                                disabled={isBusy}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-neutral-700 bg-white hover:text-amber-800 hover:bg-amber-100/80 border border-neutral-200 rounded-lg transition font-display cursor-pointer disabled:opacity-50"
+                                title={`Remove ${item.name} from Featured Highlights`}
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Star className="h-3 w-3 fill-amber-500 text-amber-600" />
+                                )}
+                                <span>Unfeature</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRemoveAmenity(item.id)}
+                                disabled={isBusy}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-neutral-600 bg-white hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 border border-neutral-200 rounded-lg transition font-display cursor-pointer disabled:opacity-50"
+                                title={`Remove ${item.name} from project`}
+                                aria-label={`Remove ${item.name}`}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Remove</span>
+                              </button>
                             </div>
                           </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              onClick={() => handleToggleFeaturedAmenity(item.id, true)}
-                              disabled={savingSub}
-                              className="px-2 py-1 text-[10px] font-bold text-neutral-600 hover:text-amber-700 hover:bg-amber-100/80 border border-neutral-200 rounded-md transition font-display"
-                              title="Unfeature Highlight"
-                            >
-                              Unfeature
-                            </button>
-                            <button
-                              onClick={() => handleRemoveAmenity(item.id)}
-                              className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition"
-                              title="Detach from Project"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                   </div>
                 )}
               </div>
 
-              {/* SECTION B: All Associated Project Amenities */}
-              <div className="bg-white border border-neutral-200/80 rounded-xl p-6 space-y-5 shadow-2xs">
-                <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
-                  <div className="flex items-center gap-2">
-                    <Trees className="h-4 w-4 text-indigo-600" />
-                    <div>
-                      <h4 className="text-sm font-bold text-neutral-800 uppercase tracking-wider font-display">
-                        Section B: All Associated Project Amenities ({project.amenities?.length || 0})
-                      </h4>
-                      <p className="text-xs text-neutral-500 mt-0.5 font-sans">
-                        Complete canonical amenity registry attached to this project enclave. Toggle the star to feature/unfeature.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {project.amenities?.length === 0 ? (
-                  <p className="text-sm text-neutral-500 py-6 text-center bg-neutral-50 rounded-lg border border-dashed border-neutral-200">
-                    No amenities associated with this project yet. Use the form below to attach master amenities.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                    {project.amenities?.map((item: any) => (
-                      <div
-                        key={item.id}
-                        className={`flex items-center justify-between p-3.5 rounded-xl border transition-colors ${
-                          item.isFeatured
-                            ? 'bg-amber-50/30 border-amber-200'
-                            : 'bg-neutral-50/60 border-neutral-200/80'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleFeaturedAmenity(item.id, Boolean(item.isFeatured))}
-                            disabled={savingSub}
-                            className={`p-1.5 rounded-lg border transition-colors shrink-0 ${
-                              item.isFeatured
-                                ? 'bg-amber-100 border-amber-300 text-amber-600'
-                                : 'bg-white border-neutral-200 text-neutral-400 hover:text-amber-500 hover:bg-amber-50'
-                            }`}
-                            title={item.isFeatured ? 'Unfeature Highlight' : 'Mark as Featured Highlight'}
-                          >
-                            <Star
-                              className={`h-3.5 w-3.5 ${
-                                item.isFeatured ? 'fill-amber-500 text-amber-500' : ''
-                              }`}
-                            />
-                          </button>
-                          <div className="min-w-0">
-                            <span className="text-xs font-bold text-neutral-900 font-display block truncate">
-                              {item.name}
-                            </span>
-                            <span className="text-[10px] uppercase font-mono text-neutral-500 block">
-                              {item.category || 'GENERAL'} {item.isFeatured ? '• FEATURED' : ''}
-                            </span>
-                          </div>
-                        </div>
-
-                        <button
-                          onClick={() => handleRemoveAmenity(item.id)}
-                          className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition shrink-0"
-                          title="Detach amenity"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Attach Master Amenity Form */}
-              <form
-                onSubmit={handleAttachAmenity}
-                className="bg-white border border-neutral-200/80 rounded-xl p-6 space-y-4 shadow-2xs"
-              >
-                <div>
-                  <h4 className="text-sm font-bold text-neutral-800 uppercase tracking-wider font-display">
-                    Attach Master Amenity
-                  </h4>
-                  <p className="text-xs text-neutral-500 mt-0.5">
-                    Select an unattached amenity from the canonical master taxonomy to attach to this project.
-                  </p>
-                </div>
-
-                <div className="flex flex-col sm:flex-row sm:items-end gap-4">
-                  <div className="grow">
-                    <label className="block text-xs font-semibold text-neutral-600 mb-1 font-display">
-                      Select Master Amenity *
-                    </label>
-                    <select
-                      value={selectedAmenityId}
-                      onChange={(e) => setSelectedAmenityId(e.target.value)}
-                      className="w-full text-sm bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 focus:bg-white focus:border-indigo-500 focus:outline-hidden transition font-display"
-                      required
-                    >
-                      <option value="">-- Choose Master Amenity --</option>
-                      {allAmenities
-                        .filter((am) => !project.amenities?.some((pAm: any) => pAm.id === am.id))
-                        .map((am) => (
-                          <option key={am.id} value={am.id}>
-                            {am.name} ({am.category})
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-
-                  <div className="flex items-center gap-2 pb-2">
-                    <input
-                      type="checkbox"
-                      id="check-featured-new"
-                      checked={newAmenityIsFeatured}
-                      onChange={(e) => setNewAmenityIsFeatured(e.target.checked)}
-                      className="h-4 w-4 text-indigo-600 border-neutral-300 rounded focus:ring-indigo-500 cursor-pointer"
-                    />
-                    <label
-                      htmlFor="check-featured-new"
-                      className="text-xs font-semibold text-neutral-700 cursor-pointer font-display select-none"
-                    >
-                      Mark as Featured Highlight
-                    </label>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={savingSub || !selectedAmenityId}
-                    className="flex items-center gap-1.5 px-5 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-neutral-300 rounded-lg transition-colors font-display shrink-0 min-h-[42px]"
-                  >
-                    <Plus className="h-4 w-4" />
-                    {savingSub ? 'Attaching...' : 'Attach to Project'}
-                  </button>
-                </div>
-              </form>
+              {/* SECTION B & MULTI-SELECT ATTACHMENT */}
+              <AdminEntityAmenitiesManager
+                entityLabel="Project"
+                attachedAmenities={project.amenities || []}
+                allMasterAmenities={allAmenities}
+                accentColor="indigo"
+                supportsFeatured={true}
+                showSortOrder={true}
+                onAttachMany={handleAttachAmenitiesBatch}
+                onRemoveOne={handleRemoveAmenity}
+                onToggleFeatured={handleToggleFeaturedAmenity}
+              />
             </div>
           )}
 

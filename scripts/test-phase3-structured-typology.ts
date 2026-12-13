@@ -623,7 +623,18 @@ async function run() {
   await test('Stage 1: Migration journal registers 0013 & 0014 contiguously and rejects unregistered SQL files', () => {
     const drizzleDir = path.resolve(process.cwd(), 'drizzle');
     const entries = loadAndValidateJournal(drizzleDir);
-    assert.equal(entries.length, 15, 'Expected 15 contiguous migrations (0000..0014)');
+    const numberedSqlFiles = fs
+      .readdirSync(drizzleDir)
+      .filter((f) => /^\d{4}_.+\.sql$/.test(f));
+    assert.ok(
+      entries.length >= 15,
+      `Expected at least 15 contiguous migrations (0000..0014+), found ${entries.length}`
+    );
+    assert.equal(
+      entries.length,
+      numberedSqlFiles.length,
+      'Journal entry count must match all numbered SQL migration files in drizzle/'
+    );
     assert.equal(entries[13].tag, '0013_post_property_perf_indexes');
     assert.equal(entries[14].tag, '0014_structured_typology_architecture');
     assert.ok(entries[14].when > entries[13].when && entries[13].when > entries[12].when);

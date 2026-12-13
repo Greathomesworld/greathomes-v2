@@ -180,7 +180,7 @@ async function runBenchmark() {
         propertyType: schema.resaleListings.propertyType,
       })
       .from(schema.resaleListings)
-      .where(and(eq(schema.resaleListings.lifecycleStatus, 'PUBLISHED'), eq(schema.resaleListings.bedroomCount, 3)))
+      .where(and(eq(schema.resaleListings.lifecycleStatus, 'PUBLISHED'), eq(schema.resaleListings.bedroomCount, '3')))
       .limit(20);
     resaleLatencies.push(performance.now() - start);
   }
@@ -201,7 +201,7 @@ async function runBenchmark() {
         propertyType: schema.rentalListings.propertyType,
       })
       .from(schema.rentalListings)
-      .where(and(eq(schema.rentalListings.lifecycleStatus, 'PUBLISHED'), eq(schema.rentalListings.bedroomCount, 3)))
+      .where(and(eq(schema.rentalListings.lifecycleStatus, 'PUBLISHED'), eq(schema.rentalListings.bedroomCount, '3')))
       .limit(20);
     rentalLatencies.push(performance.now() - start);
   }

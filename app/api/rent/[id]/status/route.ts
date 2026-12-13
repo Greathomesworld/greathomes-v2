@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { rentalListingService } from '@/src/domain/projects/services/rentalService';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { verifyInternalStaff } from '@/src/domain/auth/authorizationBoundary';
+import { verifyStaffCapability, type StaffCapability } from '@/src/domain/auth/capabilities';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { revalidateRentalPaths } from '@/src/lib/revalidateListingPaths';
 import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
@@ -9,24 +10,59 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
+const VALID_RENTAL_LIFECYCLE_STATUSES = new Set([
+  'DRAFT',
+  'SUBMITTED',
+  'UNDER_REVIEW',
+  'APPROVED',
+  'PUBLISHED',
+  'PAUSED',
+  'SOLD_RENTED',
+  'ARCHIVED',
+]);
+
+const VALID_VERIFICATION_STATUSES = new Set([
+  'UNVERIFIED',
+  'PENDING',
+  'VERIFIED',
+  'REJECTED',
+]);
+
 export async function POST(req: NextRequest, context: RouteContext) {
+  const authSession = await verifyInternalStaff(req);
+  if (!authSession.authorized) {
+    return NextResponse.json(
+      { success: false, error: authSession.error || 'Unauthorized' },
+      { status: authSession.status || authSession.statusCode || 401 }
+    );
+  }
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ success: false, error: 'Invalid JSON request body.' }, { status: 400 });
+  }
+
   try {
     await ensureSeedData();
     const { id } = await context.params;
-    const body = await req.json();
-    const { action, status, verifiedBy } = body;
+    const { action, status, verifiedBy, legacyCarpetAreaException } = body || {};
 
     if (action === 'transition') {
-      let requiredCap: any = 'listing.update';
-      if (status === 'SUBMITTED') requiredCap = 'listing.submit';
-      else if (status === 'UNDER_REVIEW') requiredCap = 'listing.review';
-      else if (status === 'APPROVED') requiredCap = 'listing.approve';
-      else if (status === 'PUBLISHED') requiredCap = 'listing.publish';
-      else if (status === 'PAUSED') requiredCap = 'listing.pause';
-      else if (status === 'ARCHIVED' || status === 'SOLD_RENTED') requiredCap = 'listing.archive';
+      if (typeof status !== 'string' || !VALID_RENTAL_LIFECYCLE_STATUSES.has(status)) {
+        return NextResponse.json({ success: false, error: 'Invalid lifecycle status.' }, { status: 400 });
+      }
+
+      let requiredCap: StaffCapability = 'rental.update';
+      if (status === 'SUBMITTED') requiredCap = 'rental.submit';
+      else if (status === 'UNDER_REVIEW') requiredCap = 'rental.review';
+      else if (status === 'APPROVED') requiredCap = 'rental.approve';
+      else if (status === 'PUBLISHED') requiredCap = 'rental.publish';
+      else if (status === 'PAUSED') requiredCap = 'rental.pause';
+      else if (status === 'ARCHIVED' || status === 'SOLD_RENTED') requiredCap = 'rental.archive';
 
       const authSpecific = await verifyStaffCapability(req, requiredCap);
-
       if (!authSpecific.authorized) {
         return NextResponse.json(
           { success: false, error: authSpecific.error || 'Unauthorized for this lifecycle transition' },
@@ -34,7 +70,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
         );
       }
 
-      const result = await rentalListingService.transitionLifecycle(id, status);
+      const result = await rentalListingService.transitionLifecycle(id, status as any, {
+        actor: authSpecific.staff
+          ? { id: authSpecific.staff.id, role: authSpecific.staff.role }
+          : undefined,
+        legacyCarpetAreaException,
+      });
       revalidateRentalPaths({
         id: result.id,
         slug: result.slug,
@@ -43,8 +84,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       });
       return NextResponse.json({ success: true, data: result });
     } else if (action === 'verify') {
-      const authVerify = await verifyStaffCapability(req, 'listing.manageVerification');
-
+      const authVerify = await verifyStaffCapability(req, 'rental.manageVerification');
       if (!authVerify.authorized) {
         return NextResponse.json(
           { success: false, error: authVerify.error || 'Unauthorized to manage verification' },
@@ -52,10 +92,17 @@ export async function POST(req: NextRequest, context: RouteContext) {
         );
       }
 
+      if (typeof status !== 'string' || !VALID_VERIFICATION_STATUSES.has(status)) {
+        return NextResponse.json({ success: false, error: 'Invalid verification status.' }, { status: 400 });
+      }
+
       const result = await rentalListingService.updateVerification(
         id,
-        status,
-        verifiedBy || authVerify.role || 'Internal Staff'
+        status as any,
+        (typeof verifiedBy === 'string' && verifiedBy.trim()) ||
+          authVerify.staff?.id ||
+          authVerify.role ||
+          'Internal Staff'
       );
       revalidateRentalPaths({
         id: result.id,
@@ -74,7 +121,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
         { status: 503 }
       );
     }
-    const status = error.name === 'NotFoundError' ? 404 : error.name === 'InvalidLifecycleTransitionError' ? 400 : 400;
+    const status =
+      error.name === 'ListingTransitionConflictError'
+        ? 409
+        : error.name === 'NotFoundError'
+          ? 404
+          : error.name === 'InvalidLifecycleTransitionError' || error.name === 'ValidationError'
+            ? 400
+            : 500;
     return NextResponse.json({ success: false, error: error.message }, { status });
   }
 }

@@ -30,6 +30,7 @@ import {
   buildSelectableKolkataLocations,
   type PostPropertyLocationOption,
 } from '@/src/domain/locations/locationOptions';
+import { isCanonicalPropertyType } from '@/src/domain/properties/canonicalContract';
 import { QuickPostHeroForm } from './QuickPostHeroForm';
 import { KolkataLineArt } from './KolkataLineArt';
 import { PostPropertyFaqAccordion } from './PostPropertyFaqAccordion';
@@ -87,11 +88,10 @@ export function PostPropertyHub({
   const [quickListingType, setQuickListingType] = useState<ListingType>(
     initialListingTypeParam === 'RENTAL' ? 'RENTAL' : 'RESALE'
   );
+  const normalizedInitialPropertyType = initialPropertyTypeParam?.trim().toUpperCase() || '';
   const [quickPropertyType, setQuickPropertyType] = useState<SubmissionPropertyType | ''>(
-    initialPropertyTypeParam === 'APARTMENT' ||
-      initialPropertyTypeParam === 'INDEPENDENT_HOUSE' ||
-      initialPropertyTypeParam === 'PLOT'
-      ? initialPropertyTypeParam
+    isCanonicalPropertyType(normalizedInitialPropertyType)
+      ? normalizedInitialPropertyType
       : ''
   );
   const [quickLocationKey, setQuickLocationKey] = useState<string>(initialLocationKeyParam);

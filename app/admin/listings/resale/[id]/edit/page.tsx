@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { AdminPageHeader } from '@/src/components/admin/AdminPageHeader';
@@ -20,8 +20,55 @@ import {
   ArrowLeft,
   Save,
   MapPin,
+  AlertTriangle,
 } from 'lucide-react';
-import { LocationMapPicker, CanonicalLocationOption } from '@/src/components/admin/maps/LocationMapPicker';
+import {
+  LocationMapPicker,
+  CanonicalLocationOption,
+} from '@/src/components/admin/maps/LocationMapPicker';
+import type { PropertyType } from '@/src/domain/projects/entities';
+import type { ConfigurationTypology } from '@/src/domain/projects/typology';
+import { formatNullableNumberForInput } from '@/src/domain/properties/structuralSpecsValidation';
+import { AdminListingStructuralSpecsSection } from '@/src/components/admin/listings/AdminListingStructuralSpecsSection';
+import { AdminListingFurnishingsManager } from '@/src/components/admin/listings/AdminListingFurnishingsManager';
+import {
+  ADMIN_FACING_OPTIONS,
+  ADMIN_FLOOR_CATEGORY_OPTIONS,
+  ADMIN_FURNISHING_OPTIONS,
+  ADMIN_POSSESSION_OPTIONS_RESALE,
+  ADMIN_PROPERTY_TYPE_OPTIONS,
+  type ListingFormFieldErrors,
+  type StructuralSpecsFormState,
+  createEmptyStructuralSpecsState,
+  getAllowedTypologyOptions,
+  isBhkApplicable,
+  isPlotAreaVisible,
+  parseAndValidateStructuralSpecsForm,
+  reconcileTypologyForPropertyType,
+  structuralSpecsFromAdminDto,
+  validateAreasFormClient,
+  validateBhkAndConfigurationClient,
+} from '@/src/components/admin/listings/listingFormTypes';
+
+interface ProjectConfigOption {
+  id: string;
+  name?: string | null;
+  bedroomCount?: number | null;
+  typology?: string | null;
+  carpetArea?: number | null;
+}
+
+interface InitialGeographySnapshot {
+  isLinkedProject: boolean;
+  projectId: string;
+  projectConfigurationId: string;
+  locationId: string;
+  latitude: number | null;
+  longitude: number | null;
+  customProjectDisplay: string;
+  hadLegacyNullCarpetArea: boolean;
+  existingCarpetArea: number | null;
+}
 
 export default function EditResaleListingPage() {
   const params = useParams();
@@ -29,29 +76,47 @@ export default function EditResaleListingPage() {
   const id = params?.id as string;
 
   const [initialLoading, setInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorCategory, setErrorCategory] = useState<SafeApiErrorCategory | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<ListingFormFieldErrors>({});
   const [projects, setProjects] = useState<any[]>([]);
+  const [projectConfigs, setProjectConfigs] = useState<ProjectConfigOption[]>([]);
   const [locations, setLocations] = useState<CanonicalLocationOption[]>([]);
+  const [legacyWarnings, setLegacyWarnings] = useState<string[]>([]);
+  const snapshotRef = useRef<InitialGeographySnapshot | null>(null);
 
-  // Form State
+  // Geography & Association
   const [isLinkedProject, setIsLinkedProject] = useState(true);
   const [projectId, setProjectId] = useState<string>('');
+  const [projectConfigurationId, setProjectConfigurationId] = useState<string>('');
   const [locationId, setLocationId] = useState<string>('');
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
-  const [propertyType, setPropertyType] = useState('APARTMENT');
+  const [customProjectDisplay, setCustomProjectDisplay] = useState('');
+
+  // Property Classification & Areas
+  const [propertyType, setPropertyType] = useState<PropertyType>('APARTMENT');
+  const [typology, setTypology] = useState<ConfigurationTypology>('APARTMENT');
   const [configuration, setConfiguration] = useState('');
-  const [bedroomCount, setBedroomCount] = useState<number>(3);
+  const [bedroomCount, setBedroomCount] = useState<string>('');
   const [carpetArea, setCarpetArea] = useState<string>('');
   const [builtUpArea, setBuiltUpArea] = useState<string>('');
   const [superBuiltUpArea, setSuperBuiltUpArea] = useState<string>('');
+  const [plotArea, setPlotArea] = useState<string>('');
+
+  // Migration 0021 Structural Specifications
+  const [structuralSpecs, setStructuralSpecs] = useState<StructuralSpecsFormState>(
+    createEmptyStructuralSpecsState()
+  );
+
+  // Financial & Qualitative Specs
   const [askingPrice, setAskingPrice] = useState<string>('');
-  const [furnishing, setFurnishing] = useState('SEMI_FURNISHED');
-  const [facing, setFacing] = useState('NORTH_EAST');
-  const [floorCategory, setFloorCategory] = useState('MID_FLOOR');
-  const [possession, setPossession] = useState('READY');
+  const [furnishing, setFurnishing] = useState<string>('');
+  const [facing, setFacing] = useState<string>('UNKNOWN');
+  const [floorCategory, setFloorCategory] = useState<string>('');
+  const [possession, setPossession] = useState<string>('READY');
   const [possessionDate, setPossessionDate] = useState('');
   const [description, setDescription] = useState('');
 
@@ -69,10 +134,25 @@ export default function EditResaleListingPage() {
   const [source, setSource] = useState('');
   const [crmId, setCrmId] = useState('');
 
+  const isPlot = propertyType === 'PLOT';
+  const showBhk = isBhkApplicable(propertyType, typology);
+  const showPlotArea = isPlotAreaVisible(propertyType, typology);
+  const allowedTypologies = getAllowedTypologyOptions(propertyType);
+
+  const clearFieldError = (field: keyof ListingFormFieldErrors) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
   useEffect(() => {
     const fetchData = async () => {
       try {
         setInitialLoading(true);
+        setLoadError(null);
         const [listingRes, projRes, locRes] = await Promise.all([
           safeFetchJson<any>(`/api/resale/${id}`, { headers: getAdminHeaders() }),
           safeFetchJson<any>('/api/projects?limit=100', { headers: getAdminHeaders() }),
@@ -81,7 +161,7 @@ export default function EditResaleListingPage() {
 
         if (!listingRes.ok || !listingRes.data?.data) {
           setErrorCategory(listingRes.errorCategory ?? 'server');
-          setError(listingRes.error || 'Failed to load listing for editing');
+          setLoadError(listingRes.error || 'Failed to load listing for editing');
           return;
         }
 
@@ -96,41 +176,77 @@ export default function EditResaleListingPage() {
           setLocations(Array.isArray(locJson) ? locJson : locJson.data || []);
         }
 
-        // Prepopulate
-        setIsLinkedProject(!!l.projectId || !!l.project);
-        setProjectId(l.projectId || l.project?.id || '');
-        setLocationId(l.locationId || l.location?.id || '');
-        setLatitude(l.latitude !== undefined && l.latitude !== null ? parseFloat(l.latitude) : null);
-        setLongitude(l.longitude !== undefined && l.longitude !== null ? parseFloat(l.longitude) : null);
-        setPropertyType(l.propertyType || 'APARTMENT');
-        setConfiguration(l.configuration || '');
-        setBedroomCount(l.bedroomCount || 0);
-        setCarpetArea(l.carpetArea?.toString() || '');
-        setBuiltUpArea(l.builtUpArea?.toString() || '');
-        setSuperBuiltUpArea(l.superBuiltUpArea?.toString() || '');
-        setAskingPrice(l.askingPrice?.toString() || '');
-        setFurnishing(l.furnishing || 'SEMI_FURNISHED');
-        setFacing(l.facing || 'NORTH_EAST');
-        setFloorCategory(l.floorCategory || 'MID_FLOOR');
+        const linked = Boolean(l.projectId || l.project?.id);
+        const initProjId = l.projectId || l.project?.id || '';
+        const initProjConfigId = l.projectConfigurationId || '';
+        const initLocId = l.locationId || l.location?.id || '';
+        const initLat =
+          l.latitude !== undefined && l.latitude !== null ? Number(l.latitude) : null;
+        const initLng =
+          l.longitude !== undefined && l.longitude !== null ? Number(l.longitude) : null;
+        const initCustomProj = l.customProjectDisplay ?? '';
+        const initCarpetNum =
+          l.carpetArea !== undefined && l.carpetArea !== null ? Number(l.carpetArea) : null;
+        const loadedType = (l.propertyType || 'APARTMENT') as PropertyType;
+        const loadedTypology = reconcileTypologyForPropertyType(
+          loadedType,
+          (l.typology || 'APARTMENT') as ConfigurationTypology
+        );
+
+        snapshotRef.current = {
+          isLinkedProject: linked,
+          projectId: initProjId,
+          projectConfigurationId: initProjConfigId,
+          locationId: initLocId,
+          latitude: initLat,
+          longitude: initLng,
+          customProjectDisplay: initCustomProj,
+          hadLegacyNullCarpetArea: loadedType !== 'PLOT' && initCarpetNum === null,
+          existingCarpetArea: initCarpetNum,
+        };
+
+        setLegacyWarnings(Array.isArray(l.legacyWarnings) ? l.legacyWarnings : []);
+        setIsLinkedProject(linked);
+        setProjectId(initProjId);
+        setProjectConfigurationId(initProjConfigId);
+        setLocationId(initLocId);
+        setLatitude(initLat);
+        setLongitude(initLng);
+        setCustomProjectDisplay(initCustomProj);
+
+        setPropertyType(loadedType);
+        setTypology(loadedTypology);
+        setConfiguration(l.configuration ?? '');
+        setBedroomCount(formatNullableNumberForInput(l.bedroomCount));
+        setCarpetArea(formatNullableNumberForInput(l.carpetArea));
+        setBuiltUpArea(formatNullableNumberForInput(l.builtUpArea));
+        setSuperBuiltUpArea(formatNullableNumberForInput(l.superBuiltUpArea));
+        setPlotArea(formatNullableNumberForInput(l.plotArea));
+        setStructuralSpecs(structuralSpecsFromAdminDto(l));
+
+        setAskingPrice(formatNullableNumberForInput(l.askingPrice));
+        setFurnishing(l.furnishing ?? '');
+        setFacing(l.facing || 'UNKNOWN');
+        setFloorCategory(l.floorCategory ?? '');
         setPossession(l.possession || 'READY');
-        setPossessionDate(l.possessionDate ? l.possessionDate.split('T')[0] : '');
-        setDescription(l.description || '');
+        setPossessionDate(l.possessionDate ? String(l.possessionDate).split('T')[0] : '');
+        setDescription(l.description ?? '');
 
         setListingPartyType(l.listingPartyType || 'OWNER');
-        setOwnerName(l.ownerName || '');
-        setOwnerPhone(l.ownerPhone || '');
-        setOwnerEmail(l.ownerEmail || '');
-        setBrokerName(l.brokerName || '');
-        setBrokerPhone(l.brokerPhone || '');
-        setBrokerEmail(l.brokerEmail || '');
-        setPrivatePhone(l.privatePhone || '');
-        setPrivateEmail(l.privateEmail || '');
-        setInternalNotes(l.internalNotes || '');
-        setSource(l.source || '');
-        setCrmId(l.crmId || '');
+        setOwnerName(l.ownerName ?? '');
+        setOwnerPhone(l.ownerPhone ?? '');
+        setOwnerEmail(l.ownerEmail ?? '');
+        setBrokerName(l.brokerName ?? '');
+        setBrokerPhone(l.brokerPhone ?? '');
+        setBrokerEmail(l.brokerEmail ?? '');
+        setPrivatePhone(l.privatePhone ?? '');
+        setPrivateEmail(l.privateEmail ?? '');
+        setInternalNotes(l.internalNotes ?? '');
+        setSource(l.source ?? '');
+        setCrmId(l.crmId ?? '');
       } catch (err: any) {
         setErrorCategory('network');
-        setError(err.message || 'Error fetching listing details');
+        setLoadError(err.message || 'Error fetching listing details');
       } finally {
         setInitialLoading(false);
       }
@@ -141,64 +257,188 @@ export default function EditResaleListingPage() {
     }
   }, [id]);
 
+  useEffect(() => {
+    if (!isLinkedProject || !projectId) {
+      setProjectConfigs([]);
+      return;
+    }
+
+    let cancelled = false;
+    async function loadProjectConfigs() {
+      const res = await safeFetchJson<any>(`/api/projects/${projectId}`, {
+        headers: getAdminHeaders(),
+      });
+      if (cancelled) return;
+      const cfgs = Array.isArray(res.data?.data?.configurations)
+        ? res.data.data.configurations
+        : [];
+      setProjectConfigs(cfgs);
+    }
+
+    loadProjectConfigs();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLinkedProject, projectId]);
+
+  const handlePropertyTypeChange = (nextType: PropertyType) => {
+    setPropertyType(nextType);
+    const nextTypology = reconcileTypologyForPropertyType(nextType, typology);
+    setTypology(nextTypology);
+    if (nextType === 'PLOT') {
+      setBedroomCount('');
+    }
+    setFieldErrors({});
+  };
+
+  const handleTypologyChange = (nextTypology: ConfigurationTypology) => {
+    setTypology(nextTypology);
+    if (nextTypology === 'STUDIO') {
+      setBedroomCount('');
+    }
+    clearFieldError('typology');
+    clearFieldError('bedroomCount');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setErrorCategory(null);
 
+    const snap = snapshotRef.current;
+    const nextErrors: ListingFormFieldErrors = {};
+    const messages: string[] = [];
+
+    const bhkRes = validateBhkAndConfigurationClient({
+      propertyType,
+      typology,
+      bedroomCountRaw: bedroomCount,
+      configurationRaw: configuration,
+    });
+    if (!bhkRes.valid) {
+      Object.assign(nextErrors, bhkRes.fieldErrors);
+      messages.push(...bhkRes.errors);
+    }
+
+    const areasRes = validateAreasFormClient({
+      propertyType,
+      typology,
+      carpetAreaRaw: carpetArea,
+      builtUpAreaRaw: builtUpArea,
+      superBuiltUpAreaRaw: superBuiltUpArea,
+      plotAreaRaw: plotArea,
+      allowLegacyNullCarpetArea: snap?.hadLegacyNullCarpetArea ?? false,
+      existingCarpetArea: snap?.existingCarpetArea ?? null,
+    });
+    if (!areasRes.valid) {
+      Object.assign(nextErrors, areasRes.fieldErrors);
+      messages.push(...areasRes.errors);
+    }
+
+    const specsRes = parseAndValidateStructuralSpecsForm(propertyType, structuralSpecs);
+    if (!specsRes.valid) {
+      Object.assign(nextErrors, specsRes.fieldErrors);
+      messages.push(...specsRes.errors);
+    }
+
     const priceNum = parseFloat(askingPrice);
     if (isNaN(priceNum) || priceNum <= 0) {
+      nextErrors.askingPrice = 'A valid positive total asking price is required.';
+      messages.push(nextErrors.askingPrice);
+    }
+
+    const geographyChanged =
+      !snap ||
+      isLinkedProject !== snap.isLinkedProject ||
+      projectId !== snap.projectId ||
+      projectConfigurationId !== snap.projectConfigurationId ||
+      locationId !== snap.locationId ||
+      latitude !== snap.latitude ||
+      longitude !== snap.longitude ||
+      customProjectDisplay.trim() !== snap.customProjectDisplay.trim();
+
+    if (geographyChanged) {
+      if (isLinkedProject && !projectId) {
+        messages.push('Please select an associated catalog project.');
+      }
+      if (!isLinkedProject && !locationId) {
+        nextErrors.locationId = 'Canonical location is required for standalone listings.';
+        messages.push(nextErrors.locationId);
+      }
+      if (
+        !isLinkedProject &&
+        ((latitude !== null && longitude === null) ||
+          (latitude === null && longitude !== null))
+      ) {
+        nextErrors.coordinates = 'Both latitude and longitude must be provided together.';
+        messages.push(nextErrors.coordinates);
+      }
+    }
+
+    if (messages.length > 0 || !bhkRes.valid || !areasRes.valid || !specsRes.valid) {
+      setFieldErrors(nextErrors);
       setErrorCategory('validation');
-      setError('A valid positive asking price is required.');
+      setError(messages[0] || 'Please review the highlighted fields.');
       return;
     }
 
-    if (!isLinkedProject && !locationId) {
-      setErrorCategory('validation');
-      setError('Canonical location is required for standalone listings.');
-      return;
-    }
-
-    if (!isLinkedProject && ((latitude !== null && longitude === null) || (latitude === null && longitude !== null))) {
-      setErrorCategory('validation');
-      setError('Both latitude and longitude must be provided together.');
-      return;
-    }
+    setFieldErrors({});
 
     try {
       setSaving(true);
 
-      const payload = {
-        projectId: isLinkedProject && projectId ? projectId : null,
-        locationId: !isLinkedProject && locationId ? locationId : null,
-        latitude: !isLinkedProject && latitude !== null ? latitude : null,
-        longitude: !isLinkedProject && longitude !== null ? longitude : null,
+      const payload: Record<string, unknown> = {
         propertyType,
-        configuration: configuration.trim(),
-        bedroomCount: Number(bedroomCount),
-        carpetArea: carpetArea ? parseFloat(carpetArea) : null,
-        builtUpArea: builtUpArea ? parseFloat(builtUpArea) : null,
-        superBuiltUpArea: superBuiltUpArea ? parseFloat(superBuiltUpArea) : null,
+        typology,
+        configuration: bhkRes.configuration,
+        bedroomCount: bhkRes.bedroomCount,
+        builtUpArea: areasRes.builtUpArea,
+        superBuiltUpArea: areasRes.superBuiltUpArea,
+        plotArea: areasRes.plotArea,
         askingPrice: priceNum,
-        furnishing,
+        furnishing: isPlot ? null : furnishing || null,
         facing,
-        floorCategory,
+        floorCategory: isPlot ? null : floorCategory || null,
         possession,
         possessionDate: possessionDate || null,
         description: description.trim() || null,
+        ...specsRes.payload,
         listingPartyType,
-        ownerName: listingPartyType === 'OWNER' ? ownerName || null : null,
-        ownerPhone: listingPartyType === 'OWNER' ? ownerPhone || null : null,
-        ownerEmail: listingPartyType === 'OWNER' ? ownerEmail || null : null,
-        brokerName: listingPartyType === 'LISTING_PARTNER' ? brokerName || null : null,
-        brokerPhone: listingPartyType === 'LISTING_PARTNER' ? brokerPhone || null : null,
-        brokerEmail: listingPartyType === 'LISTING_PARTNER' ? brokerEmail || null : null,
-        privatePhone: privatePhone || null,
-        privateEmail: privateEmail || null,
-        internalNotes: internalNotes || null,
-        source: source || null,
-        crmId: crmId || null,
+        ownerName: listingPartyType === 'OWNER' ? ownerName.trim() || null : null,
+        ownerPhone: listingPartyType === 'OWNER' ? ownerPhone.trim() || null : null,
+        ownerEmail: listingPartyType === 'OWNER' ? ownerEmail.trim() || null : null,
+        brokerName: listingPartyType === 'LISTING_PARTNER' ? brokerName.trim() || null : null,
+        brokerPhone: listingPartyType === 'LISTING_PARTNER' ? brokerPhone.trim() || null : null,
+        brokerEmail: listingPartyType === 'LISTING_PARTNER' ? brokerEmail.trim() || null : null,
+        privatePhone: privatePhone.trim() || null,
+        privateEmail: privateEmail.trim() || null,
+        internalNotes: internalNotes.trim() || null,
+        source: source.trim() || null,
+        crmId: crmId.trim() || null,
       };
+
+      // Preserve legacy null carpetArea on non-Plot listings unless staff enters a value
+      if (isPlot) {
+        payload.carpetArea = null;
+      } else if (areasRes.carpetArea !== null || !snap?.hadLegacyNullCarpetArea) {
+        payload.carpetArea = areasRes.carpetArea;
+      }
+
+      // Only send geography fields when changed to avoid disturbing legacy records
+      if (geographyChanged) {
+        payload.projectId = isLinkedProject && projectId ? projectId : null;
+        payload.projectConfigurationId =
+          isLinkedProject && projectId && projectConfigurationId
+            ? projectConfigurationId
+            : null;
+        payload.locationId = !isLinkedProject && locationId ? locationId : null;
+        payload.latitude = !isLinkedProject && latitude !== null ? latitude : null;
+        payload.longitude = !isLinkedProject && longitude !== null ? longitude : null;
+        payload.customProjectDisplay =
+          !isLinkedProject && customProjectDisplay.trim()
+            ? customProjectDisplay.trim()
+            : null;
+      }
 
       const res = await safeFetchJson(`/api/resale/${id}`, {
         method: 'PATCH',
@@ -225,19 +465,29 @@ export default function EditResaleListingPage() {
     return <AdminLoadingState message="Loading listing for edit..." />;
   }
 
-  if (error && !configuration) {
-    return <AdminErrorState title="Error Loading Listing" error={error} onRetry={() => router.refresh()} />;
+  if (loadError) {
+    return (
+      <AdminErrorState
+        title="Error Loading Listing"
+        error={loadError}
+        onRetry={() => router.refresh()}
+      />
+    );
   }
+
+  const displayTitle =
+    configuration.trim() ||
+    (bedroomCount ? `${bedroomCount} BHK ${propertyType.replace(/_/g, ' ')}` : propertyType.replace(/_/g, ' '));
 
   return (
     <div className="space-y-6 pb-20">
       <AdminPageHeader
-        title={`Edit Resale Listing: ${configuration}`}
-        description="Update specifications, linked project association, or private ownership records."
+        title={`Edit Resale Listing: ${displayTitle}`}
+        description="Update specifications, Migration 0021 structural details, linked project association, furnishing inventory, or private ownership records."
         breadcrumbs={[
           { label: 'Listings', href: '/admin/listings/resale' },
           { label: 'Resale', href: '/admin/listings/resale' },
-          { label: configuration, href: `/admin/listings/resale/${id}` },
+          { label: displayTitle, href: `/admin/listings/resale/${id}` },
           { label: 'Edit' },
         ]}
         secondaryActions={[
@@ -249,30 +499,47 @@ export default function EditResaleListingPage() {
         ]}
       />
 
-      <div className="max-w-4xl mx-auto px-6">
+      <div className="max-w-4xl mx-auto px-6 space-y-8">
+        {legacyWarnings.length > 0 && (
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-body flex items-start gap-3">
+            <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-display font-semibold text-amber-950">
+                Legacy Record Notices ({legacyWarnings.length})
+              </p>
+              <p>
+                This listing carries legacy data flags ({legacyWarnings.join(', ')}). Untouched
+                legacy fields are safely preserved during partial updates.
+              </p>
+            </div>
+          </div>
+        )}
+
         {error && (
-          <div className="mb-6 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-body">
-            <strong className="font-semibold font-display">{getSafeApiErrorTitle(errorCategory)}: </strong>
+          <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-body">
+            <strong className="font-semibold font-display">
+              {getSafeApiErrorTitle(errorCategory)}:{' '}
+            </strong>
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-8">
-          {/* SECTION 1: IDENTITY & PARTY */}
+          {/* SECTION 1: LISTING PARTY & CLASSIFICATION */}
           <div className="bg-white border border-neutral-200 rounded-xl p-6 shadow-2xs space-y-6">
             <div className="flex items-center gap-3 border-b border-neutral-100 pb-3">
               <UserCheck className="h-5 w-5 text-terracotta" />
               <h2 className="text-base font-bold text-neutral-900 font-display">
-                1. Listing Party & Identification
+                1. Listing Party &amp; Classification
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               <div>
                 <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
                   Listing Party Type *
                 </label>
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-4 pt-1.5">
                   <label className="flex items-center gap-2 cursor-pointer text-sm font-body text-neutral-800">
                     <input
                       type="radio"
@@ -298,23 +565,41 @@ export default function EditResaleListingPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                  Property Classification *
+                  Property Type *
                 </label>
                 <select
                   value={propertyType}
-                  onChange={(e) => setPropertyType(e.target.value)}
+                  onChange={(e) => handlePropertyTypeChange(e.target.value as PropertyType)}
                   className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
                 >
-                  <option value="APARTMENT">Apartment</option>
-                  <option value="PENTHOUSE">Penthouse</option>
-                  <option value="VILLA">Villa</option>
-                  <option value="INDEPENDENT_HOUSE">Independent House</option>
-                  <option value="DUPLEX">Duplex</option>
+                  {ADMIN_PROPERTY_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                  Structured Typology *
+                </label>
+                <select
+                  value={typology}
+                  onChange={(e) =>
+                    handleTypologyChange(e.target.value as ConfigurationTypology)
+                  }
+                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
+                >
+                  {allowedTypologies.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
 
-            {/* Owner or Broker Contact Information (Protected Admin Only) */}
             <div className="bg-neutral-50 p-4 rounded-xl border border-neutral-200/80 space-y-4">
               <p className="text-xs text-neutral-500 font-display uppercase tracking-wider font-semibold">
                 Protected Contact Records (Internal Use Only — Never Exposed to Public API)
@@ -329,7 +614,6 @@ export default function EditResaleListingPage() {
                       type="text"
                       value={ownerName}
                       onChange={(e) => setOwnerName(e.target.value)}
-                      placeholder="e.g. Ramesh Chandra"
                       className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
                     />
                   </div>
@@ -341,7 +625,6 @@ export default function EditResaleListingPage() {
                       type="tel"
                       value={ownerPhone}
                       onChange={(e) => setOwnerPhone(e.target.value)}
-                      placeholder="+919830012345"
                       className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body font-mono"
                     />
                   </div>
@@ -353,7 +636,6 @@ export default function EditResaleListingPage() {
                       type="email"
                       value={ownerEmail}
                       onChange={(e) => setOwnerEmail(e.target.value)}
-                      placeholder="owner@example.com"
                       className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
                     />
                   </div>
@@ -368,7 +650,6 @@ export default function EditResaleListingPage() {
                       type="text"
                       value={brokerName}
                       onChange={(e) => setBrokerName(e.target.value)}
-                      placeholder="e.g. Skyline Premier Realty"
                       className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
                     />
                   </div>
@@ -380,7 +661,6 @@ export default function EditResaleListingPage() {
                       type="tel"
                       value={brokerPhone}
                       onChange={(e) => setBrokerPhone(e.target.value)}
-                      placeholder="+919830098765"
                       className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body font-mono"
                     />
                   </div>
@@ -392,65 +672,86 @@ export default function EditResaleListingPage() {
                       type="email"
                       value={brokerEmail}
                       onChange={(e) => setBrokerEmail(e.target.value)}
-                      placeholder="partner@example.com"
                       className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
                     />
                   </div>
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-neutral-200/70">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-700 font-display mb-1">
-                    Internal Source
+                    Private Backup Phone
                   </label>
                   <input
-                    type="text"
-                    value={source}
-                    onChange={(e) => setSource(e.target.value)}
-                    placeholder="DIRECT_CALL / REFERRAL"
-                    className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 font-display mb-1">
-                    CRM Record ID
-                  </label>
-                  <input
-                    type="text"
-                    value={crmId}
-                    onChange={(e) => setCrmId(e.target.value)}
-                    placeholder="CRM-98432"
+                    type="tel"
+                    value={privatePhone}
+                    onChange={(e) => setPrivatePhone(e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body font-mono"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-700 font-display mb-1">
-                    Internal Staff Notes
+                    Private Backup Email
                   </label>
                   <input
-                    type="text"
-                    value={internalNotes}
-                    onChange={(e) => setInternalNotes(e.target.value)}
-                    placeholder="Private verification comments..."
+                    type="email"
+                    value={privateEmail}
+                    onChange={(e) => setPrivateEmail(e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
                   />
                 </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 font-display mb-1">
+                      Source
+                    </label>
+                    <input
+                      type="text"
+                      value={source}
+                      onChange={(e) => setSource(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 font-display mb-1">
+                      CRM ID
+                    </label>
+                    <input
+                      type="text"
+                      value={crmId}
+                      onChange={(e) => setCrmId(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 font-display mb-1">
+                  Internal Operational Notes
+                </label>
+                <textarea
+                  rows={2}
+                  value={internalNotes}
+                  onChange={(e) => setInternalNotes(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
+                />
               </div>
             </div>
           </div>
 
-          {/* SECTION 2: PROJECT ASSOCIATION */}
+          {/* SECTION 2: PROJECT OR STANDALONE LOCATION */}
           <div className="bg-white border border-neutral-200 rounded-xl p-6 shadow-2xs space-y-6">
             <div className="flex items-center gap-3 border-b border-neutral-100 pb-3">
               <Building2 className="h-5 w-5 text-terracotta" />
               <h2 className="text-base font-bold text-neutral-900 font-display">
-                2. Project Linkage & Context
+                2. Project Association or Standalone Location
               </h2>
             </div>
 
             <div className="space-y-4">
-              <div className="flex items-center gap-4">
+              <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => setIsLinkedProject(true)}
@@ -476,23 +777,53 @@ export default function EditResaleListingPage() {
               </div>
 
               {isLinkedProject ? (
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                      Select Associated Project
-                    </label>
-                    <select
-                      value={projectId}
-                      onChange={(e) => setProjectId(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
-                    >
-                      <option value="">-- Select Project --</option>
-                      {projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} {p.location ? `(${p.location.name})` : ''}
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                        Select Associated Project *
+                      </label>
+                      <select
+                        value={projectId}
+                        onChange={(e) => {
+                          setProjectId(e.target.value);
+                          setProjectConfigurationId('');
+                        }}
+                        className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
+                      >
+                        <option value="">Select a project...</option>
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} {p.location ? `(${p.location.name})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                        Project Configuration (Optional)
+                      </label>
+                      <select
+                        value={projectConfigurationId}
+                        onChange={(e) => setProjectConfigurationId(e.target.value)}
+                        disabled={projectConfigs.length === 0}
+                        className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900 disabled:bg-neutral-50 disabled:text-neutral-400"
+                      >
+                        <option value="">
+                          {projectConfigs.length === 0
+                            ? 'No catalog configurations available'
+                            : 'None / Custom listing unit'}
                         </option>
-                      ))}
-                    </select>
+                        {projectConfigs.map((cfg) => (
+                          <option key={cfg.id} value={cfg.id}>
+                            {cfg.name ||
+                              `${cfg.bedroomCount ? `${cfg.bedroomCount} BHK ` : ''}${cfg.typology || 'Unit'}`}
+                            {cfg.carpetArea ? ` · ${cfg.carpetArea} sq.ft` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   {(() => {
@@ -504,11 +835,11 @@ export default function EditResaleListingPage() {
                           <span>Inherited Geographic Context</span>
                         </div>
                         <p className="text-neutral-600">
-                          Location: <strong className="text-neutral-800">{selProj.location?.name || 'Kolkata'}</strong>
+                          Location:{' '}
+                          <strong className="text-neutral-800">
+                            {selProj.location?.name || 'Kolkata'}
+                          </strong>
                           {selProj.developer ? ` · Developer: ${selProj.developer.name}` : ''}
-                        </p>
-                        <p className="text-neutral-500 text-[11px]">
-                          Project-linked residences automatically resolve location taxonomy through the catalog project. Listing-level coordinate overrides are locked.
                         </p>
                       </div>
                     ) : null;
@@ -516,156 +847,264 @@ export default function EditResaleListingPage() {
                 </div>
               ) : (
                 <div className="space-y-4">
-                  <div className="p-3 bg-neutral-50 rounded-lg border border-neutral-200 text-xs text-neutral-600 font-body">
-                    Listing is decoupled from catalog projects and operates as an independent standalone residence.
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                      Standalone Building / Society Name (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={customProjectDisplay}
+                      onChange={(e) => setCustomProjectDisplay(e.target.value)}
+                      placeholder="e.g. Shantiniketan Residency"
+                      className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
+                    />
                   </div>
 
                   <LocationMapPicker
                     locationId={locationId}
                     latitude={latitude}
                     longitude={longitude}
-                    onChangeLocation={(newLocId) => setLocationId(newLocId)}
+                    onChangeLocation={(newLocId) => {
+                      setLocationId(newLocId);
+                      clearFieldError('locationId');
+                    }}
                     onChangeCoordinates={({ latitude: newLat, longitude: newLng }) => {
                       setLatitude(newLat);
                       setLongitude(newLng);
+                      clearFieldError('coordinates');
                     }}
                     locations={locations}
-                    error={error}
+                    error={fieldErrors.locationId || fieldErrors.coordinates || null}
                   />
                 </div>
               )}
             </div>
           </div>
 
-          {/* SECTION 3: PROPERTY DETAILS */}
+          {/* SECTION 3: PHYSICAL RESIDENCE SPECIFICATIONS */}
           <div className="bg-white border border-neutral-200 rounded-xl p-6 shadow-2xs space-y-6">
             <div className="flex items-center gap-3 border-b border-neutral-100 pb-3">
               <Home className="h-5 w-5 text-terracotta" />
               <h2 className="text-base font-bold text-neutral-900 font-display">
-                3. Physical Residence Specifications
+                3. Physical Residence Specifications &amp; Areas
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {showBhk && (
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                    Bedrooms (BHK) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99.5}
+                    step={0.5}
+                    value={bedroomCount}
+                    onChange={(e) => {
+                      setBedroomCount(e.target.value);
+                      clearFieldError('bedroomCount');
+                    }}
+                    placeholder="e.g. 2, 2.5, 3, 3.5"
+                    className={`w-full px-3 py-2 bg-white border ${
+                      fieldErrors.bedroomCount ? 'border-rose-400' : 'border-neutral-300'
+                    } rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900`}
+                  />
+                  {fieldErrors.bedroomCount && (
+                    <p className="text-xs text-rose-600 font-body mt-1">
+                      {fieldErrors.bedroomCount}
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                  BHK / Configuration Title *
+                  Configuration Label (Optional)
                 </label>
                 <input
                   type="text"
+                  maxLength={80}
                   value={configuration}
-                  onChange={(e) => setConfiguration(e.target.value)}
-                  placeholder="e.g. 3 BHK Executive"
-                  required
-                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
+                  onChange={(e) => {
+                    setConfiguration(e.target.value);
+                    clearFieldError('configuration');
+                  }}
+                  placeholder="Optional custom label"
+                  className={`w-full px-3 py-2 bg-white border ${
+                    fieldErrors.configuration ? 'border-rose-400' : 'border-neutral-300'
+                  } rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900`}
                 />
+                {fieldErrors.configuration && (
+                  <p className="text-xs text-rose-600 font-body mt-1">
+                    {fieldErrors.configuration}
+                  </p>
+                )}
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {!isPlot && (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                      Carpet Area (sq.ft) {snapshotRef.current?.hadLegacyNullCarpetArea ? '' : '*'}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min={1}
+                      value={carpetArea}
+                      onChange={(e) => {
+                        setCarpetArea(e.target.value);
+                        clearFieldError('carpetArea');
+                      }}
+                      className={`w-full px-3 py-2 bg-white border ${
+                        fieldErrors.carpetArea ? 'border-rose-400' : 'border-neutral-300'
+                      } rounded-lg text-sm text-neutral-800 font-body`}
+                    />
+                    {fieldErrors.carpetArea && (
+                      <p className="text-xs text-rose-600 font-body mt-1">
+                        {fieldErrors.carpetArea}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                      Built-up Area (sq.ft)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min={1}
+                      value={builtUpArea}
+                      onChange={(e) => {
+                        setBuiltUpArea(e.target.value);
+                        clearFieldError('builtUpArea');
+                      }}
+                      className={`w-full px-3 py-2 bg-white border ${
+                        fieldErrors.builtUpArea ? 'border-rose-400' : 'border-neutral-300'
+                      } rounded-lg text-sm text-neutral-800 font-body`}
+                    />
+                    {fieldErrors.builtUpArea && (
+                      <p className="text-xs text-rose-600 font-body mt-1">
+                        {fieldErrors.builtUpArea}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                      Super Built-up Area (sq.ft)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min={1}
+                      value={superBuiltUpArea}
+                      onChange={(e) => {
+                        setSuperBuiltUpArea(e.target.value);
+                        clearFieldError('superBuiltUpArea');
+                      }}
+                      className={`w-full px-3 py-2 bg-white border ${
+                        fieldErrors.superBuiltUpArea ? 'border-rose-400' : 'border-neutral-300'
+                      } rounded-lg text-sm text-neutral-800 font-body`}
+                    />
+                    {fieldErrors.superBuiltUpArea && (
+                      <p className="text-xs text-rose-600 font-body mt-1">
+                        {fieldErrors.superBuiltUpArea}
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {showPlotArea && (
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                    Plot Area (sq.ft) {isPlot ? '*' : '(Optional)'}
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min={1}
+                    value={plotArea}
+                    onChange={(e) => {
+                      setPlotArea(e.target.value);
+                      clearFieldError('plotArea');
+                    }}
+                    className={`w-full px-3 py-2 bg-white border ${
+                      fieldErrors.plotArea ? 'border-rose-400' : 'border-neutral-300'
+                    } rounded-lg text-sm text-neutral-800 font-body`}
+                  />
+                  {fieldErrors.plotArea && (
+                    <p className="text-xs text-rose-600 font-body mt-1">
+                      {fieldErrors.plotArea}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {!isPlot && (
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                    Furnishing Status
+                  </label>
+                  <select
+                    value={furnishing}
+                    onChange={(e) => setFurnishing(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
+                  >
+                    <option value="">Not Specified</option>
+                    {ADMIN_FURNISHING_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                  Bedroom Count *
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  max="12"
-                  value={bedroomCount}
-                  onChange={(e) => setBedroomCount(parseInt(e.target.value, 10) || 0)}
-                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                  Carpet Area (sq.ft.)
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={carpetArea}
-                  onChange={(e) => setCarpetArea(e.target.value)}
-                  placeholder="e.g. 920"
-                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                  Built-up Area (sq.ft.)
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={builtUpArea}
-                  onChange={(e) => setBuiltUpArea(e.target.value)}
-                  placeholder="e.g. 1120"
-                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                  Super Built-up Area (sq.ft.)
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={superBuiltUpArea}
-                  onChange={(e) => setSuperBuiltUpArea(e.target.value)}
-                  placeholder="e.g. 1380"
-                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                  Furnishing Status *
-                </label>
-                <select
-                  value={furnishing}
-                  onChange={(e) => setFurnishing(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
-                >
-                  <option value="UNFURNISHED">Unfurnished</option>
-                  <option value="SEMI_FURNISHED">Semi Furnished</option>
-                  <option value="FULLY_FURNISHED">Fully Furnished</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                  Balcony / Facing Direction *
+                  Facing Direction *
                 </label>
                 <select
                   value={facing}
                   onChange={(e) => setFacing(e.target.value)}
                   className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
                 >
-                  <option value="NORTH">North</option>
-                  <option value="NORTH_EAST">North-East</option>
-                  <option value="EAST">East</option>
-                  <option value="SOUTH_EAST">South-East</option>
-                  <option value="SOUTH">South</option>
-                  <option value="SOUTH_WEST">South-West</option>
-                  <option value="WEST">West</option>
-                  <option value="NORTH_WEST">North-West</option>
+                  {ADMIN_FACING_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
-                  Floor Category (Coarse Privacy Lock) *
-                </label>
-                <select
-                  value={floorCategory}
-                  onChange={(e) => setFloorCategory(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
-                >
-                  <option value="LOWER_FLOOR">Lower Floor (Ground - 4th)</option>
-                  <option value="MID_FLOOR">Mid Floor (5th - 14th)</option>
-                  <option value="HIGH_FLOOR">High Floor (15th+)</option>
-                </select>
-              </div>
+              {!isPlot && (
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                    Floor Level Category
+                  </label>
+                  <select
+                    value={floorCategory}
+                    onChange={(e) => setFloorCategory(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
+                  >
+                    <option value="">Not Specified</option>
+                    {ADMIN_FLOOR_CATEGORY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
@@ -676,11 +1115,28 @@ export default function EditResaleListingPage() {
                   onChange={(e) => setPossession(e.target.value)}
                   className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
                 >
-                  <option value="READY">Ready to Move</option>
-                  <option value="UNDER_CONSTRUCTION">Under Construction</option>
+                  {ADMIN_POSSESSION_OPTIONS_RESALE.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
+
+            {(possession === 'UNDER_CONSTRUCTION' || possession === 'AVAILABLE_FROM_DATE') && (
+              <div className="max-w-xs">
+                <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
+                  Possession / Availability Date (Optional)
+                </label>
+                <input
+                  type="date"
+                  value={possessionDate}
+                  onChange={(e) => setPossessionDate(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body"
+                />
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-neutral-700 font-display mb-1.5">
@@ -690,18 +1146,27 @@ export default function EditResaleListingPage() {
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="High-floor residence overlooking landscaped central spine, custom Italian modular kitchen..."
                 className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-lg text-sm text-neutral-800 font-body focus:ring-2 focus:ring-neutral-900"
               />
             </div>
           </div>
+
+          {/* SECTION 3B: MIGRATION 0021 STRUCTURAL SPECIFICATIONS */}
+          <AdminListingStructuralSpecsSection
+            propertyType={propertyType}
+            value={structuralSpecs}
+            onChange={setStructuralSpecs}
+            fieldErrors={fieldErrors}
+            onClearFieldError={clearFieldError}
+            accent="emerald"
+          />
 
           {/* SECTION 4: FINANCIAL GOVERNANCE */}
           <div className="bg-white border border-neutral-200 rounded-xl p-6 shadow-2xs space-y-6">
             <div className="flex items-center gap-3 border-b border-neutral-100 pb-3">
               <IndianRupee className="h-5 w-5 text-terracotta" />
               <h2 className="text-base font-bold text-neutral-900 font-display">
-                4. Financial Governance (Fixed Asking Price Only)
+                4. Financial Governance (Single Asking Price Standard)
               </h2>
             </div>
 
@@ -717,12 +1182,21 @@ export default function EditResaleListingPage() {
                   type="number"
                   step="any"
                   value={askingPrice}
-                  onChange={(e) => setAskingPrice(e.target.value)}
-                  placeholder="e.g. 7500000"
+                  onChange={(e) => {
+                    setAskingPrice(e.target.value);
+                    clearFieldError('askingPrice');
+                  }}
                   required
-                  className="w-full pl-8 pr-3 py-2 bg-white border border-neutral-300 rounded-lg text-base font-bold text-neutral-900 font-display font-mono focus:ring-2 focus:ring-neutral-900"
+                  className={`w-full pl-8 pr-3 py-2 bg-white border ${
+                    fieldErrors.askingPrice ? 'border-rose-400' : 'border-neutral-300'
+                  } rounded-lg text-base font-bold text-neutral-900 font-display font-mono focus:ring-2 focus:ring-neutral-900`}
                 />
               </div>
+              {fieldErrors.askingPrice && (
+                <p className="text-xs text-rose-600 font-body mt-1">
+                  {fieldErrors.askingPrice}
+                </p>
+              )}
             </div>
           </div>
 
@@ -740,10 +1214,18 @@ export default function EditResaleListingPage() {
               className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-neutral-900 hover:bg-neutral-800 rounded-xl transition-colors font-display disabled:opacity-50 cursor-pointer shadow-sm"
             >
               <Save className="h-4 w-4" />
-              <span>{saving ? 'Saving Changes...' : 'Save Changes'}</span>
+              <span>{saving ? 'Saving Changes...' : 'Save Resale Changes'}</span>
             </button>
           </div>
         </form>
+
+        {/* SECTION 5: INDEPENDENT IN-UNIT FURNISHING INVENTORY */}
+        <AdminListingFurnishingsManager
+          listingType="resale"
+          listingId={id}
+          propertyType={propertyType}
+          accent="emerald"
+        />
       </div>
     </div>
   );

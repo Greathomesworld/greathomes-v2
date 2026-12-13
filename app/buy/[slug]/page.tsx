@@ -17,6 +17,7 @@ import {
   sanitizeMetaDescription,
   SITE_ORIGIN,
 } from '@/src/domain/seo/metadataBuilder';
+import { resolveLocationHierarchyContext } from '@/src/domain/projects/reraAuthority';
 
 export const revalidate = 120;
 
@@ -60,7 +61,16 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   }
 
   const localityName = listing.location?.name || listing.customLocalityDisplay || 'Kolkata';
-  const locationWithCity = formatLocationWithCity(localityName, 'Kolkata');
+  const locCtx = resolveLocationHierarchyContext(
+    listing.location ? { name: listing.location.name } : { name: localityName }
+  );
+  const resolvedCity =
+    locCtx.cityName ||
+    (locCtx.stateName && locCtx.stateName.toLowerCase() !== 'west bengal' ? locCtx.stateName : 'Kolkata');
+  const locationWithCity =
+    listing.locationDisplay && listing.locationDisplay.toLowerCase().includes(localityName.toLowerCase())
+      ? listing.locationDisplay
+      : formatLocationWithCity(localityName, resolvedCity);
   const locationContext = listing.project?.name
     ? ` at ${listing.project.name}, ${locationWithCity}`
     : listing.customProjectDisplay
@@ -77,7 +87,9 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     listing.propertyType === 'PLOT'
       ? 'residential plot'
       : `${listing.configuration || listing.propertyTypeDisplay} resale ${listing.propertyTypeDisplay.toLowerCase()}`
-  }${locationContext}. Asking price: ${listing.formattedAskingPrice}. View carpet area, photos & verified details on Great Homes.`;
+  }${locationContext}. Asking price: ${listing.formattedAskingPrice}. View ${
+    listing.primaryAreaLabel ? listing.primaryAreaLabel.toLowerCase() : 'area'
+  }, photos & ${listing.isVerified ? 'verified ' : ''}details on Great Homes.`;
 
   const description = sanitizeMetaDescription(listing.description, fallbackDescription, {
     minLength: 45,
@@ -203,10 +215,13 @@ export default async function ResaleListingDetailPage({ params }: PageProps) {
     .map((m) => normalizePublicSeoImageUrl(m.url))
     .filter((u): u is string => Boolean(u));
 
-  const fallbackSchemaDesc = `${listing.title} in ${formatLocationWithCity(
-    listing.location?.name || listing.customLocalityDisplay,
-    'Kolkata'
-  )}`;
+  const schemaLocCtx = resolveLocationHierarchyContext({
+    name: listing.location?.name || listing.customLocalityDisplay || null,
+  });
+  const fallbackSchemaDesc = `${listing.title} in ${
+    listing.locationDisplay ||
+    formatLocationWithCity(listing.location?.name || listing.customLocalityDisplay, schemaLocCtx.cityName || 'Kolkata')
+  }`;
   const cleanSchemaDesc = sanitizeMetaDescription(listing.description, fallbackSchemaDesc, {
     minLength: 40,
     maxLength: 260,
@@ -237,7 +252,7 @@ export default async function ResaleListingDetailPage({ params }: PageProps) {
     address: {
       '@type': 'PostalAddress',
       addressLocality: listing.location?.name || listing.customLocalityDisplay || 'Kolkata',
-      addressRegion: 'West Bengal',
+      addressRegion: schemaLocCtx.stateName || 'West Bengal',
       addressCountry: 'IN',
     },
   };

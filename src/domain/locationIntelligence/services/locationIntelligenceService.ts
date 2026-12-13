@@ -616,6 +616,8 @@ export class LocationIntelligenceService {
 
     const ipGeo = resolveIpOriginFromRequest(params.req.headers, params.ipAddress);
     const ipHash = hashVisitorIp(params.ipAddress);
+    const { isWithinIndiaBounds } = await import('@/src/domain/projects/locationGovernance');
+    const inIndia = isWithinIndiaBounds(coord.latitude, coord.longitude);
 
     await locationIntelligenceRepository.recordLocationObservation({
       visitorId,
@@ -624,12 +626,12 @@ export class LocationIntelligenceService {
       sourceType: 'BROWSER_GPS',
       sourceHeader: triggerContext,
       consentState: 'GRANTED',
-      countryCode: ipGeo?.countryCode ?? (inKolkata ? 'IN' : null),
-      countryName: ipGeo?.countryName ?? (inKolkata ? 'India' : null),
+      countryCode: ipGeo?.countryCode ?? (inIndia ? 'IN' : null),
+      countryName: ipGeo?.countryName ?? (inIndia ? 'India' : null),
       regionCode: ipGeo?.regionCode ?? (inKolkata ? 'WB' : null),
       regionName: ipGeo?.regionName ?? (inKolkata ? 'West Bengal' : null),
-      city: ipGeo?.city ?? (inKolkata ? 'Kolkata' : null),
-      timezone: ipGeo?.timezone ?? (inKolkata ? 'Asia/Kolkata' : null),
+      city: ipGeo?.city ?? (inKolkata ? 'Kolkata' : nearest?.name ?? null),
+      timezone: ipGeo?.timezone ?? (inIndia ? 'Asia/Kolkata' : null),
       approxLatitude: Number(coord.latitude.toFixed(1)),
       approxLongitude: Number(coord.longitude.toFixed(1)),
       preciseLatitude: coord.latitude,
@@ -648,11 +650,11 @@ export class LocationIntelligenceService {
       sessionId,
       visitorId,
       customerId: effectiveCustomerId,
-      originCountryCode: ipGeo?.countryCode ?? (inKolkata ? 'IN' : null),
-      originCountryName: ipGeo?.countryName ?? (inKolkata ? 'India' : null),
+      originCountryCode: ipGeo?.countryCode ?? (inIndia ? 'IN' : null),
+      originCountryName: ipGeo?.countryName ?? (inIndia ? 'India' : null),
       originRegionName: ipGeo?.regionName ?? (inKolkata ? 'West Bengal' : null),
-      originCity: ipGeo?.city ?? (inKolkata ? 'Kolkata' : null),
-      originTimezone: ipGeo?.timezone ?? (inKolkata ? 'Asia/Kolkata' : null),
+      originCity: ipGeo?.city ?? (inKolkata ? 'Kolkata' : nearest?.name ?? null),
+      originTimezone: ipGeo?.timezone ?? (inIndia ? 'Asia/Kolkata' : null),
       originSourceType: ipGeo?.sourceType ?? 'IP_FALLBACK',
       gpsShared: true,
       latestGpsLatitude: coord.latitude,
@@ -1217,7 +1219,7 @@ export class LocationIntelligenceService {
         slug: p.slug,
         href: `/projects/${p.slug}`,
         locationId: p.locationId ?? null,
-        locationName: loc?.name || 'Kolkata',
+        locationName: loc?.name || 'Verified Location',
         locationSlug: loc?.slug || null,
         distanceKm,
         formattedDistance: formatAccuracyAwareDistanceKm(distanceKm, {

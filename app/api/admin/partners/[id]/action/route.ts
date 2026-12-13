@@ -17,7 +17,17 @@ const ACTION_CAPABILITY_MAP: Record<PartnerAdminAction, StaffCapability> = {
   SUSPEND: 'partner.suspend',
   REVOKE: 'partner.revoke',
   REACTIVATE: 'partner.reactivate',
+  REINSTATE: 'partner.reactivate',
 };
+
+const ALLOWED_PARTNER_ACTIONS: readonly PartnerAdminAction[] = [
+  'APPROVE',
+  'REJECT',
+  'SUSPEND',
+  'REVOKE',
+  'REACTIVATE',
+  'REINSTATE',
+];
 
 export async function POST(
   req: NextRequest,
@@ -48,12 +58,13 @@ export async function POST(
 
   const rawAction =
     typeof body?.action === 'string' ? body.action.trim().toUpperCase() : '';
-  if (!['APPROVE', 'REJECT', 'SUSPEND', 'REVOKE', 'REACTIVATE'].includes(rawAction)) {
+  if (!ALLOWED_PARTNER_ACTIONS.includes(rawAction as PartnerAdminAction)) {
     return withCorrelationHeaders(
       NextResponse.json(
         {
           success: false,
-          error: 'Invalid partner action. Allowed actions: APPROVE, REJECT, SUSPEND, REVOKE, REACTIVATE.',
+          error:
+            'Invalid partner action. Allowed actions: APPROVE, REJECT, SUSPEND, REVOKE, REINSTATE, REACTIVATE.',
         },
         { status: 400 }
       ),
@@ -78,7 +89,15 @@ export async function POST(
 
   try {
     const { id } = await props.params;
-    const detail = await partnerService.executeAdminPartnerAction(id, auth.staff, req, {
+    const normalizedId = typeof id === 'string' ? id.trim() : '';
+    if (!normalizedId) {
+      return withCorrelationHeaders(
+        NextResponse.json({ success: false, error: 'Partner ID is required.' }, { status: 400 }),
+        requestId
+      );
+    }
+
+    const detail = await partnerService.executeAdminPartnerAction(normalizedId, auth.staff, req, {
       action,
       reason: typeof body?.reason === 'string' ? body.reason : undefined,
     });

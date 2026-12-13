@@ -23,7 +23,7 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "strict": false,
-    "incremental": true,
+    "incremental": false,
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "plugins": [
@@ -33,16 +33,24 @@
     ]
   },
   "include": [
-    "**/*.mts",
-    "**/*.ts",
-    "**/*.tsx",
     ".next/types/**/*.ts",
+    "app/**/*.ts",
+    "app/**/*.tsx",
+    "hooks/**/*.ts",
+    "hooks/**/*.tsx",
+    "lib/**/*.ts",
+    "lib/**/*.tsx",
     "next-env.d.ts",
+    "src/**/*.ts",
+    "src/**/*.tsx",
     ".next-dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",
     ".next",
-    ".next-dev"
+    ".next-dev",
+    "scripts",
+    "drizzle",
+    "docs"
   ]
 }

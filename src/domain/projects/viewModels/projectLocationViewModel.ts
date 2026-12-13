@@ -39,17 +39,63 @@ export interface BreadcrumbNode {
 export type CoordinateSource = 'PROJECT' | 'LOCATION' | 'NONE';
 
 /**
- * Canonical 3-state location integrity model (Phase 1):
- * - VERIFIED_PROJECT_LOCATION: Actual project-site pinpoint coordinates are present and verified.
- * - APPROXIMATE_LOCATION: Only approximate coordinates (such as locality centroid coordinates) are available.
+ * Canonical 4-state location integrity model:
+ * - VERIFIED_PROJECT_LOCATION: Actual project-site pinpoint coordinates are present and backed by credible provenance.
+ * - UNVERIFIED_COORDINATES: Project-level coordinates exist on record, but lack verified provenance attestation.
+ * - APPROXIMATE_LOCATION: Only approximate coordinates (such as locality centroid coordinates or exact centroid copies) are available.
  * - LOCATION_UNAVAILABLE: No usable coordinates are available.
  */
 export type ProjectLocationStatus =
   | 'VERIFIED_PROJECT_LOCATION'
+  | 'UNVERIFIED_COORDINATES'
   | 'APPROXIMATE_LOCATION'
   | 'LOCATION_UNAVAILABLE';
 
-export type CoordinateVerificationStatus = 'VERIFIED' | 'APPROXIMATE' | 'UNVERIFIED';
+export const CREDIBLE_COORDINATE_PROVENANCE_SOURCES = new Set<string>([
+  'ADMIN_MANUAL_PIN',
+  'RERA_SITE_RECORD',
+  'SITE_VISIT_GPS',
+  'GEOCODED_ADDRESS',
+]);
+
+export function isCredibleCoordinateSourceValue(source?: string | null): boolean {
+  if (!source) return false;
+  return CREDIBLE_COORDINATE_PROVENANCE_SOURCES.has(source.toUpperCase());
+}
+
+export type CoordinateVerificationStatus =
+  | 'VERIFIED'
+  | 'APPROXIMATE'
+  | 'UNVERIFIED'
+  | 'VERIFIED_PROJECT_LOCATION'
+  | 'UNVERIFIED_COORDINATES'
+  | 'APPROXIMATE_LOCATION'
+  | 'LOCATION_PENDING';
+
+/** Distance threshold in metres below which project coordinates match the parent locality centroid. */
+export const CENTROID_EQUALITY_THRESHOLD_METERS = 25;
+
+/**
+ * Pure unrounded WGS84 Haversine distance in metres between two valid coordinate pairs.
+ * Used internally for sub-100m centroid-copy detection without circular module imports.
+ */
+export function computeExactDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const R = 6_371_000;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const rLat1 = (lat1 * Math.PI) / 180;
+  const rLat2 = (lat2 * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(rLat1) * Math.cos(rLat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  return R * c;
+}
 
 export interface CoordinatePairValidationResult {
   valid: boolean;
@@ -71,6 +117,8 @@ export interface ResolvedCoordinates {
   isApproximateLocation: boolean;
   canComputeExactProjectDistance: boolean;
   hasPartialProjectCoordinates?: boolean;
+  isExactCentroidCopy?: boolean;
+  isNearLocalityCentroid?: boolean;
 }
 
 /**
@@ -259,8 +307,11 @@ export function resolveProjectCoordinates(
     longitude?: number | null;
     projectLatitude?: number | null;
     projectLongitude?: number | null;
-    coordinateVerificationStatus?: CoordinateVerificationStatus | null;
+    coordinateSource?: string | null;
+    coordinateVerificationStatus?: CoordinateVerificationStatus | string | null;
     isCoordinatesVerified?: boolean | null;
+    hasVerifiedProjectCoordinates?: boolean | null;
+    locationStatus?: ProjectLocationStatus | null;
   } | null,
   locationCoordinates?: { latitude?: number | null; longitude?: number | null } | null
 ): ResolvedCoordinates {
@@ -277,16 +328,93 @@ export function resolveProjectCoordinates(
     : projectCoordinates?.longitude;
 
   const projValidation = validateCoordinatePair(rawProjLat, rawProjLng);
+  const locValidation = validateCoordinatePair(
+    locationCoordinates?.latitude,
+    locationCoordinates?.longitude
+  );
 
   if (projValidation.valid && projValidation.latitude !== null && projValidation.longitude !== null) {
-    const isExplicitlyUnverified =
-      projectCoordinates?.coordinateVerificationStatus === 'APPROXIMATE' ||
-      projectCoordinates?.coordinateVerificationStatus === 'UNVERIFIED' ||
-      projectCoordinates?.isCoordinatesVerified === false;
+    // Refined 25m centroid detection policy (Part 4.6):
+    // Treat <=25m proximity to the parent locality centroid as an anomaly-detection signal,
+    // NOT blind automatic proof of an invalid pin.
+    // - Unattested/legacy records within 25m of the locality centroid (e.g. Vinayak Amara)
+    //   are classified as APPROXIMATE_LOCATION (isExactCentroidCopy: true).
+    // - Legitimately attested/verified project pins (credible provenance + not explicitly unverified)
+    //   that happen to lie within 25m of a locality centroid stay VERIFIED_PROJECT_LOCATION
+    //   with isNearLocalityCentroid: true for anomaly visibility.
+    let isNearLocalityCentroid = false;
+    if (
+      locValidation.valid &&
+      locValidation.latitude !== null &&
+      locValidation.longitude !== null
+    ) {
+      const offsetMeters = computeExactDistanceMeters(
+        projValidation.latitude,
+        projValidation.longitude,
+        locValidation.latitude,
+        locValidation.longitude
+      );
+      if (offsetMeters <= CENTROID_EQUALITY_THRESHOLD_METERS) {
+        isNearLocalityCentroid = true;
+      }
+    }
 
-    const locationStatus: ProjectLocationStatus = isExplicitlyUnverified
-      ? 'APPROXIMATE_LOCATION'
-      : 'VERIFIED_PROJECT_LOCATION';
+    const rawSource = (projectCoordinates?.coordinateSource || '').toUpperCase().trim();
+    const rawVerification = (projectCoordinates?.coordinateVerificationStatus || '').toUpperCase().trim();
+
+    const isExplicitlyApproximate =
+      rawSource === 'LOCALITY_CENTROID_FALLBACK' ||
+      rawVerification === 'APPROXIMATE' ||
+      rawVerification === 'APPROXIMATE_LOCATION';
+
+    const isExplicitlyUnverified =
+      rawSource === 'LEGACY_UNVERIFIED' ||
+      rawSource === 'NONE' ||
+      rawVerification === 'UNVERIFIED' ||
+      rawVerification === 'UNVERIFIED_COORDINATES' ||
+      projectCoordinates?.isCoordinatesVerified === false ||
+      projectCoordinates?.hasVerifiedProjectCoordinates === false ||
+      projectCoordinates?.locationStatus === 'UNVERIFIED_COORDINATES';
+
+    const hasCredibleProvenance =
+      !isExplicitlyApproximate &&
+      !isExplicitlyUnverified &&
+      (CREDIBLE_COORDINATE_PROVENANCE_SOURCES.has(rawSource) ||
+        (rawSource === 'PROJECT' &&
+          (projectCoordinates?.isCoordinatesVerified === true ||
+            projectCoordinates?.hasVerifiedProjectCoordinates === true ||
+            projectCoordinates?.locationStatus === 'VERIFIED_PROJECT_LOCATION')) ||
+        ((rawVerification === 'VERIFIED' ||
+          rawVerification === 'VERIFIED_PROJECT_LOCATION') &&
+          rawSource !== 'LEGACY_UNVERIFIED' &&
+          rawSource !== 'NONE') ||
+        projectCoordinates?.isCoordinatesVerified === true ||
+        (projectCoordinates?.locationStatus === 'VERIFIED_PROJECT_LOCATION' &&
+          projectCoordinates?.hasVerifiedProjectCoordinates === true));
+
+    // Only classify as an unverified centroid copy when there is NO credible provenance attestation
+    const isExactCentroidCopy = isNearLocalityCentroid && !hasCredibleProvenance;
+
+    if (isExplicitlyApproximate || isExactCentroidCopy) {
+      return {
+        latitude: projValidation.latitude,
+        longitude: projValidation.longitude,
+        source: 'LOCATION',
+        locationStatus: 'APPROXIMATE_LOCATION',
+        isProjectOverride: false,
+        hasValidCoordinates: true,
+        hasVerifiedProjectCoordinates: false,
+        isApproximateLocation: true,
+        canComputeExactProjectDistance: false,
+        hasPartialProjectCoordinates: false,
+        isExactCentroidCopy,
+        isNearLocalityCentroid,
+      };
+    }
+
+    const locationStatus: ProjectLocationStatus = hasCredibleProvenance
+      ? 'VERIFIED_PROJECT_LOCATION'
+      : 'UNVERIFIED_COORDINATES';
 
     const isVerified = locationStatus === 'VERIFIED_PROJECT_LOCATION';
 
@@ -301,13 +429,10 @@ export function resolveProjectCoordinates(
       isApproximateLocation: !isVerified,
       canComputeExactProjectDistance: isVerified,
       hasPartialProjectCoordinates: false,
+      isExactCentroidCopy: false,
+      isNearLocalityCentroid,
     };
   }
-
-  const locValidation = validateCoordinatePair(
-    locationCoordinates?.latitude,
-    locationCoordinates?.longitude
-  );
 
   if (locValidation.valid && locValidation.latitude !== null && locValidation.longitude !== null) {
     return {
@@ -321,6 +446,7 @@ export function resolveProjectCoordinates(
       isApproximateLocation: true,
       canComputeExactProjectDistance: false,
       hasPartialProjectCoordinates: projValidation.isPartial,
+      isExactCentroidCopy: false,
     };
   }
 
@@ -335,6 +461,7 @@ export function resolveProjectCoordinates(
     isApproximateLocation: false,
     canComputeExactProjectDistance: false,
     hasPartialProjectCoordinates: projValidation.isPartial,
+    isExactCentroidCopy: false,
   };
 }
 
@@ -374,30 +501,17 @@ function deduplicateLocationParts(parts: Array<string | null | undefined>): stri
   return result;
 }
 
-const STATE_OR_COUNTRY_NAMES = new Set([
-  'west bengal',
-  'west bengal, india',
-  'india',
-]);
-
-const NON_KOLKATA_METRO_NAMES = new Set([
-  'howrah',
-  'hooghly',
-  'north 24 parganas',
-  'south 24 parganas',
-  'nadia',
-  'purba bardhaman',
-  'paschim bardhaman',
-  'darjeeling',
-  'siliguri',
-  'durgapur',
-  'asansol',
-]);
+import {
+  ALL_INDIAN_STATE_AND_UT_NAMES,
+  NON_KOLKATA_CITY_OR_DISTRICT_NAMES,
+  resolveLocationHierarchyContext,
+  resolveStateNameFromCityOrDistrict,
+} from '../reraAuthority';
 
 /**
  * Formats a concise location label (e.g. "Rajarhat, Kolkata", "Uttarpara, Hooghly",
- * "West Bengal", or "Kolkata") without duplicating city/locality names or
- * appending ", Kolkata" to state-level or non-Kolkata district entities.
+ * "Baner, Pune", "West Bengal", or "Kolkata") without duplicating city/locality names or
+ * appending ", Kolkata" to state-level or non-Kolkata city/district entities.
  */
 export function formatProjectLocationShortLabel(
   location?: {
@@ -418,16 +532,23 @@ export function formatProjectLocationShortLabel(
   const rawPath = location.path;
   let cityFromPath: string | null = null;
   let districtFromPath: string | null = null;
+  let stateFromPath: string | null = null;
   let lastPathType = '';
 
   if (Array.isArray(rawPath) && rawPath.length > 0) {
     cityFromPath = rawPath.find(p => (p.type || '').toUpperCase() === 'CITY')?.name || null;
     districtFromPath = rawPath.find(p => (p.type || '').toUpperCase() === 'DISTRICT')?.name || null;
+    stateFromPath = rawPath.find(p => (p.type || '').toUpperCase() === 'STATE')?.name || null;
     lastPathType = (rawPath[rawPath.length - 1]?.type || '').toUpperCase();
   } else if (typeof rawPath === 'string') {
     const segments = rawPath.split('>').map(s => s.trim()).filter(Boolean);
     if (segments.length >= 2) {
-      cityFromPath = segments[1];
+      if (ALL_INDIAN_STATE_AND_UT_NAMES.has(segments[0].toLowerCase())) {
+        stateFromPath = segments[0];
+        cityFromPath = segments[1];
+      } else {
+        cityFromPath = segments[1];
+      }
     } else if (segments.length === 1) {
       cityFromPath = segments[0];
     }
@@ -436,34 +557,35 @@ export function formatProjectLocationShortLabel(
   const effectiveType = explicitType || lastPathType;
 
   // Never append a city (e.g. ", Kolkata") to a state-level or country-level location
-  if (effectiveType === 'STATE' || STATE_OR_COUNTRY_NAMES.has(lowerName)) {
-    return rawName || 'West Bengal';
+  if (effectiveType === 'STATE' || ALL_INDIAN_STATE_AND_UT_NAMES.has(lowerName)) {
+    return rawName || location.state || stateFromPath || 'West Bengal';
   }
 
-  // Never append ", Kolkata" to a standalone non-Kolkata city/district (e.g. Howrah, Hooghly)
+  // Never append ", Kolkata" to a standalone city/district (e.g. Howrah, Hooghly, Pune, Mumbai)
   if (
     effectiveType === 'CITY' ||
     effectiveType === 'DISTRICT' ||
-    NON_KOLKATA_METRO_NAMES.has(lowerName)
+    NON_KOLKATA_CITY_OR_DISTRICT_NAMES.has(lowerName)
   ) {
     return rawName || defaultCity || '';
   }
 
-  // If location sits under a non-Kolkata district with no explicit city ancestor (e.g. Uttarpara -> Hooghly),
-  // use that district instead of blindly falling back to Kolkata.
+  const stateHint = (location.state || stateFromPath || '').trim().toLowerCase();
+  const nonWbState = Boolean(stateHint && stateHint !== 'west bengal');
+
   const inferredParentRegion =
     location.city ??
     cityFromPath ??
     (districtFromPath && districtFromPath.toLowerCase() !== lowerName ? districtFromPath : null) ??
-    defaultCity;
+    (nonWbState ? location.state || stateFromPath || null : defaultCity);
 
   const parts = deduplicateLocationParts([rawName, inferredParentRegion]);
   return parts.join(', ');
 }
 
 /**
- * Formats a full location label (e.g. "Rajarhat, Kolkata, West Bengal", "Hooghly, West Bengal",
- * or "West Bengal") without ever duplicating city, locality, or state names.
+ * Formats a full location label (e.g. "Rajarhat, Kolkata, West Bengal", "Baner, Pune, Maharashtra",
+ * "Hooghly, West Bengal", or "West Bengal") without ever duplicating city, locality, or state names.
  */
 export function formatProjectLocationFullLabel(
   location?: {
@@ -506,25 +628,34 @@ export function formatProjectLocationFullLabel(
   }
 
   const effectiveType = explicitType || lastPathType;
-  const resolvedState = location.state ?? stateFromPath ?? defaultState;
+  const ctx = resolveLocationHierarchyContext(location);
 
-  if (effectiveType === 'STATE' || STATE_OR_COUNTRY_NAMES.has(lowerName)) {
-    return rawName || resolvedState || 'West Bengal';
+  if (effectiveType === 'STATE' || ALL_INDIAN_STATE_AND_UT_NAMES.has(lowerName)) {
+    return rawName || location.state || stateFromPath || defaultState || '';
   }
+
+  const inferredStateFromName = resolveStateNameFromCityOrDistrict(
+    location.city || cityFromPath || districtFromPath || rawName
+  );
+  const resolvedState =
+    location.state ?? stateFromPath ?? ctx.stateName ?? inferredStateFromName ?? defaultState;
 
   if (
     effectiveType === 'CITY' ||
     effectiveType === 'DISTRICT' ||
-    NON_KOLKATA_METRO_NAMES.has(lowerName)
+    NON_KOLKATA_CITY_OR_DISTRICT_NAMES.has(lowerName)
   ) {
     return deduplicateLocationParts([rawName, resolvedState]).join(', ');
   }
+
+  const stateHint = (resolvedState || '').trim().toLowerCase();
+  const nonWbState = Boolean(stateHint && stateHint !== 'west bengal');
 
   const resolvedCity =
     location.city ??
     cityFromPath ??
     (districtFromPath && districtFromPath.toLowerCase() !== lowerName ? districtFromPath : null) ??
-    defaultCity;
+    (nonWbState ? null : defaultCity);
 
   const parts = deduplicateLocationParts([rawName, resolvedCity, resolvedState]);
   return parts.join(', ');
@@ -543,7 +674,8 @@ export function buildProjectLocationViewModel(
     longitude?: number | null;
     projectLatitude?: number | null;
     projectLongitude?: number | null;
-    coordinateVerificationStatus?: CoordinateVerificationStatus | null;
+    coordinateSource?: string | null;
+    coordinateVerificationStatus?: CoordinateVerificationStatus | string | null;
     isCoordinatesVerified?: boolean | null;
   } | null
 ): ProjectLocationViewModel {

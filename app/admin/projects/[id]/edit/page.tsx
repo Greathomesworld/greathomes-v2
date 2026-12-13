@@ -24,6 +24,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { AdminProjectPinMap } from '@/src/components/admin/AdminProjectPinMap';
+import type { ProjectCoordinateProvenanceSource } from '@/src/domain/projects/locationGovernance';
 
 interface AdminBrochureInfo {
   available: boolean;
@@ -84,6 +85,8 @@ export default function EditProjectPage() {
   // Coordinates state
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
+  const [coordinateSource, setCoordinateSource] = useState<ProjectCoordinateProvenanceSource | null>(null);
+  const [pinEdited, setPinEdited] = useState(false);
 
   // Brochure management state
   const [brochure, setBrochure] = useState<AdminBrochureInfo>({
@@ -191,8 +194,19 @@ export default function EditProjectPage() {
         // Load project coordinate overrides
         const rawLat = projectData.projectLatitude ?? (projectData.isProjectOverride ? projectData.latitude : null);
         const rawLng = projectData.projectLongitude ?? (projectData.isProjectOverride ? projectData.longitude : null);
-        setLatitude(rawLat !== undefined && rawLat !== null && !isNaN(Number(rawLat)) ? Number(rawLat) : null);
-        setLongitude(rawLng !== undefined && rawLng !== null && !isNaN(Number(rawLng)) ? Number(rawLng) : null);
+        const parsedLat = rawLat !== undefined && rawLat !== null && !isNaN(Number(rawLat)) ? Number(rawLat) : null;
+        const parsedLng = rawLng !== undefined && rawLng !== null && !isNaN(Number(rawLng)) ? Number(rawLng) : null;
+        setLatitude(parsedLat);
+        setLongitude(parsedLng);
+        setCoordinateSource(
+          projectData.coordinateSource ||
+            (parsedLat !== null && parsedLng !== null
+              ? projectData.hasVerifiedProjectCoordinates
+                ? 'ADMIN_MANUAL_PIN'
+                : 'LEGACY_UNVERIFIED'
+              : 'LOCALITY_CENTROID_FALLBACK')
+        );
+        setPinEdited(false);
       } catch (err: any) {
         setError(err.message || 'Error loading lookup data');
       } finally {
@@ -411,6 +425,18 @@ export default function EditProjectPage() {
         possession: possession.trim() || null,
         latitude: latitude !== null ? latitude : null,
         longitude: longitude !== null ? longitude : null,
+        // Governance guarantee: saving general project details NEVER auto-verifies coordinates.
+        // Verification must occur explicitly via the audited Pin Verification controls.
+        ...(pinEdited
+          ? {
+              coordinateSource:
+                latitude !== null && longitude !== null
+                  ? 'PROJECT'
+                  : 'NONE',
+              coordinateVerificationStatus:
+                latitude !== null && longitude !== null ? 'UNVERIFIED' : 'LOCATION_PENDING',
+            }
+          : {}),
       };
 
       const res = await fetch(`/api/projects/${id}`, {
@@ -535,15 +561,27 @@ export default function EditProjectPage() {
             </div>
           </div>
 
-          {/* INTERACTIVE PROJECT MAP PIN & COORDINATES EDITOR */}
+          {/* INTERACTIVE PROJECT MAP PIN & GOVERNED VERIFICATION WORKFLOW */}
           <div className="mt-4 pt-4 border-t border-neutral-100">
             <AdminProjectPinMap
+              projectId={Array.isArray(id) ? id[0] : (id ?? '')}
+              projectName={name}
               projectLat={latitude}
               projectLng={longitude}
+              coordinateSource={coordinateSource}
               locationMaster={locations.find(loc => loc.id === locationId) || null}
               onCoordinatesChange={(newLat, newLng) => {
                 setLatitude(newLat);
                 setLongitude(newLng);
+                setPinEdited(true);
+              }}
+              onPinPersisted={(saved) => {
+                setLatitude(saved.latitude);
+                setLongitude(saved.longitude);
+                setCoordinateSource(
+                  (saved.coordinateSource as ProjectCoordinateProvenanceSource | null) ?? null
+                );
+                setPinEdited(false);
               }}
             />
           </div>

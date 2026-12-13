@@ -5,6 +5,8 @@ export interface BrochureTokenPayload {
   projectId: string;
   brochureId: string;
   enquiryId?: string;
+  portfolioId?: string;
+  versionId?: string;
   iat: number;
   exp: number;
 }
@@ -44,13 +46,15 @@ function getSigningSecret(): string {
 
 /**
  * Creates an HMAC-SHA256 signed, short-lived download token bound to
- * a specific project, active brochure media ID, and lead enquiry ID.
+ * a specific project, active brochure media ID, and optional enquiry or portfolio version scope.
  */
 export function createBrochureDownloadToken(
   params: {
     projectId: string;
     brochureId: string;
     enquiryId?: string;
+    portfolioId?: string;
+    versionId?: string;
   },
   ttlSeconds = 600
 ): string {
@@ -58,7 +62,9 @@ export function createBrochureDownloadToken(
   const payload: BrochureTokenPayload = {
     projectId: params.projectId,
     brochureId: params.brochureId,
-    enquiryId: params.enquiryId,
+    ...(params.enquiryId ? { enquiryId: params.enquiryId } : {}),
+    ...(params.portfolioId ? { portfolioId: params.portfolioId } : {}),
+    ...(params.versionId ? { versionId: params.versionId } : {}),
     iat: nowSec,
     exp: nowSec + Math.max(60, ttlSeconds),
   };

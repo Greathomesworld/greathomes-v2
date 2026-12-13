@@ -27,6 +27,7 @@ import {
   CoordinateSource,
   ProjectLocationStatus,
 } from "../viewModels/projectLocationViewModel";
+import { resolveReraAuthority } from "../reraAuthority";
 import { normalizeMediaPublicUrl } from "@/src/lib/mediaUtils";
 import {
   isConfigurationPriceOnRequest,
@@ -181,11 +182,14 @@ export interface PublicProjectDto {
   hasBrochure?: boolean;
   brochure?: PublicProjectBrochureDto | null;
   // Canonical Project Coordinates & Source Precision
+  address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
   projectLatitude?: number | null;
   projectLongitude?: number | null;
   coordinatesSource?: CoordinateSource;
+  coordinateSource?: string | null;
+  coordinateVerificationStatus?: string | null;
   locationStatus?: ProjectLocationStatus;
   isProjectOverride?: boolean;
   hasVerifiedProjectCoordinates?: boolean;
@@ -543,7 +547,13 @@ export function toPublicProjectDto(
   const includeInternalPricing = Boolean(options?.includeInternalPricing);
   const reraStatus: ReraStatus = reraRecord?.status ?? project.reraStatus ?? 'NOT_PROVIDED';
   const registrationNumber = reraRecord?.registrationNumber ?? project.reraRegistrationNumber ?? undefined;
-  const authority = reraRecord?.authority ?? (registrationNumber ? 'WBRERA' : undefined);
+  const authority =
+    resolveReraAuthority({
+      explicitAuthority: reraRecord?.authority,
+      registrationNumber,
+      cityName: location.name,
+      locationPath,
+    }) ?? undefined;
   const hasVerifiedReraBadge = reraStatus === 'VERIFIED';
 
   // Transform configurations with derived effective rates and configuration-specific floor plans
@@ -776,11 +786,14 @@ export function toPublicProjectDto(
     priceOnRequest: includeInternalPricing
       ? Boolean(project.priceOnRequest)
       : Boolean(project.priceOnRequest || pricing.priceOnRequest),
+    address: project.address ?? null,
     latitude: resolvedCoords.latitude,
     longitude: resolvedCoords.longitude,
     projectLatitude: project.latitude !== undefined && project.latitude !== null ? Number(project.latitude) : null,
     projectLongitude: project.longitude !== undefined && project.longitude !== null ? Number(project.longitude) : null,
     coordinatesSource: resolvedCoords.source,
+    coordinateSource: project.coordinateSource ?? null,
+    coordinateVerificationStatus: project.coordinateVerificationStatus ?? null,
     locationStatus: resolvedCoords.locationStatus,
     isProjectOverride: resolvedCoords.isProjectOverride,
     hasVerifiedProjectCoordinates: resolvedCoords.hasVerifiedProjectCoordinates,

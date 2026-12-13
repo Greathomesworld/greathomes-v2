@@ -1,21 +1,73 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { verifyInternalStaff } from '@/src/domain/auth/authorizationBoundary';
+import { hasAnyCapability, getRequiredMediaCapabilities } from '@/src/domain/auth/capabilities';
 import { mediaRepository } from '@/src/domain/media/repositories/mediaRepository';
 import { getStorageProviderForAsset } from '@/src/domain/media/storage/storageProvider';
 import { auditService } from '@/src/domain/audit/auditService';
 import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/requestContext';
+import { isTestIsolationActive } from '@/src/lib/testIsolationContext';
+import { revalidateResalePaths, revalidateRentalPaths } from '@/src/lib/revalidateListingPaths';
+
+const ALLOWED_MEDIA_PATCH_FIELDS = new Set([
+  'altText',
+  'caption',
+  'category',
+  'sortOrder',
+  'isFeatured',
+]);
+
+async function revalidateListingMediaIfNeeded(
+  req: NextRequest,
+  entityType: string,
+  entityId: string
+) {
+  if (isTestIsolationActive(req) || !entityId || entityId === 'general') return;
+  if (entityType === 'RESALE') {
+    const { resaleListingService } = await import('@/src/domain/projects/services/resaleService');
+    const listing = await resaleListingService.getAdminListingById(entityId).catch(() => null);
+    if (listing) {
+      revalidateResalePaths({
+        id: listing.id,
+        slug: listing.slug,
+        projectSlug: listing.project?.slug,
+        locationSlug: listing.location?.slug ?? listing.project?.location?.slug,
+      });
+    }
+  } else if (entityType === 'RENTAL') {
+    const { rentalListingService } = await import('@/src/domain/projects/services/rentalService');
+    const listing = await rentalListingService.getAdminListingById(entityId).catch(() => null);
+    if (listing) {
+      revalidateRentalPaths({
+        id: listing.id,
+        slug: listing.slug,
+        projectSlug: listing.project?.slug,
+        locationSlug: listing.location?.slug ?? listing.project?.location?.slug,
+      });
+    }
+  }
+}
 
 export async function GET(
   req: NextRequest,
   props: { params: Promise<{ id: string }> }
 ) {
   const reqContext = extractRequestContext(req);
-  const auth = await verifyStaffCapability(req, 'MANAGE_MEDIA');
-  if (!auth.authorized) {
+  const auth = await verifyInternalStaff(req);
+  if (!auth.authorized || !auth.role) {
     return withCorrelationHeaders(
       NextResponse.json(
         { success: false, error: auth.error || 'Unauthorized' },
-        { status: auth.status || 401 }
+        { status: auth.status || auth.statusCode || 401 }
+      ),
+      reqContext.requestId
+    );
+  }
+
+  if (!hasAnyCapability(auth.role, ['MANAGE_MEDIA', 'resale.manageMedia', 'rental.manageMedia'])) {
+    return withCorrelationHeaders(
+      NextResponse.json(
+        { success: false, error: `Forbidden: role '${auth.role}' lacks media permission.` },
+        { status: 403 }
       ),
       reqContext.requestId
     );
@@ -26,6 +78,16 @@ export async function GET(
   if (!asset) {
     return withCorrelationHeaders(
       NextResponse.json({ success: false, error: 'Media asset not found.' }, { status: 404 }),
+      reqContext.requestId
+    );
+  }
+
+  if (!hasAnyCapability(auth.role, getRequiredMediaCapabilities(asset.entityType))) {
+    return withCorrelationHeaders(
+      NextResponse.json(
+        { success: false, error: `Forbidden: role '${auth.role}' lacks media permission for entityType '${asset.entityType}'.` },
+        { status: 403 }
+      ),
       reqContext.requestId
     );
   }
@@ -41,12 +103,22 @@ export async function PATCH(
   props: { params: Promise<{ id: string }> }
 ) {
   const reqContext = extractRequestContext(req);
-  const auth = await verifyStaffCapability(req, 'MANAGE_MEDIA');
-  if (!auth.authorized) {
+  const auth = await verifyInternalStaff(req);
+  if (!auth.authorized || !auth.role) {
     return withCorrelationHeaders(
       NextResponse.json(
         { success: false, error: auth.error || 'Unauthorized' },
-        { status: auth.status || 401 }
+        { status: auth.status || auth.statusCode || 401 }
+      ),
+      reqContext.requestId
+    );
+  }
+
+  if (!hasAnyCapability(auth.role, ['MANAGE_MEDIA', 'resale.manageMedia', 'rental.manageMedia'])) {
+    return withCorrelationHeaders(
+      NextResponse.json(
+        { success: false, error: `Forbidden: role '${auth.role}' lacks media permission.` },
+        { status: 403 }
       ),
       reqContext.requestId
     );
@@ -61,20 +133,95 @@ export async function PATCH(
     );
   }
 
+  if (!hasAnyCapability(auth.role, getRequiredMediaCapabilities(existing.entityType))) {
+    return withCorrelationHeaders(
+      NextResponse.json(
+        { success: false, error: `Forbidden: role '${auth.role}' lacks media permission for entityType '${existing.entityType}'.` },
+        { status: 403 }
+      ),
+      reqContext.requestId
+    );
+  }
+
   try {
     const body = await req.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return withCorrelationHeaders(
+        NextResponse.json({ success: false, error: 'Invalid media metadata payload.' }, { status: 400 }),
+        reqContext.requestId
+      );
+    }
+
+    for (const key of Object.keys(body)) {
+      if (!ALLOWED_MEDIA_PATCH_FIELDS.has(key)) {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: `Field '${key}' cannot be modified via media metadata update.` }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+    }
+
     const updates: any = {};
-    if (body.altText !== undefined) updates.altText = body.altText;
-    if (body.caption !== undefined) updates.caption = body.caption;
-    if (body.category !== undefined) updates.category = body.category;
-    if (body.sortOrder !== undefined) updates.sortOrder = parseInt(body.sortOrder, 10);
-    if (body.isFeatured !== undefined) updates.isFeatured = Boolean(body.isFeatured);
+    if (body.altText !== undefined) {
+      if (body.altText !== null && typeof body.altText !== 'string') {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'altText must be a string or null.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+      updates.altText = body.altText;
+    }
+    if (body.caption !== undefined) {
+      if (body.caption !== null && typeof body.caption !== 'string') {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'caption must be a string or null.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+      updates.caption = body.caption;
+    }
+    if (body.category !== undefined) {
+      if (typeof body.category !== 'string' || body.category.trim().length === 0) {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'category must be a non-empty string.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+      updates.category = body.category.trim().toUpperCase();
+    }
+    if (body.sortOrder !== undefined) {
+      let parsedSort: number | null = null;
+      if (typeof body.sortOrder === 'number' && Number.isInteger(body.sortOrder)) {
+        parsedSort = body.sortOrder;
+      } else if (typeof body.sortOrder === 'string' && /^-?\d+$/.test(body.sortOrder.trim())) {
+        const n = Number(body.sortOrder.trim());
+        if (Number.isSafeInteger(n)) parsedSort = n;
+      }
+      if (parsedSort === null) {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'sortOrder must be a finite integer.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+      updates.sortOrder = parsedSort;
+    }
+    if (body.isFeatured !== undefined) {
+      if (typeof body.isFeatured !== 'boolean') {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'isFeatured must be a boolean.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+      updates.isFeatured = body.isFeatured;
+    }
 
     const updated = await mediaRepository.update(id, updates);
 
-    if (body.isFeatured) {
+    if (body.isFeatured === true) {
       await mediaRepository.setFeatured(id, existing.entityType, existing.entityId);
     }
+
+    await revalidateListingMediaIfNeeded(req, existing.entityType, existing.entityId);
 
     // Audit log
     await auditService.record(
@@ -116,12 +263,22 @@ export async function DELETE(
   props: { params: Promise<{ id: string }> }
 ) {
   const reqContext = extractRequestContext(req);
-  const auth = await verifyStaffCapability(req, 'MANAGE_MEDIA');
-  if (!auth.authorized) {
+  const auth = await verifyInternalStaff(req);
+  if (!auth.authorized || !auth.role) {
     return withCorrelationHeaders(
       NextResponse.json(
         { success: false, error: auth.error || 'Unauthorized' },
-        { status: auth.status || 401 }
+        { status: auth.status || auth.statusCode || 401 }
+      ),
+      reqContext.requestId
+    );
+  }
+
+  if (!hasAnyCapability(auth.role, ['MANAGE_MEDIA', 'resale.manageMedia', 'rental.manageMedia'])) {
+    return withCorrelationHeaders(
+      NextResponse.json(
+        { success: false, error: `Forbidden: role '${auth.role}' lacks media permission.` },
+        { status: 403 }
       ),
       reqContext.requestId
     );
@@ -132,6 +289,16 @@ export async function DELETE(
   if (!existing) {
     return withCorrelationHeaders(
       NextResponse.json({ success: false, error: 'Media asset not found.' }, { status: 404 }),
+      reqContext.requestId
+    );
+  }
+
+  if (!hasAnyCapability(auth.role, getRequiredMediaCapabilities(existing.entityType))) {
+    return withCorrelationHeaders(
+      NextResponse.json(
+        { success: false, error: `Forbidden: role '${auth.role}' lacks media permission for entityType '${existing.entityType}'.` },
+        { status: 403 }
+      ),
       reqContext.requestId
     );
   }
@@ -173,6 +340,8 @@ export async function DELETE(
     }
   }
 
+  await revalidateListingMediaIfNeeded(req, existing.entityType, existing.entityId);
+
   // Audit log
   await auditService.record(
     req,
@@ -205,3 +374,4 @@ export async function DELETE(
     reqContext.requestId
   );
 }
+

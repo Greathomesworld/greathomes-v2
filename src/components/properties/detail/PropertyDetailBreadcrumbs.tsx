@@ -2,6 +2,7 @@ import React from 'react';
 import Link from 'next/link';
 import { Home, ChevronRight } from 'lucide-react';
 import { PropertyDetailViewModel } from '@/src/domain/projects/viewModels/listingDetailViewModel';
+import { buildPublicBreadcrumbLeafLabel } from '@/src/domain/projects/formatters/publicPropertyFormatters';
 import { SaveButton } from '@/src/components/customer/SaveButton';
 import { PropertyDetailShareButton } from './PropertyDetailShareButton';
 
@@ -13,9 +14,7 @@ export function PropertyDetailBreadcrumbs({ listing }: PropertyDetailBreadcrumbs
   const isResale = listing.mode === 'RESALE';
   const indexHref = isResale ? '/buy' : '/rent';
   const indexLabel = isResale ? 'Buy' : 'Rent';
-  const currentLeafLabel = isResale
-    ? `${listing.configuration} Resale`
-    : `${listing.configuration} For Rent`;
+  const currentLeafLabel = buildPublicBreadcrumbLeafLabel(listing);
 
   return (
     <nav
@@ -65,13 +64,13 @@ export function PropertyDetailBreadcrumbs({ listing }: PropertyDetailBreadcrumbs
 
           {listing.project && (
             <>
-              <li>
+              <li className="hidden sm:list-item">
                 <ChevronRight className="w-3.5 h-3.5 text-[#111111]/30" />
               </li>
-              <li>
+              <li className="hidden sm:list-item">
                 <Link
                   href={listing.project.url}
-                  className="hover:text-[#111111] transition-colors truncate max-w-[150px] sm:max-w-[220px]"
+                  className="hover:text-[#111111] transition-colors truncate max-w-[180px] md:max-w-[220px] block"
                 >
                   {listing.project.name}
                 </Link>
@@ -85,23 +84,24 @@ export function PropertyDetailBreadcrumbs({ listing }: PropertyDetailBreadcrumbs
 
           <li
             aria-current="page"
-            className="text-[#111111] font-display font-semibold truncate max-w-[180px] sm:max-w-xs"
+            className="text-[#111111] font-display font-semibold truncate max-w-[135px] sm:max-w-xs"
           >
             {currentLeafLabel}
           </li>
         </ol>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <SaveButton
             resourceType={isResale ? 'RESALE_LISTING' : 'RENTAL_LISTING'}
             resourceId={listing.id}
             showLabel
-            className="!rounded-lg !px-3 !py-1.5 !text-xs !font-display !font-semibold !shadow-2xs"
+            className="!rounded-lg !min-h-[38px] !px-2.5 sm:!px-3 !py-1.5 !text-xs !font-display !font-semibold !shadow-2xs"
           />
           <PropertyDetailShareButton
             title={listing.title}
             canonicalPath={listing.canonicalUrl}
             showLabel
+            className="min-h-[38px]"
           />
         </div>
       </div>

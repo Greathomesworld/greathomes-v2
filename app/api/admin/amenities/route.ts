@@ -2,11 +2,21 @@ import { NextRequest, NextResponse } from 'next/server';
 import { amenityRepository } from '@/src/infrastructure/repositories/projectProvider';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import {
+  CANONICAL_AMENITY_CATEGORIES,
+  isApprovedAmenityIconKey,
+  isValidAmenityCategory,
+  normalizeAmenitySlug,
+} from '@/src/domain/amenities/amenityTaxonomy';
+import { isRoleAllowedForAmenityBulkImport } from '@/src/domain/amenities/amenityBulkImport';
+
+export const dynamic = 'force-dynamic';
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' };
 
 export async function GET(request: NextRequest) {
   try {
     await ensureSeedData();
-    const auth = await verifyStaffCapability(request, 'MANAGE_PROJECTS');
+    const auth = await verifyStaffCapability(request, 'amenity.read');
     if (!auth.authorized) {
       return NextResponse.json(
         { error: 'FORBIDDEN', message: auth.error || 'Unauthorized' },
@@ -15,27 +25,48 @@ export async function GET(request: NextRequest) {
     }
 
     const amenities = await amenityRepository.findAll();
-    const enriched = await Promise.all(
-      amenities.map(async (a) => {
-        const associationCount = await amenityRepository.countProjectAssociations(a.id);
-        return {
-          ...a,
-          associationCount,
-        };
-      })
+    const countsById = await amenityRepository.getAssociationCountsByAmenityIds(
+      amenities.map((a) => a.id)
     );
 
-    return NextResponse.json({ data: enriched });
-  } catch (error: any) {
+    const enriched = amenities.map((a) => {
+      const counts = countsById.get(a.id) ?? {
+        projectCount: 0,
+        resaleCount: 0,
+        rentalCount: 0,
+        totalCount: 0,
+      };
+      return {
+        ...a,
+        projectAssociationCount: counts.projectCount,
+        resaleAssociationCount: counts.resaleCount,
+        rentalAssociationCount: counts.rentalCount,
+        totalAssociationCount: counts.totalCount,
+        associationCount: counts.totalCount,
+      };
+    });
+
+    const canBulkImport = isRoleAllowedForAmenityBulkImport(auth.role);
+
     return NextResponse.json(
-      { error: error.message || 'Failed to fetch amenities' },
-      { status: 500 }
+      {
+        data: enriched,
+        meta: {
+          total: enriched.length,
+          actorRole: auth.role || null,
+          canBulkImport,
+        },
+      },
+      { headers: NO_STORE_HEADERS }
     );
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to fetch amenities';
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 
 export async function POST(request: NextRequest) {
-  const auth = await verifyStaffCapability(request, 'MANAGE_PROJECTS');
+  const auth = await verifyStaffCapability(request, 'amenity.create');
   if (!auth.authorized) {
     return NextResponse.json(
       { error: 'FORBIDDEN', message: auth.error || 'Unauthorized' },
@@ -46,7 +77,7 @@ export async function POST(request: NextRequest) {
   try {
     await ensureSeedData();
     const body = await request.json();
-    const { name, slug: customSlug, category, icon } = body;
+    const { name, slug: customSlug, category, icon } = body ?? {};
 
     if (!name || typeof name !== 'string' || !name.trim()) {
       return NextResponse.json(
@@ -55,11 +86,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const generatedSlug = (customSlug || name)
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '');
+    const generatedSlug = normalizeAmenitySlug(
+      typeof customSlug === 'string' && customSlug.trim() ? customSlug : name
+    );
 
     if (!generatedSlug) {
       return NextResponse.json(
@@ -76,22 +105,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const validCategories = [
-      'OUTDOOR',
-      'INDOOR',
-      'CLUBHOUSE',
-      'COMMUNITY',
-      'FITNESS',
-      'WELLNESS',
-      'SECURITY',
-      'ECO',
-      'GENERAL',
-    ];
-
-    const finalCategory = (category || 'GENERAL').toUpperCase();
-    if (!validCategories.includes(finalCategory)) {
+    const finalCategory = (typeof category === 'string' && category.trim() ? category : 'GENERAL')
+      .trim()
+      .toUpperCase();
+    if (!isValidAmenityCategory(finalCategory)) {
       return NextResponse.json(
-        { error: `Invalid category "${category}". Allowed categories: ${validCategories.join(', ')}` },
+        {
+          error: `Invalid category "${category}". Allowed categories: ${CANONICAL_AMENITY_CATEGORIES.join(', ')}`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const rawIcon = typeof icon === 'string' && icon.trim() ? icon.trim().toLowerCase() : 'check-circle-2';
+    if (!isApprovedAmenityIconKey(rawIcon)) {
+      return NextResponse.json(
+        {
+          error: `Invalid icon key "${icon}". Select a verified icon key from the Great Homes icon registry.`,
+        },
         { status: 400 }
       );
     }
@@ -100,17 +131,25 @@ export async function POST(request: NextRequest) {
       name: name.trim(),
       slug: generatedSlug,
       category: finalCategory,
-      icon: icon ? icon.trim() : 'check-circle2',
+      icon: rawIcon,
     });
 
     return NextResponse.json(
-      { data: { ...created, associationCount: 0 }, message: 'Master amenity created successfully.' },
+      {
+        data: {
+          ...created,
+          projectAssociationCount: 0,
+          resaleAssociationCount: 0,
+          rentalAssociationCount: 0,
+          totalAssociationCount: 0,
+          associationCount: 0,
+        },
+        message: 'Master amenity created successfully.',
+      },
       { status: 201 }
     );
-  } catch (error: any) {
-    return NextResponse.json(
-      { error: error.message || 'Failed to create amenity' },
-      { status: 500 }
-    );
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to create amenity';
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

@@ -55,31 +55,31 @@ export async function GET(
   const locationVm = buildProjectLocationViewModel(project.location, null, project);
 
   if (
-    !locationVm.hasVerifiedProjectCoordinates ||
-    locationVm.locationStatus !== 'VERIFIED_PROJECT_LOCATION' ||
+    locationVm.locationStatus === 'LOCATION_UNAVAILABLE' ||
     locationVm.latitude === null ||
     locationVm.longitude === null
   ) {
-    const isApproximate = locationVm.locationStatus === 'APPROXIMATE_LOCATION';
     return withCorrelationHeaders(
       NextResponse.json({
         success: true,
         hasCoordinates: false,
         hasVerifiedProjectCoordinates: false,
-        isApproximateLocation: isApproximate,
-        locationStatus: locationVm.locationStatus,
-        coordinateSource: locationVm.coordinateSource,
+        canComputeExactProjectDistance: false,
+        isApproximateLocation: false,
+        discoveryMode: 'UNAVAILABLE',
+        locationStatus: 'LOCATION_UNAVAILABLE',
+        coordinateSource: 'NONE',
+        routingProvider: 'NONE',
         projectName: project.name,
         projectLocation: {
           name: locationVm.name,
-          latitude: locationVm.latitude,
-          longitude: locationVm.longitude,
-          coordinateSource: locationVm.coordinateSource,
-          locationStatus: locationVm.locationStatus,
+          latitude: null,
+          longitude: null,
+          coordinateSource: 'NONE',
+          locationStatus: 'LOCATION_UNAVAILABLE',
         },
-        message: isApproximate
-          ? `Only approximate locality coordinates (${locationVm.name}) are available. Exact project-site coordinates are pending verification.`
-          : 'Project location coordinates are pending verification.',
+        message: 'Project location coordinates are unavailable.',
+        disclosureMessage: 'Project location coordinates are unavailable.',
         count: 0,
         data: [],
       }),
@@ -92,13 +92,16 @@ export async function GET(
   const radiusStr = searchParams.get('radius');
   const limitStr = searchParams.get('limit');
 
-  const rawRadius = radiusStr ? parseFloat(radiusStr) : 15;
-  const radiusKm = Math.min(25, Math.max(0.5, isNaN(rawRadius) ? 15 : rawRadius));
+  const rawRadius = radiusStr ? parseFloat(radiusStr) : 35;
+  const radiusKm = Math.min(35, Math.max(0.5, isNaN(rawRadius) ? 35 : rawRadius));
 
-  const rawLimit = limitStr ? parseInt(limitStr, 10) : 20;
-  const limit = Math.min(50, Math.max(1, isNaN(rawLimit) ? 20 : rawLimit));
+  const rawLimit = limitStr ? parseInt(limitStr, 10) : 18;
+  const limit = Math.min(30, Math.max(1, isNaN(rawLimit) ? 18 : rawLimit));
 
   const category = categoryStr ? (categoryStr.toUpperCase() as PlaceCategory) : undefined;
+  const isVerifiedOrigin =
+    locationVm.hasVerifiedProjectCoordinates &&
+    locationVm.locationStatus === 'VERIFIED_PROJECT_LOCATION';
 
   const connectivity = await nearbyPlaceService.getProjectNearbyConnectivity(
     {
@@ -118,35 +121,38 @@ export async function GET(
       radiusKm,
       limit,
       category,
-      maxRoutedPlaces: 9,
-      allowRoadRouting: true,
-      overallDeadlineMs: 2500,
+      useMatrixApi: isVerifiedOrigin,
+      allowRoadRouting: isVerifiedOrigin,
+      overallDeadlineMs: 3000,
     }
   );
 
-  return withCorrelationHeaders(
-    NextResponse.json({
-      success: true,
-      hasCoordinates: true,
-      hasVerifiedProjectCoordinates: true,
-      isApproximateLocation: false,
-      locationStatus: locationVm.locationStatus,
+  const response = NextResponse.json({
+    success: true,
+    hasCoordinates: locationVm.hasValidCoordinates,
+    hasVerifiedProjectCoordinates: isVerifiedOrigin,
+    canComputeExactProjectDistance: connectivity.canComputeExactProjectDistance,
+    isApproximateLocation: !isVerifiedOrigin,
+    discoveryMode: connectivity.discoveryMode,
+    locationStatus: locationVm.locationStatus,
+    coordinateSource: locationVm.coordinateSource,
+    routingProvider: connectivity.routingProvider,
+    attribution: connectivity.attribution,
+    disclosureMessage: connectivity.disclosureMessage,
+    message: connectivity.disclosureMessage,
+    projectName: project.name,
+    projectLocation: {
+      name: locationVm.name,
+      latitude: locationVm.latitude,
+      longitude: locationVm.longitude,
       coordinateSource: locationVm.coordinateSource,
-      routingProvider: connectivity.routingProvider,
-      attribution: connectivity.attribution,
-      disclosureMessage: connectivity.disclosureMessage,
-      projectName: project.name,
-      projectLocation: {
-        name: locationVm.name,
-        latitude: locationVm.latitude,
-        longitude: locationVm.longitude,
-        coordinateSource: locationVm.coordinateSource,
-        locationStatus: locationVm.locationStatus,
-      },
-      count: connectivity.places.length,
-      data: connectivity.places,
-    }),
-    ctx.requestId
-  );
+      locationStatus: locationVm.locationStatus,
+    },
+    count: connectivity.places.length,
+    data: connectivity.places,
+  });
+
+  response.headers.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+  return withCorrelationHeaders(response, ctx.requestId);
 }
 

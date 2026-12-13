@@ -11,6 +11,7 @@ import {
   LocationBreadcrumbDto,
 } from '../marketIntelligence/dto/locationIntelligenceDto';
 import { MarketFreshnessInfo } from '../marketIntelligence/entities';
+import { PlaceCoordinatePrecisionStatus } from '../places/entities';
 
 export type PriceBasisType = 'CARPET_AREA' | 'BUILT_UP_AREA' | 'SUPER_BUILT_UP_AREA';
 
@@ -83,6 +84,7 @@ export interface ConnectivityRow {
   categoryDisplay: string;
   closestPlaceName: Record<string, string | null>;
   closestDistanceKm: Record<string, number | null>;
+  closestPrecisionStatus?: Record<string, PlaceCoordinatePrecisionStatus | null>;
   placeCount: Record<string, number>;
 }
 

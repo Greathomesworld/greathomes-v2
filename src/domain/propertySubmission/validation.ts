@@ -1,8 +1,39 @@
 import { z } from 'zod';
+import {
+  ALLOWED_TYPOLOGIES_BY_PROPERTY_TYPE,
+  isPlotAreaAllowedForClassification,
+  isTypologyAllowedForPropertyType,
+  isValidUuid,
+} from '../properties/canonicalContract.ts';
+import { isCornerPlotEligibleForDb } from '../properties/structuralSpecsValidation.ts';
+import {
+  CONFIGURATION_TYPOLOGIES,
+  isValidHalfBedroomIncrement,
+  mapProjectPropertyTypeToDefaultTypology,
+  parseConfigurationTypology,
+} from '../projects/typology.ts';
+import type { PropertyType } from '../projects/entities/resaleEntities.ts';
+import {
+  CANONICAL_FURNISHING_CONDITIONS,
+  CANONICAL_FURNISHING_UNITS,
+} from '../furnishings/furnishingTaxonomy.ts';
+import {
+  AUTHORITATIVE_MASTER_AMENITIES,
+  getApplicablePropertyTypesForAmenitySlug,
+} from '../amenities/masterAmenityCatalogue';
+
 
 export const listingTypeSchema = z.enum(['RESALE', 'RENTAL']);
 export const listingSourceSchema = z.enum(['OWNER', 'PARTNER']);
-export const propertyTypeSchema = z.enum(['APARTMENT', 'INDEPENDENT_HOUSE', 'PLOT']);
+export const propertyTypeSchema = z.enum([
+  'APARTMENT',
+  'FLAT',
+  'VILLA',
+  'INDEPENDENT_HOUSE',
+  'DUPLEX',
+  'PENTHOUSE',
+  'PLOT',
+]);
 export const submissionStatusSchema = z.enum([
   'DRAFT',
   'SUBMITTED',
@@ -257,96 +288,92 @@ export interface CanonicalAmenityDefinition {
   applicablePropertyTypes: readonly SubmissionPropertyType[];
 }
 
-export const CANONICAL_RESIDENTIAL_AMENITIES: readonly CanonicalAmenityDefinition[] = [
-  {
-    slug: 'fitness-center',
-    name: 'Fitness Center / Gymnasium',
-    category: 'FITNESS',
-    icon: 'dumbbell',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE'],
-  },
-  {
-    slug: 'swimming-pool',
-    name: 'Swimming Pool',
-    category: 'WELLNESS',
-    icon: 'waves',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE'],
-  },
-  {
-    slug: 'clubhouse',
-    name: 'Clubhouse',
-    category: 'COMMUNITY',
-    icon: 'building',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE', 'PLOT'],
-  },
-  {
-    slug: 'landscaped-gardens',
-    name: 'Landscaped Gardens',
-    category: 'OUTDOOR',
-    icon: 'trees',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE', 'PLOT'],
-  },
+const ALL_BUILT_RESIDENTIAL_TYPES: readonly SubmissionPropertyType[] = [
+  'APARTMENT',
+  'FLAT',
+  'VILLA',
+  'INDEPENDENT_HOUSE',
+  'DUPLEX',
+  'PENTHOUSE',
+];
+
+const ALL_RESIDENTIAL_PROPERTY_TYPES: readonly SubmissionPropertyType[] = [
+  'APARTMENT',
+  'FLAT',
+  'VILLA',
+  'INDEPENDENT_HOUSE',
+  'DUPLEX',
+  'PENTHOUSE',
+  'PLOT',
+];
+
+const VERTICAL_RESIDENTIAL_TYPES: readonly SubmissionPropertyType[] = [
+  'APARTMENT',
+  'FLAT',
+  'PENTHOUSE',
+  'DUPLEX',
+];
+
+export const CANONICAL_RESIDENTIAL_AMENITIES: readonly CanonicalAmenityDefinition[] =
+  AUTHORITATIVE_MASTER_AMENITIES.map((item) => ({
+    slug: item.slug,
+    name: item.name,
+    category: item.category,
+    icon: item.icon,
+    applicablePropertyTypes: getApplicablePropertyTypesForAmenitySlug(
+      item.slug
+    ) as readonly SubmissionPropertyType[],
+  }));
+
+export const LEGACY_CANONICAL_AMENITY_ALIASES: readonly CanonicalAmenityDefinition[] = [
   {
     slug: 'power-backup',
     name: '24x7 Power Backup',
     category: 'GENERAL',
     icon: 'zap',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE'],
+    applicablePropertyTypes: ALL_BUILT_RESIDENTIAL_TYPES,
   },
   {
     slug: 'security-cctv',
     name: '24x7 Security & CCTV',
     category: 'SECURITY',
     icon: 'shield-check',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE', 'PLOT'],
+    applicablePropertyTypes: ALL_RESIDENTIAL_PROPERTY_TYPES,
   },
   {
     slug: 'lift-elevator',
     name: 'Elevator / Lift',
     category: 'INDOOR',
     icon: 'arrow-up-down',
-    applicablePropertyTypes: ['APARTMENT'],
+    applicablePropertyTypes: VERTICAL_RESIDENTIAL_TYPES,
   },
   {
     slug: 'intercom',
     name: 'Intercom Facility',
     category: 'SECURITY',
     icon: 'phone',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE'],
-  },
-  {
-    slug: 'visitor-parking',
-    name: 'Visitor Parking',
-    category: 'GENERAL',
-    icon: 'car',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE', 'PLOT'],
+    applicablePropertyTypes: ALL_BUILT_RESIDENTIAL_TYPES,
   },
   {
     slug: 'children-play-area',
     name: "Children's Play Area",
     category: 'OUTDOOR',
     icon: 'sparkles',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE', 'PLOT'],
-  },
-  {
-    slug: 'rainwater-harvesting',
-    name: 'Rainwater Harvesting',
-    category: 'ECO',
-    icon: 'droplets',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE', 'PLOT'],
+    applicablePropertyTypes: ALL_RESIDENTIAL_PROPERTY_TYPES,
   },
   {
     slug: 'fire-safety',
     name: 'Fire Safety Systems',
     category: 'SECURITY',
     icon: 'flame',
-    applicablePropertyTypes: ['APARTMENT', 'INDEPENDENT_HOUSE'],
+    applicablePropertyTypes: ALL_BUILT_RESIDENTIAL_TYPES,
   },
 ] as const;
 
-export const CANONICAL_AMENITY_SLUG_SET = new Set<string>(
-  CANONICAL_RESIDENTIAL_AMENITIES.map((a) => a.slug)
-);
+export const CANONICAL_AMENITY_SLUG_SET = new Set<string>([
+  ...CANONICAL_RESIDENTIAL_AMENITIES.map((a) => a.slug),
+  ...LEGACY_CANONICAL_AMENITY_ALIASES.map((a) => a.slug),
+]);
 
 export function getCanonicalAmenitiesForPropertyType(
   propertyType?: SubmissionPropertyType | null
@@ -356,6 +383,23 @@ export function getCanonicalAmenitiesForPropertyType(
     a.applicablePropertyTypes.includes(propertyType)
   );
 }
+
+export function isCanonicalAmenityApplicableForPropertyType(
+  slug: string,
+  propertyType?: SubmissionPropertyType | null
+): boolean {
+  if (!propertyType) return CANONICAL_AMENITY_SLUG_SET.has(slug);
+  const masterMatch = CANONICAL_RESIDENTIAL_AMENITIES.find((a) => a.slug === slug);
+  if (masterMatch) {
+    return masterMatch.applicablePropertyTypes.includes(propertyType);
+  }
+  const legacyMatch = LEGACY_CANONICAL_AMENITY_ALIASES.find((a) => a.slug === slug);
+  if (legacyMatch) {
+    return legacyMatch.applicablePropertyTypes.includes(propertyType);
+  }
+  return false;
+}
+
 
 const ISO_DATE_STRING_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -381,10 +425,20 @@ export const noticePeriodSchema = z.enum(NOTICE_PERIOD_OPTIONS, {
   error: `Notice period must be one of: ${NOTICE_PERIOD_OPTIONS.join(', ')}.`,
 });
 
+const optionalLocationIdUuidSchema = z
+  .string()
+  .trim()
+  .refine((val): boolean => val === '' || Boolean(isValidUuid(val, false)), {
+    message: 'locationId must be a valid UUID (INVALID_LOCATION_ID_FORMAT).',
+  })
+  .transform((val): string | null => (val === '' ? null : String(val)))
+  .optional()
+  .nullable();
+
 export const locationPayloadSchema = z.object({
   city: z.string().min(1, 'City is required').default('Kolkata'),
   locality: z.string().min(1, 'Locality is required'),
-  locationId: z.string().optional().nullable(),
+  locationId: optionalLocationIdUuidSchema,
   address: z.string().min(1, 'Address is required'),
   projectId: z.string().uuid().optional().nullable(),
   projectName: z.string().optional().nullable(),
@@ -460,98 +514,167 @@ export function validateAreaHierarchy(details?: {
   };
 }
 
-export const propertyDetailsPayloadSchema = z
+export const submissionFurnishingItemSchema = z
   .object({
-    configuration: z.string().optional().nullable(),
-    bedroomCount: z.number().int().min(0).max(10).optional().nullable(),
-    bathroomCount: z.number().int().min(0).max(10).optional().nullable(),
-    balconies: z
+    furnishingItemId: z.string().trim().min(1).max(120).optional().nullable(),
+    slug: z.string().trim().min(1).max(120).optional().nullable(),
+    name: z.string().trim().min(1).max(160).optional().nullable(),
+    quantity: z
       .number()
-      .int('Balconies must be a whole number.')
-      .min(0, 'Balconies cannot be negative.')
-      .max(10, 'Balconies cannot exceed 10.')
+      .positive('Furnishing item quantity must be positive.')
+      .max(999999.99, 'Furnishing item quantity exceeds maximum limit.')
       .optional()
       .nullable(),
-    coveredParking: z
-      .number()
-      .int('Covered parking count must be a whole number.')
-      .min(0, 'Covered parking count cannot be negative.')
-      .max(10, 'Covered parking count cannot exceed 10.')
-      .optional()
-      .nullable(),
-    openParking: z
-      .number()
-      .int('Open parking count must be a whole number.')
-      .min(0, 'Open parking count cannot be negative.')
-      .max(10, 'Open parking count cannot exceed 10.')
-      .optional()
-      .nullable(),
-    propertyAgeYears: z
-      .number()
-      .int('Property age must be a whole number of years.')
-      .min(0, 'Property age cannot be negative.')
-      .max(100, 'Property age cannot exceed 100 years.')
-      .optional()
-      .nullable(),
-    carpetArea: z.number().positive('Carpet area must be positive').max(100000).optional().nullable(),
-    builtUpArea: z.number().positive('Built-up area must be positive').max(100000).optional().nullable(),
-    superBuiltUpArea: z
-      .number()
-      .positive('Super built-up area must be positive')
-      .max(100000)
-      .optional()
-      .nullable(),
-    plotArea: z.number().positive('Plot area must be positive').max(500000).optional().nullable(),
-    askingPrice: z.number().positive('Asking price must be positive').optional().nullable(),
-    monthlyRent: z.number().positive('Monthly rent must be positive').optional().nullable(),
-    securityDeposit: z.number().nonnegative().optional().nullable(),
-    maintenance: z.number().nonnegative().optional().nullable(),
-    furnishing: z.string().optional().nullable(),
-    facing: z.string().optional().nullable(),
-    floorCategory: z.string().optional().nullable(),
-    totalFloors: z.number().int().min(1).max(120).optional().nullable(),
-    possession: z.string().optional().nullable(),
-    possessionDate: isoDateFieldSchema.optional().nullable(),
-    availabilityDate: isoDateFieldSchema.optional().nullable(),
-    leaseDuration: leaseDurationSchema.optional().nullable(),
-    noticePeriod: noticePeriodSchema.optional().nullable(),
-    amenities: z
-      .array(z.string().trim().min(1, 'Amenity identifier cannot be empty.'))
-      .max(30, 'Too many amenities selected.')
-      .optional()
-      .nullable(),
-    description: z.string().max(2000).optional().nullable(),
+    unit: z.enum(CANONICAL_FURNISHING_UNITS).optional().nullable(),
+    brand: z.string().trim().max(160).optional().nullable(),
+    condition: z.enum(CANONICAL_FURNISHING_CONDITIONS).optional().nullable(),
+    specification: z.string().trim().max(500).optional().nullable(),
+    internalNotes: z.string().trim().max(2000).optional().nullable(),
+    sortOrder: z.number().int().min(0).max(1_000_000).optional().nullable(),
   })
-  .superRefine((details, ctx) => {
-    const areaCheck = validateAreaHierarchy(details);
-    if (!areaCheck.valid) {
-      if (areaCheck.fieldErrors['details.builtUpArea']) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['builtUpArea'],
-          message: areaCheck.fieldErrors['details.builtUpArea'],
-        });
-      }
-      if (areaCheck.fieldErrors['details.superBuiltUpArea']) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['superBuiltUpArea'],
-          message: areaCheck.fieldErrors['details.superBuiltUpArea'],
-        });
-      }
-      if (
-        !areaCheck.fieldErrors['details.builtUpArea'] &&
-        !areaCheck.fieldErrors['details.superBuiltUpArea'] &&
-        areaCheck.errors[0]
-      ) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['carpetArea'],
-          message: areaCheck.errors[0],
-        });
-      }
+  .refine(
+    (item) =>
+      Boolean(
+        (item.furnishingItemId && item.furnishingItemId.trim()) ||
+          (item.slug && item.slug.trim()) ||
+          (item.name && item.name.trim())
+      ),
+    {
+      message: 'Each furnishing item must reference a canonical furnishingItemId, slug, or name.',
     }
-  });
+  );
+
+export type SubmissionFurnishingItem = z.infer<typeof submissionFurnishingItemSchema>;
+
+const propertyDetailsBaseObjectSchema = z.object({
+  typology: z.enum(CONFIGURATION_TYPOLOGIES).optional().nullable(),
+  configuration: z
+    .string()
+    .trim()
+    .max(80, 'Configuration name cannot exceed 80 characters.')
+    .optional()
+    .nullable(),
+  bedroomCount: z
+    .number()
+    .min(1, 'Bedroom count must be at least 1.')
+    .max(10, 'Customer bedroom count cannot exceed 10.')
+    .refine((v) => isValidHalfBedroomIncrement(v), {
+      message: 'Bedroom count must be in 0.5 increments (e.g., 1, 1.5, 2, 2.5, 3).',
+    })
+    .optional()
+    .nullable(),
+  bathroomCount: z
+    .number()
+    .int('Bathroom count must be a whole number.')
+    .min(1, 'Bathroom count must be at least 1.')
+    .max(10, 'Customer bathroom count cannot exceed 10.')
+    .optional()
+    .nullable(),
+  balconies: z
+    .number()
+    .int('Balconies must be a whole number.')
+    .min(0, 'Balconies cannot be negative.')
+    .max(10, 'Balconies cannot exceed 10.')
+    .optional()
+    .nullable(),
+  coveredParking: z
+    .number()
+    .int('Covered parking count must be a whole number.')
+    .min(0, 'Covered parking count cannot be negative.')
+    .max(10, 'Covered parking count cannot exceed 10.')
+    .optional()
+    .nullable(),
+  openParking: z
+    .number()
+    .int('Open parking count must be a whole number.')
+    .min(0, 'Open parking count cannot be negative.')
+    .max(10, 'Open parking count cannot exceed 10.')
+    .optional()
+    .nullable(),
+  propertyAgeYears: z
+    .number()
+    .int('Property age must be a whole number of years.')
+    .min(0, 'Property age cannot be negative.')
+    .max(100, 'Property age cannot exceed 100 years.')
+    .optional()
+    .nullable(),
+  carpetArea: z.number().positive('Carpet area must be positive').max(100000).optional().nullable(),
+  builtUpArea: z.number().positive('Built-up area must be positive').max(100000).optional().nullable(),
+  superBuiltUpArea: z
+    .number()
+    .positive('Super built-up area must be positive')
+    .max(100000)
+    .optional()
+    .nullable(),
+  plotArea: z.number().positive('Plot area must be positive').max(500000).optional().nullable(),
+  askingPrice: z.number().positive('Asking price must be positive').optional().nullable(),
+  monthlyRent: z.number().positive('Monthly rent must be positive').optional().nullable(),
+  securityDeposit: z.number().nonnegative().optional().nullable(),
+  maintenance: z.number().nonnegative().optional().nullable(),
+  furnishing: z.string().optional().nullable(),
+  facing: z.string().optional().nullable(),
+  isCornerPlot: z.boolean().optional().nullable(),
+  floorCategory: z.string().optional().nullable(),
+  totalFloors: z.number().int().min(1).max(120).optional().nullable(),
+  possession: z.string().optional().nullable(),
+  possessionDate: isoDateFieldSchema.optional().nullable(),
+  availabilityDate: isoDateFieldSchema.optional().nullable(),
+  leaseDuration: leaseDurationSchema.optional().nullable(),
+  noticePeriod: noticePeriodSchema.optional().nullable(),
+  amenities: z
+    .array(z.string().trim().min(1, 'Amenity identifier cannot be empty.'))
+    .max(250, 'Too many amenities selected.')
+    .optional()
+    .nullable(),
+  furnishings: z
+    .array(submissionFurnishingItemSchema)
+    .max(60, 'Too many furnishing items selected.')
+    .optional()
+    .nullable(),
+  description: z.string().max(2000).optional().nullable(),
+});
+
+function refineDetailsAreaHierarchy(
+  details: {
+    carpetArea?: number | null;
+    builtUpArea?: number | null;
+    superBuiltUpArea?: number | null;
+  },
+  ctx: z.RefinementCtx
+): void {
+  const areaCheck = validateAreaHierarchy(details);
+  if (!areaCheck.valid) {
+    if (areaCheck.fieldErrors['details.builtUpArea']) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['builtUpArea'],
+        message: areaCheck.fieldErrors['details.builtUpArea'],
+      });
+    }
+    if (areaCheck.fieldErrors['details.superBuiltUpArea']) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['superBuiltUpArea'],
+        message: areaCheck.fieldErrors['details.superBuiltUpArea'],
+      });
+    }
+    if (
+      !areaCheck.fieldErrors['details.builtUpArea'] &&
+      !areaCheck.fieldErrors['details.superBuiltUpArea'] &&
+      areaCheck.errors[0]
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['carpetArea'],
+        message: areaCheck.errors[0],
+      });
+    }
+  }
+}
+
+export const propertyDetailsPayloadSchema = propertyDetailsBaseObjectSchema.superRefine(
+  refineDetailsAreaHierarchy
+);
 
 export const photoItemSchema = z
   .object({
@@ -710,7 +833,45 @@ export function validateConditionalPropertyRules(
       }
     }
 
-    // 3. Property-type conditional rules (PLOT vs APARTMENT / INDEPENDENT_HOUSE)
+    // 3. Property-type & typology conditional rules across all 7 canonical residential property types
+    const parsedTypology =
+      details.typology !== undefined && details.typology !== null && String(details.typology).trim() !== ''
+        ? parseConfigurationTypology(details.typology)
+        : null;
+
+    if (
+      details.typology !== undefined &&
+      details.typology !== null &&
+      String(details.typology).trim() !== '' &&
+      !parsedTypology
+    ) {
+      recordError(
+        'details.typology',
+        `Invalid typology '${String(details.typology)}'. Allowed values: ${CONFIGURATION_TYPOLOGIES.join(', ')}.`
+      );
+    }
+
+    const effectiveTypology =
+      parsedTypology ??
+      (propType ? mapProjectPropertyTypeToDefaultTypology(propType) : null);
+
+    if (propType && parsedTypology) {
+      const allowedTypologies = ALLOWED_TYPOLOGIES_BY_PROPERTY_TYPE[propType as PropertyType];
+      if (!isTypologyAllowedForPropertyType(propType as PropertyType, parsedTypology)) {
+        recordError(
+          'details.typology',
+          `Typology '${parsedTypology}' is not compatible with property type '${propType}'. Allowed typologies: ${allowedTypologies.join(', ')}.`
+        );
+      }
+    }
+
+    if (effectiveTypology === 'STUDIO' && details.bedroomCount !== undefined && details.bedroomCount !== null) {
+      recordError(
+        'details.bedroomCount',
+        'Studio homes do not have a separate bedroom count (leave bedroom count empty).'
+      );
+    }
+
     if (propType === 'PLOT') {
       if (details.bedroomCount !== undefined && details.bedroomCount !== null) {
         recordError(
@@ -745,6 +906,12 @@ export function validateConditionalPropertyRules(
           'Furnishing status is not applicable to residential plots.'
         );
       }
+      if (Array.isArray(details.furnishings) && details.furnishings.length > 0) {
+        recordError(
+          'details.furnishings',
+          'Furnishing items are not applicable to residential plots.'
+        );
+      }
       if (details.carpetArea !== undefined && details.carpetArea !== null) {
         recordError('details.carpetArea', 'Carpet area is not applicable to residential plots.');
       }
@@ -772,14 +939,38 @@ export function validateConditionalPropertyRules(
           'Building age is not applicable to residential plots.'
         );
       }
+    } else if (propType && effectiveTypology) {
+      if (
+        details.plotArea !== undefined &&
+        details.plotArea !== null &&
+        !isPlotAreaAllowedForClassification(propType as PropertyType, effectiveTypology)
+      ) {
+        recordError(
+          'details.plotArea',
+          `Plot area is not applicable to ${propType.toLowerCase().replace(/_/g, ' ')} listings (${effectiveTypology}).`
+        );
+      }
+      if (details.isCornerPlot === true && !isCornerPlotEligibleForDb(propType)) {
+        recordError(
+          'details.isCornerPlot',
+          `Corner plot flag is only applicable to residential plots, villas, and independent houses.`
+        );
+      }
+      if (
+        String(details.furnishing || '').trim().toUpperCase() === 'UNFURNISHED' &&
+        Array.isArray(details.furnishings) &&
+        details.furnishings.length > 0
+      ) {
+        recordError(
+          'details.furnishings',
+          'Furnishing inventory items cannot be selected when furnishing status is Unfurnished.'
+        );
+      }
     }
 
     // 4. Structured amenities validation (canonical identifiers only, no arbitrary free-text)
     if (Array.isArray(details.amenities) && details.amenities.length > 0) {
       const allowedSet = options?.allowedAmenityIdentifiers || CANONICAL_AMENITY_SLUG_SET;
-      const applicableForType = propType
-        ? new Set(getCanonicalAmenitiesForPropertyType(propType).map((a) => a.slug))
-        : null;
 
       for (const amenityIdentifier of details.amenities) {
         if (!allowedSet.has(amenityIdentifier)) {
@@ -790,9 +981,9 @@ export function validateConditionalPropertyRules(
           break;
         }
         if (
-          applicableForType &&
+          propType &&
           CANONICAL_AMENITY_SLUG_SET.has(amenityIdentifier) &&
-          !applicableForType.has(amenityIdentifier)
+          !isCanonicalAmenityApplicableForPropertyType(amenityIdentifier, propType)
         ) {
           recordError(
             'details.amenities',
@@ -829,7 +1020,7 @@ export type PropertySubmissionPayload = z.infer<typeof propertySubmissionPayload
 export const locationPatchSchema = z.object({
   city: z.string().optional(),
   locality: z.string().optional(),
-  locationId: z.string().optional().nullable(),
+  locationId: optionalLocationIdUuidSchema,
   address: z.string().optional(),
   projectId: z.string().uuid().optional().nullable(),
   projectName: z.string().optional().nullable(),
@@ -923,6 +1114,34 @@ export function mergeSubmissionPayloads(
     const hasExplicitPatchKey = (key: string) =>
       Boolean(patchDetails && Object.prototype.hasOwnProperty.call(patchDetails, key));
 
+    // Reset stale typology if propertyType changed to an incompatible type and patch did not explicitly supply typology
+    if (
+      effectivePropertyType &&
+      mergedDetails.typology &&
+      !hasExplicitPatchKey('typology')
+    ) {
+      const parsedExistingTypology = parseConfigurationTypology(mergedDetails.typology);
+      if (
+        !parsedExistingTypology ||
+        !isTypologyAllowedForPropertyType(
+          effectivePropertyType as PropertyType,
+          parsedExistingTypology
+        )
+      ) {
+        delete mergedDetails.typology;
+      }
+    }
+
+    const effectiveTypology =
+      parseConfigurationTypology(mergedDetails.typology) ??
+      (effectivePropertyType
+        ? mapProjectPropertyTypeToDefaultTypology(effectivePropertyType)
+        : null);
+
+    if (effectiveTypology === 'STUDIO' && !hasExplicitPatchKey('bedroomCount')) {
+      delete mergedDetails.bedroomCount;
+    }
+
     if (effectivePropertyType === 'PLOT') {
       const plotIncompatibleKeys = [
         'bedroomCount',
@@ -931,6 +1150,7 @@ export function mergeSubmissionPayloads(
         'floorCategory',
         'totalFloors',
         'furnishing',
+        'furnishings',
         'carpetArea',
         'builtUpArea',
         'superBuiltUpArea',
@@ -943,16 +1163,46 @@ export function mergeSubmissionPayloads(
           delete mergedDetails[key];
         }
       }
-    } else if (effectivePropertyType === 'INDEPENDENT_HOUSE') {
+    } else if (effectivePropertyType === 'INDEPENDENT_HOUSE' || effectivePropertyType === 'VILLA') {
       if (!hasExplicitPatchKey('floorCategory')) {
         delete mergedDetails.floorCategory;
       }
+    } else if (
+      effectivePropertyType === 'APARTMENT' ||
+      effectivePropertyType === 'FLAT' ||
+      effectivePropertyType === 'PENTHOUSE'
+    ) {
+      if (!hasExplicitPatchKey('plotArea')) {
+        delete mergedDetails.plotArea;
+      }
+      if (!hasExplicitPatchKey('isCornerPlot')) {
+        delete mergedDetails.isCornerPlot;
+      }
+    } else if (effectivePropertyType === 'DUPLEX') {
+      if (
+        effectiveTypology &&
+        !isPlotAreaAllowedForClassification('DUPLEX', effectiveTypology) &&
+        !hasExplicitPatchKey('plotArea')
+      ) {
+        delete mergedDetails.plotArea;
+      }
+      if (!hasExplicitPatchKey('isCornerPlot')) {
+        delete mergedDetails.isCornerPlot;
+      }
+    }
+
+    if (
+      String(mergedDetails.furnishing || '').trim().toUpperCase() === 'UNFURNISHED' &&
+      !hasExplicitPatchKey('furnishings')
+    ) {
+      mergedDetails.furnishings = [];
     }
 
     if (effectiveListingType === 'RESALE') {
       for (const key of [
         'monthlyRent',
         'securityDeposit',
+        'maintenance',
         'leaseDuration',
         'noticePeriod',
         'availabilityDate',
@@ -1007,7 +1257,9 @@ export function validateWizardStep(
       errors.push('Please select a valid listing purpose (Resale or Rental).');
     }
     if (!propertyTypeSchema.safeParse(payload.propertyType).success) {
-      errors.push('Please select a valid property type (Apartment, Independent House, or Plot).');
+      errors.push(
+        'Please select a valid residential property type (Apartment, Flat, Villa, Independent House, Duplex, Penthouse, or Residential Plot).'
+      );
     }
     if (!listingSourceSchema.safeParse(payload.listingSource).success) {
       errors.push('Please select a valid submission source (Owner or Partner).');
@@ -1062,24 +1314,29 @@ export function validateWizardStep(
     }
 
     if (propType === 'PLOT') {
-      const area = Number(details.plotArea || details.carpetArea || 0);
+      const area = Number(details.plotArea ?? 0);
       if (!Number.isFinite(area) || area <= 0) {
         const msg = 'Plot area (sq. ft.) must be a positive number.';
         errors.push(msg);
         fieldErrors['details.plotArea'] = msg;
       }
     } else {
-      const beds = Number(details.bedroomCount ?? 0);
-      if (!Number.isInteger(beds) || beds < 1) {
-        const msg = 'Bedroom count is required for apartments and independent houses.';
-        errors.push(msg);
-        fieldErrors['details.bedroomCount'] = msg;
+      const resolvedTypology =
+        parseConfigurationTypology(details.typology) ??
+        (propType ? mapProjectPropertyTypeToDefaultTypology(propType) : null);
+
+      if (resolvedTypology !== 'STUDIO') {
+        const beds = Number(details.bedroomCount ?? 0);
+        if (!Number.isFinite(beds) || beds < 1 || !isValidHalfBedroomIncrement(beds)) {
+          const msg =
+            'Bedroom count (BHK) is required in 0.5 increments (e.g., 1, 1.5, 2, 2.5, 3) for non-Studio homes.';
+          errors.push(msg);
+          fieldErrors['details.bedroomCount'] = msg;
+        }
       }
-      const area = Number(
-        details.carpetArea || details.builtUpArea || details.superBuiltUpArea || 0
-      );
-      if (!Number.isFinite(area) || area <= 0) {
-        const msg = 'Carpet area or built-up area (sq. ft.) must be a positive number.';
+      const carpetArea = Number(details.carpetArea ?? 0);
+      if (!Number.isFinite(carpetArea) || carpetArea <= 0) {
+        const msg = 'Carpet area (sq. ft.) is required and must be a positive number.';
         errors.push(msg);
         fieldErrors['details.carpetArea'] = msg;
       }
@@ -1294,13 +1551,36 @@ export function validateSubmissionForSubmit(
       };
     }
   } else {
-    const area = Number(details.carpetArea || details.builtUpArea || details.superBuiltUpArea || 0);
-    if (!Number.isFinite(area) || area <= 0) {
+    const resolvedTypology =
+      parseConfigurationTypology(details.typology) ??
+      mapProjectPropertyTypeToDefaultTypology(data.propertyType);
+
+    if (resolvedTypology !== 'STUDIO') {
+      const beds = Number(details.bedroomCount ?? 0);
+      if (!Number.isFinite(beds) || beds < 1 || !isValidHalfBedroomIncrement(beds)) {
+        return {
+          success: false,
+          errors: [
+            {
+              message:
+                'Bedroom count (BHK) is required in 0.5 increments for non-Studio residential properties.',
+            },
+          ],
+          fieldErrors: {
+            'details.bedroomCount':
+              'Bedroom count (BHK) is required in 0.5 increments for non-Studio residential properties.',
+          },
+        };
+      }
+    }
+
+    const carpetArea = Number(details.carpetArea ?? 0);
+    if (!Number.isFinite(carpetArea) || carpetArea <= 0) {
       return {
         success: false,
-        errors: [{ message: 'Carpet or built-up area is required for residential properties.' }],
+        errors: [{ message: 'Carpet area (sq. ft.) is required for residential properties.' }],
         fieldErrors: {
-          'details.carpetArea': 'Carpet or built-up area is required for residential properties.',
+          'details.carpetArea': 'Carpet area (sq. ft.) is required for residential properties.',
         },
       };
     }
@@ -1399,7 +1679,7 @@ export const verificationChecklistSchema = z.record(z.string(), z.boolean()).opt
 export const curatedLocationPatchSchema = z.object({
   city: z.string().trim().min(1).max(100).optional(),
   locality: z.string().trim().min(1).max(120).optional(),
-  locationId: z.string().optional().nullable(),
+  locationId: optionalLocationIdUuidSchema,
   projectId: z.string().uuid().optional().nullable(),
   projectName: z.string().trim().max(150).optional().nullable(),
   isCustomLocality: z.boolean().optional(),
@@ -1407,15 +1687,72 @@ export const curatedLocationPatchSchema = z.object({
   longitude: z.number().min(-180).max(180).optional().nullable(),
 });
 
-export const curatedDetailsPatchSchema = propertyDetailsPayloadSchema.extend({
-  title: z.string().trim().min(5).max(200).optional().nullable(),
-  customLocalityDisplay: z.string().trim().max(120).optional().nullable(),
-  customProjectDisplay: z.string().trim().max(150).optional().nullable(),
-});
+export const curatedDetailsPatchSchema = propertyDetailsBaseObjectSchema
+  .extend({
+    bedroomCount: z
+      .number()
+      .min(1, 'Bedroom count must be at least 1.')
+      .max(99.5, 'Bedroom count cannot exceed 99.5.')
+      .refine((v) => Math.round(v * 2) === v * 2, {
+        message: 'Bedroom count must be in 0.5 increments (e.g., 1, 1.5, 2, 2.5).',
+      })
+      .optional()
+      .nullable(),
+    bathroomCount: z
+      .number()
+      .int('Bathroom count must be a whole number.')
+      .min(1, 'Bathroom count must be at least 1.')
+      .max(30, 'Staff-curated bathroom count cannot exceed 30.')
+      .optional()
+      .nullable(),
+    balconies: z
+      .number()
+      .int('Balconies must be a whole number.')
+      .min(0, 'Balconies cannot be negative.')
+      .max(20, 'Balconies cannot exceed 20.')
+      .optional()
+      .nullable(),
+    coveredParking: z
+      .number()
+      .int('Covered parking count must be a whole number.')
+      .min(0, 'Covered parking count cannot be negative.')
+      .max(20, 'Covered parking count cannot exceed 20.')
+      .optional()
+      .nullable(),
+    openParking: z
+      .number()
+      .int('Open parking count must be a whole number.')
+      .min(0, 'Open parking count cannot be negative.')
+      .max(20, 'Open parking count cannot exceed 20.')
+      .optional()
+      .nullable(),
+    propertyAgeYears: z
+      .number()
+      .int('Property age must be a whole number of years.')
+      .min(0, 'Property age cannot be negative.')
+      .max(200, 'Property age cannot exceed 200 years.')
+      .optional()
+      .nullable(),
+    totalFloors: z
+      .number()
+      .int('Total floors must be a whole number.')
+      .min(1, 'Total floors must be at least 1.')
+      .max(200, 'Total floors cannot exceed 200.')
+      .optional()
+      .nullable(),
+    typology: z.string().trim().max(40).optional().nullable(),
+    projectConfigurationId: z.string().uuid().optional().nullable(),
+    title: z.string().trim().min(5).max(200).optional().nullable(),
+    headline: z.string().trim().min(5).max(200).optional().nullable(),
+    customLocalityDisplay: z.string().trim().max(120).optional().nullable(),
+    customProjectDisplay: z.string().trim().max(150).optional().nullable(),
+  })
+  .superRefine(refineDetailsAreaHierarchy);
 
 export const curatedEditSchema = z
   .object({
     title: z.string().trim().min(5).max(200).optional().nullable(),
+    headline: z.string().trim().min(5).max(200).optional().nullable(),
     description: z.string().trim().max(2000).optional().nullable(),
     customLocalityDisplay: z.string().trim().max(120).optional().nullable(),
     customProjectDisplay: z.string().trim().max(150).optional().nullable(),
@@ -1425,6 +1762,7 @@ export const curatedEditSchema = z
   .refine(
     (val) =>
       val.title !== undefined ||
+      val.headline !== undefined ||
       val.description !== undefined ||
       val.customLocalityDisplay !== undefined ||
       val.customProjectDisplay !== undefined ||
@@ -1450,6 +1788,17 @@ export const deactivateSubmissionSchema = z.object({
   internalNote: z.string().trim().max(2000).optional(),
 });
 
+export const customLocalityExceptionInputSchema = z.object({
+  authorized: z.boolean(),
+  customLocalityDisplay: z.string().trim().min(1).max(120),
+  reason: z.string().trim().min(10, 'Exception reason must be at least 10 characters.').max(2000),
+});
+
+export const legacyCarpetAreaExceptionInputSchema = z.object({
+  authorized: z.boolean(),
+  reason: z.string().trim().min(10, 'Exception reason must be at least 10 characters.').max(2000),
+});
+
 export const overrideSubmissionSchema = z.object({
   targetStatus: z.enum([
     'UNDER_REVIEW',
@@ -1464,6 +1813,8 @@ export const overrideSubmissionSchema = z.object({
   internalNote: z.string().trim().max(2000).optional(),
   contactConfirmed: z.boolean().optional(),
   checklist: verificationChecklistSchema,
+  customLocalityException: customLocalityExceptionInputSchema.optional(),
+  legacyCarpetAreaException: legacyCarpetAreaExceptionInputSchema.optional(),
 });
 
 export const resolveDuplicateSchema = z.object({
@@ -1489,5 +1840,6 @@ export const resolveChangeRequestSchema = z.object({
     .min(3, 'Staff response is required when resolving a change request.')
     .max(2000),
   deactivateListing: z.boolean().optional(),
+  listingUpdates: z.record(z.string(), z.unknown()).optional(),
 });
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { verifyInternalStaff } from '@/src/domain/auth/authorizationBoundary';
+import { hasAnyCapability, getRequiredMediaCapabilities } from '@/src/domain/auth/capabilities';
 import { mediaProcessingService } from '@/src/domain/media/services/mediaProcessingService';
 import {
   mediaRepository,
@@ -14,16 +15,41 @@ import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/request
 import { isTestIsolationActive } from '@/src/lib/testIsolationContext';
 import { normalizeMediaAssetUrls } from '@/src/lib/mediaUtils';
 
+function parseStrictSortOrder(raw: unknown): number | null {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^-?\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   const reqContext = extractRequestContext(req);
 
-  // 1. Authorization check
-  const auth = await verifyStaffCapability(req, 'MANAGE_MEDIA');
-  if (!auth.authorized) {
+  // 1. Staff authentication check
+  const auth = await verifyInternalStaff(req);
+  if (!auth.authorized || !auth.role) {
     return withCorrelationHeaders(
       NextResponse.json(
         { success: false, error: auth.error || 'Unauthorized' },
-        { status: auth.status || 401 }
+        { status: auth.status || auth.statusCode || 401 }
+      ),
+      reqContext.requestId
+    );
+  }
+
+  // Upfront baseline check to fail closed immediately for roles with zero media access
+  if (!hasAnyCapability(auth.role, ['MANAGE_MEDIA', 'resale.manageMedia', 'rental.manageMedia'])) {
+    return withCorrelationHeaders(
+      NextResponse.json(
+        { success: false, error: `Forbidden: role '${auth.role}' does not have media management capability.` },
+        { status: 403 }
       ),
       reqContext.requestId
     );
@@ -46,7 +72,31 @@ export async function POST(req: NextRequest) {
     let updatedConfiguration: any = null;
 
     if (contentType.includes('multipart/form-data')) {
-      const formData = await req.formData();
+      let formData: FormData;
+      try {
+        formData = await req.formData();
+      } catch {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'Invalid multipart form data.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+
+      entityType = ((formData.get('entityType') as string) || 'PROJECT').toUpperCase();
+      entityId = (formData.get('entityId') as string) || 'general';
+
+      // 2. Entity-scoped authorization check before accessing file buffers or processing
+      const requiredCaps = getRequiredMediaCapabilities(entityType);
+      if (!hasAnyCapability(auth.role, requiredCaps)) {
+        return withCorrelationHeaders(
+          NextResponse.json(
+            { success: false, error: `Forbidden: role '${auth.role}' lacks media permission for entityType '${entityType}'.` },
+            { status: 403 }
+          ),
+          reqContext.requestId
+        );
+      }
+
       const file = formData.get('file') as File | null;
       if (!file) {
         return withCorrelationHeaders(
@@ -58,23 +108,59 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const parsedSort = parseStrictSortOrder(formData.get('sortOrder'));
+      if (parsedSort === null) {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'sortOrder must be a valid integer.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+
       filename = file.name;
       mimeType = file.type || (filename.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'application/octet-stream');
       category = (formData.get('category') as string) || 'OTHER';
-      entityType = ((formData.get('entityType') as string) || 'PROJECT').toUpperCase();
-      entityId = (formData.get('entityId') as string) || 'general';
       configurationId = (formData.get('configurationId') as string) || null;
       altText = (formData.get('altText') as string) || null;
       caption = (formData.get('caption') as string) || null;
-      sortOrder = parseInt((formData.get('sortOrder') as string) || '0', 10);
+      sortOrder = parsedSort;
       isFeatured = formData.get('isFeatured') === 'true';
       watermarkMode = formData.get('watermarkMode') || 'AUTO';
 
       const arrayBuffer = await file.arrayBuffer();
       fileBuffer = Buffer.from(arrayBuffer);
     } else {
-      // JSON payload with base64 data
-      const body = await req.json();
+      let body: any;
+      try {
+        body = await req.json();
+      } catch {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'Invalid JSON request body.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'Expected JSON object body.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+
+      entityType = String(body.entityType || 'PROJECT').toUpperCase();
+      entityId = body.entityId || 'general';
+
+      // 2. Entity-scoped authorization check before processing
+      const requiredCaps = getRequiredMediaCapabilities(entityType);
+      if (!hasAnyCapability(auth.role, requiredCaps)) {
+        return withCorrelationHeaders(
+          NextResponse.json(
+            { success: false, error: `Forbidden: role '${auth.role}' lacks media permission for entityType '${entityType}'.` },
+            { status: 403 }
+          ),
+          reqContext.requestId
+        );
+      }
+
       if (!body.fileBase64 && !body.data) {
         return withCorrelationHeaders(
           NextResponse.json(
@@ -85,19 +171,25 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const parsedSort = parseStrictSortOrder(body.sortOrder);
+      if (parsedSort === null) {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: 'sortOrder must be a valid integer.' }, { status: 400 }),
+          reqContext.requestId
+        );
+      }
+
       filename = body.filename || 'upload.jpg';
       mimeType = body.mimeType || (filename.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'image/jpeg');
       category = body.category || 'OTHER';
-      entityType = (body.entityType || 'PROJECT').toUpperCase();
-      entityId = body.entityId || 'general';
       configurationId = body.configurationId || null;
       altText = body.altText || null;
       caption = body.caption || null;
-      sortOrder = body.sortOrder || 0;
+      sortOrder = parsedSort;
       isFeatured = Boolean(body.isFeatured);
       watermarkMode = body.watermarkMode || 'AUTO';
 
-      const base64Str = (body.fileBase64 || body.data).replace(/^data:[a-zA-Z0-9/+.-]+;base64,/, '');
+      const base64Str = String(body.fileBase64 || body.data).replace(/^data:[a-zA-Z0-9/+.-]+;base64,/, '');
       fileBuffer = Buffer.from(base64Str, 'base64');
     }
 
@@ -113,7 +205,7 @@ export async function POST(req: NextRequest) {
 
     const testIsolated = isTestIsolationActive(req);
 
-    // Server-side validation of project and configuration identity if configurationId is supplied
+    // Server-side validation of target entity identity (project / resale / rental)
     let targetProject: any = null;
     let targetConfig: any = null;
     if (!testIsolated && entityType === 'PROJECT' && entityId && entityId !== 'general') {
@@ -147,6 +239,32 @@ export async function POST(req: NextRequest) {
             reqContext.requestId
           );
         }
+      }
+    }
+
+    if (!testIsolated && entityType === 'RESALE' && entityId && entityId !== 'general') {
+      const { resaleListingRepository } = await import(
+        '@/src/domain/projects/repositories/resaleRepository'
+      );
+      const resaleListing = await resaleListingRepository.findBySlugOrId(entityId);
+      if (!resaleListing) {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: `Resale listing '${entityId}' not found.` }, { status: 404 }),
+          reqContext.requestId
+        );
+      }
+    }
+
+    if (!testIsolated && entityType === 'RENTAL' && entityId && entityId !== 'general') {
+      const { rentalListingRepository } = await import(
+        '@/src/domain/projects/repositories/rentalRepository'
+      );
+      const rentalListing = await rentalListingRepository.findBySlugOrId(entityId);
+      if (!rentalListing) {
+        return withCorrelationHeaders(
+          NextResponse.json({ success: false, error: `Rental listing '${entityId}' not found.` }, { status: 404 }),
+          reqContext.requestId
+        );
       }
     }
 

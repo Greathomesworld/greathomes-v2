@@ -3,6 +3,7 @@ import type {
   SubmissionPropertyType,
   ListingSource,
 } from '@/src/domain/propertySubmission/validation';
+import { isCanonicalPropertyType } from '@/src/domain/properties/canonicalContract';
 
 export type InternalWizardStepNumber = 1 | 2 | 3 | 4 | 5 | 6;
 export type VisibleWizardStepNumber = 1 | 2 | 3 | 4 | 5;
@@ -108,15 +109,12 @@ export function resolvePage2EntryParams(
   }
 
   const rawListingType = typeof input.listingType === 'string' ? input.listingType.trim() : '';
-  const rawPropertyType = typeof input.propertyType === 'string' ? input.propertyType.trim() : '';
+  const rawPropertyType = typeof input.propertyType === 'string' ? input.propertyType.trim().toUpperCase() : '';
   const rawLocality = typeof input.locality === 'string' ? input.locality.trim() : '';
   const rawLocationId = typeof input.locationId === 'string' ? input.locationId.trim() : '';
 
   const validListingType = rawListingType === 'RESALE' || rawListingType === 'RENTAL';
-  const validPropertyType =
-    rawPropertyType === 'APARTMENT' ||
-    rawPropertyType === 'INDEPENDENT_HOUSE' ||
-    rawPropertyType === 'PLOT';
+  const validPropertyType = isCanonicalPropertyType(rawPropertyType);
   const isCustomLocality = rawLocality === 'custom';
   const validLocationSelection = isCustomLocality || rawLocationId.length > 0;
 

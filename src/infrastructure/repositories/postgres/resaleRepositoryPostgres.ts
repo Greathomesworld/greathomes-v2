@@ -9,9 +9,16 @@ import type {
 import type { Amenity } from '@/src/domain/projects/entities';
 import type {
   ResaleListingRepository,
+  ResaleListingCreateInput,
   ResaleFilterOptions,
   ProjectResaleInventoryFacets,
 } from '@/src/domain/projects/repositories/resaleRepository';
+import {
+  deserializeBhkFromDb,
+  mapProjectPropertyTypeToDefaultTypology,
+  resolveConfigurationTypology,
+  serializeBhkForDb,
+} from '@/src/domain/projects/typology';
 import {
   PersistenceUnavailableError,
   runWithPersistenceGuard,
@@ -121,9 +128,9 @@ function isMissingPhase1ListingColumnError(err: any): boolean {
     /column .* does not exist/i.test(parentMsg);
   return (
     isUndefinedColumn &&
-    (/(plot_area|custom_locality_display|custom_project_display)/i.test(msg) ||
-      /(plot_area|custom_locality_display|custom_project_display)/i.test(causeMsg) ||
-      /(plot_area|custom_locality_display|custom_project_display)/i.test(parentMsg))
+    (/(plot_area|custom_locality_display|custom_project_display|typology|project_configuration_id|bathroom_count|balcony_count|covered_parking|open_parking|property_age_years|total_floors|is_corner_plot|headline)/i.test(msg) ||
+      /(plot_area|custom_locality_display|custom_project_display|typology|project_configuration_id|bathroom_count|balcony_count|covered_parking|open_parking|property_age_years|total_floors|is_corner_plot|headline)/i.test(causeMsg) ||
+      /(plot_area|custom_locality_display|custom_project_display|typology|project_configuration_id|bathroom_count|balcony_count|covered_parking|open_parking|property_age_years|total_floors|is_corner_plot|headline)/i.test(parentMsg))
   );
 }
 
@@ -138,6 +145,27 @@ function getPopulatedPhase1ResaleFields(data: Partial<ResaleListing>): string[] 
   if (typeof data.customProjectDisplay === 'string' && data.customProjectDisplay.trim().length > 0) {
     populated.push('customProjectDisplay');
   }
+  if (data.projectConfigurationId !== undefined && data.projectConfigurationId !== null) {
+    populated.push('projectConfigurationId');
+  }
+  if (
+    data.typology &&
+    data.propertyType &&
+    data.typology !== mapProjectPropertyTypeToDefaultTypology(data.propertyType)
+  ) {
+    populated.push('typology');
+  }
+  if (typeof data.bedroomCount === 'number' && !Number.isInteger(data.bedroomCount)) {
+    populated.push('bedroomCount');
+  }
+  if (data.bathroomCount !== undefined && data.bathroomCount !== null) populated.push('bathroomCount');
+  if (data.balconyCount !== undefined && data.balconyCount !== null) populated.push('balconyCount');
+  if (data.coveredParking !== undefined && data.coveredParking !== null) populated.push('coveredParking');
+  if (data.openParking !== undefined && data.openParking !== null) populated.push('openParking');
+  if (data.propertyAgeYears !== undefined && data.propertyAgeYears !== null) populated.push('propertyAgeYears');
+  if (data.totalFloors !== undefined && data.totalFloors !== null) populated.push('totalFloors');
+  if (data.isCornerPlot !== undefined && data.isCornerPlot !== null) populated.push('isCornerPlot');
+  if (typeof data.headline === 'string' && data.headline.trim().length > 0) populated.push('headline');
   return populated;
 }
 
@@ -341,6 +369,11 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
   private buildWhereConditions(filter?: ResaleFilterOptions) {
     const conditions = [];
     if (filter?.projectId) conditions.push(eq(resaleListings.projectId, filter.projectId));
+    if (filter?.projectLink === 'LINKED') {
+      conditions.push(sql`${resaleListings.projectId} IS NOT NULL`);
+    } else if (filter?.projectLink === 'UNLINKED') {
+      conditions.push(sql`${resaleListings.projectId} IS NULL`);
+    }
     if (filter?.locationIds !== undefined) {
       const validLocIds = this.normalizeUuidList(filter.locationIds);
       if (validLocIds.length > 0) {
@@ -348,10 +381,24 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
       }
     }
     if (filter?.propertyType) conditions.push(eq(resaleListings.propertyType, filter.propertyType));
+    if (filter?.typology && this.phase1ColumnsAvailable) {
+      conditions.push(eq(resaleListings.typology, filter.typology));
+    }
     if (filter?.lifecycleStatus) conditions.push(eq(resaleListings.lifecycleStatus, filter.lifecycleStatus));
     if (filter?.verificationStatus) conditions.push(eq(resaleListings.verificationStatus, filter.verificationStatus));
     if (filter?.listingPartyType) conditions.push(eq(resaleListings.listingPartyType, filter.listingPartyType));
-    if (filter?.bedroomCount !== undefined) conditions.push(eq(resaleListings.bedroomCount, filter.bedroomCount));
+    if (filter?.bedroomCount !== undefined) {
+      const serializedBhk = serializeBhkForDb(filter.bedroomCount);
+      if (serializedBhk !== null) {
+        conditions.push(sql`${resaleListings.bedroomCount}::numeric = ${serializedBhk}::numeric`);
+      }
+    }
+    if (filter?.minBedrooms !== undefined) {
+      const serializedMinBhk = serializeBhkForDb(filter.minBedrooms);
+      if (serializedMinBhk !== null) {
+        conditions.push(sql`${resaleListings.bedroomCount}::numeric >= ${serializedMinBhk}::numeric`);
+      }
+    }
     if (filter?.furnishing) conditions.push(eq(resaleListings.furnishing, filter.furnishing));
     if (filter?.floorCategory) conditions.push(eq(resaleListings.floorCategory, filter.floorCategory));
     if (filter?.facing) conditions.push(eq(resaleListings.facing, filter.facing));
@@ -375,6 +422,7 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
         conditions.push(
           sql`(
             ${resaleListings.bedroomCount} > 0
+            OR ${resaleListings.typology} = 'STUDIO'
             OR LENGTH(TRIM(COALESCE(${resaleListings.configuration}, ''))) > 0
             OR (${resaleListings.propertyType} = 'PLOT' AND ${resaleListings.plotArea} > 0)
           )`
@@ -393,7 +441,9 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
 
   private buildOrderClause(sortBy: string) {
     let orderClause = sql`${resaleListings.createdAt} DESC, ${resaleListings.id} ASC`;
-    if (sortBy === 'price_asc') {
+    if (sortBy === 'updated_desc') {
+      orderClause = sql`${resaleListings.updatedAt} DESC, ${resaleListings.createdAt} DESC, ${resaleListings.id} ASC`;
+    } else if (sortBy === 'price_asc') {
       orderClause = sql`${resaleListings.askingPrice} ASC, ${resaleListings.createdAt} DESC, ${resaleListings.id} ASC`;
     } else if (sortBy === 'price_desc') {
       orderClause = sql`${resaleListings.askingPrice} DESC, ${resaleListings.createdAt} DESC, ${resaleListings.id} ASC`;
@@ -401,8 +451,48 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
       orderClause = this.phase1ColumnsAvailable
         ? sql`COALESCE(${resaleListings.carpetArea}, ${resaleListings.plotArea}) DESC NULLS LAST, ${resaleListings.createdAt} DESC, ${resaleListings.id} ASC`
         : sql`${resaleListings.carpetArea} DESC NULLS LAST, ${resaleListings.createdAt} DESC, ${resaleListings.id} ASC`;
+    } else if (sortBy === 'area_asc') {
+      orderClause = this.phase1ColumnsAvailable
+        ? sql`COALESCE(${resaleListings.carpetArea}, ${resaleListings.plotArea}) ASC NULLS LAST, ${resaleListings.createdAt} DESC, ${resaleListings.id} ASC`
+        : sql`${resaleListings.carpetArea} ASC NULLS LAST, ${resaleListings.createdAt} DESC, ${resaleListings.id} ASC`;
+    } else if (sortBy === 'status_asc') {
+      orderClause = sql`${resaleListings.lifecycleStatus} ASC, ${resaleListings.updatedAt} DESC, ${resaleListings.id} ASC`;
+    } else if (sortBy === 'status_desc') {
+      orderClause = sql`${resaleListings.lifecycleStatus} DESC, ${resaleListings.updatedAt} DESC, ${resaleListings.id} ASC`;
     }
     return orderClause;
+  }
+
+  async count(filter?: ResaleFilterOptions): Promise<number> {
+    if (filter?.locationIds !== undefined && this.normalizeUuidList(filter.locationIds).length === 0) {
+      return 0;
+    }
+    const db = this.requireDb();
+    return runWithPersistenceGuard('Resale listing', async () => {
+      const executeCount = async () => {
+        const conditions = this.buildWhereConditions(filter);
+        const rows =
+          conditions.length > 0
+            ? await db
+                .select({ total: sql<number>`count(*)::int` })
+                .from(resaleListings)
+                .where(and(...conditions))
+            : await db
+                .select({ total: sql<number>`count(*)::int` })
+                .from(resaleListings);
+        return Number(rows[0]?.total ?? 0);
+      };
+
+      try {
+        return await executeCount();
+      } catch (err) {
+        if (this.phase1ColumnsAvailable && isMissingPhase1ListingColumnError(err)) {
+          this.phase1ColumnsAvailable = false;
+          return await executeCount();
+        }
+        throw err;
+      }
+    });
   }
 
   async findAll(filter?: ResaleFilterOptions): Promise<ResaleListing[]> {
@@ -476,8 +566,9 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
 
         for (const r of baseRows) {
           if (r.verificationStatus === 'VERIFIED') verifiedCount++;
-          if (typeof r.bedroomCount === 'number' && r.bedroomCount > 0) {
-            bhkSet.add(r.bedroomCount);
+          const parsedBhk = deserializeBhkFromDb(r.bedroomCount);
+          if (parsedBhk !== null && parsedBhk > 0) {
+            bhkSet.add(parsedBhk);
           }
           if (r.furnishing) furnishSet.add(r.furnishing);
           if (r.floorCategory) floorSet.add(r.floorCategory);
@@ -530,12 +621,13 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
     });
   }
 
-  async create(data: Omit<ResaleListing, 'id' | 'createdAt' | 'updatedAt'>): Promise<ResaleListing> {
+  async create(data: ResaleListingCreateInput): Promise<ResaleListing> {
     const db = this.requireDb();
     return runWithPersistenceGuard(
       'Resale listing',
       async () => {
-        const id = `resale_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        const id = data.id || `resale_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        const resolvedTypology = resolveConfigurationTypology(data.typology, data.propertyType);
         const baseValues = {
           id,
           slug: data.slug,
@@ -546,7 +638,7 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
           geometry: data.geometry,
           propertyType: data.propertyType,
           configuration: data.configuration,
-          bedroomCount: data.bedroomCount,
+          bedroomCount: data.bedroomCount ?? null,
           carpetArea: data.carpetArea ? data.carpetArea.toString() : null,
           builtUpArea: data.builtUpArea ? data.builtUpArea.toString() : null,
           superBuiltUpArea: data.superBuiltUpArea ? data.superBuiltUpArea.toString() : null,
@@ -578,9 +670,20 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
 
         const fullValues = {
           ...baseValues,
+          bedroomCount: serializeBhkForDb(data.bedroomCount),
+          typology: resolvedTypology,
+          projectConfigurationId: data.projectConfigurationId ?? null,
           plotArea: data.plotArea ? data.plotArea.toString() : null,
           customLocalityDisplay: data.customLocalityDisplay ?? null,
           customProjectDisplay: data.customProjectDisplay ?? null,
+          bathroomCount: data.bathroomCount ?? null,
+          balconyCount: data.balconyCount ?? null,
+          coveredParking: data.coveredParking ?? null,
+          openParking: data.openParking ?? null,
+          propertyAgeYears: data.propertyAgeYears ?? null,
+          totalFloors: data.totalFloors ?? null,
+          isCornerPlot: data.isCornerPlot ?? null,
+          headline: data.headline ?? null,
         };
 
         const executeLegacyCreate = async () => {
@@ -635,7 +738,7 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
     if (data.geometry !== undefined) baseUpdatePayload.geometry = data.geometry;
     if (data.propertyType !== undefined) baseUpdatePayload.propertyType = data.propertyType;
     if (data.configuration !== undefined) baseUpdatePayload.configuration = data.configuration;
-    if (data.bedroomCount !== undefined) baseUpdatePayload.bedroomCount = data.bedroomCount;
+    if (data.bedroomCount !== undefined) baseUpdatePayload.bedroomCount = serializeBhkForDb(data.bedroomCount);
     if (data.carpetArea !== undefined) baseUpdatePayload.carpetArea = data.carpetArea ? data.carpetArea.toString() : null;
     if (data.builtUpArea !== undefined) baseUpdatePayload.builtUpArea = data.builtUpArea ? data.builtUpArea.toString() : null;
     if (data.superBuiltUpArea !== undefined) baseUpdatePayload.superBuiltUpArea = data.superBuiltUpArea ? data.superBuiltUpArea.toString() : null;
@@ -665,9 +768,19 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
     if (data.verifiedBy !== undefined) baseUpdatePayload.verifiedBy = data.verifiedBy;
 
     const fullUpdatePayload: Record<string, any> = { ...baseUpdatePayload };
+    if (data.typology !== undefined) fullUpdatePayload.typology = data.typology;
+    if (data.projectConfigurationId !== undefined) fullUpdatePayload.projectConfigurationId = data.projectConfigurationId;
     if (data.plotArea !== undefined) fullUpdatePayload.plotArea = data.plotArea ? data.plotArea.toString() : null;
     if (data.customLocalityDisplay !== undefined) fullUpdatePayload.customLocalityDisplay = data.customLocalityDisplay;
     if (data.customProjectDisplay !== undefined) fullUpdatePayload.customProjectDisplay = data.customProjectDisplay;
+    if (data.bathroomCount !== undefined) fullUpdatePayload.bathroomCount = data.bathroomCount;
+    if (data.balconyCount !== undefined) fullUpdatePayload.balconyCount = data.balconyCount;
+    if (data.coveredParking !== undefined) fullUpdatePayload.coveredParking = data.coveredParking;
+    if (data.openParking !== undefined) fullUpdatePayload.openParking = data.openParking;
+    if (data.propertyAgeYears !== undefined) fullUpdatePayload.propertyAgeYears = data.propertyAgeYears;
+    if (data.totalFloors !== undefined) fullUpdatePayload.totalFloors = data.totalFloors;
+    if (data.isCornerPlot !== undefined) fullUpdatePayload.isCornerPlot = data.isCornerPlot;
+    if (data.headline !== undefined) fullUpdatePayload.headline = data.headline;
 
     const executeLegacyUpdate = async () => {
       const unsupportedFields = getPopulatedPhase1ResaleFields(data);
@@ -812,6 +925,31 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
     });
   }
 
+  async findMediaById(mediaId: string): Promise<ResaleListingMedia | null> {
+    const db = this.requireDb();
+    return runWithPersistenceGuard('Resale listing', async () => {
+      const [row] = await db
+        .select()
+        .from(resaleListingMedia)
+        .where(eq(resaleListingMedia.id, mediaId))
+        .limit(1);
+      if (!row) return null;
+      return {
+        id: row.id,
+        resaleListingId: row.resaleListingId,
+        mediaType: row.mediaType,
+        category: row.category as any,
+        url: row.url,
+        altText: row.altText ?? undefined,
+        caption: row.caption ?? undefined,
+        sortOrder: row.sortOrder,
+        isFeatured: row.isFeatured,
+        createdAt: new Date(row.createdAt),
+        updatedAt: new Date(row.updatedAt),
+      };
+    });
+  }
+
   async removeMedia(mediaId: string): Promise<boolean> {
     const db = this.requireDb();
     return runWithPersistenceGuard('Resale listing', async () => {
@@ -899,7 +1037,7 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
 
       if (existing.length === 0) {
         await db.insert(resaleListingAmenities).values({
-          id: `lam_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          id: `lam_${crypto.randomUUID()}`,
           resaleListingId,
           amenityId,
         });
@@ -907,8 +1045,115 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
     });
   }
 
+  async associateAmenitiesBatch(
+    resaleListingId: string,
+    amenityIds: string[]
+  ): Promise<import('@/src/domain/amenities/amenityAssociationBatch').AmenityBatchAttachResult> {
+    const db = this.requireDb();
+    const { isValidUuidFormat } = await import('@/src/domain/amenities/amenityAssociationBatch');
+
+    const uniqueIds = Array.from(
+      new Set(amenityIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) {
+      return {
+        attachedCount: 0,
+        skippedCount: 0,
+        failedCount: 0,
+        attachedIds: [],
+        skippedIds: [],
+        invalidIds: [],
+        results: [],
+      };
+    }
+
+    const validFormatIds = uniqueIds.filter(isValidUuidFormat);
+
+    return runWithPersistenceGuard('Resale listing', async () => {
+      return db.transaction(async (tx) => {
+        const masterRows =
+          validFormatIds.length > 0
+            ? await tx
+                .select({ id: amenities.id })
+                .from(amenities)
+                .where(inArray(amenities.id, validFormatIds))
+            : [];
+        const validMasterSet = new Set(masterRows.map((r) => r.id));
+
+        const invalidIds = uniqueIds.filter((id) => !validMasterSet.has(id));
+        if (invalidIds.length > 0) {
+          return {
+            attachedCount: 0,
+            skippedCount: 0,
+            failedCount: invalidIds.length,
+            attachedIds: [],
+            skippedIds: [],
+            invalidIds,
+            results: uniqueIds.map((id) => ({
+              amenityId: id,
+              status: 'INVALID' as const,
+              message: validMasterSet.has(id)
+                ? 'Batch aborted because one or more amenity IDs were invalid.'
+                : `Master amenity "${id}" does not exist.`,
+            })),
+          };
+        }
+
+        const existingRows = await tx
+          .select({ amenityId: resaleListingAmenities.amenityId })
+          .from(resaleListingAmenities)
+          .where(eq(resaleListingAmenities.resaleListingId, resaleListingId));
+
+        const existingSet = new Set(existingRows.map((r) => r.amenityId));
+        const toInsert: Array<{ id: string; resaleListingId: string; amenityId: string }> = [];
+        const attachedIds: string[] = [];
+        const skippedIds: string[] = [];
+        const results: import('@/src/domain/amenities/amenityAssociationBatch').AmenityBatchItemResult[] = [];
+
+        for (const amenityId of uniqueIds) {
+          if (existingSet.has(amenityId)) {
+            skippedIds.push(amenityId);
+            results.push({
+              amenityId,
+              status: 'ALREADY_ATTACHED',
+              message: 'Already attached to this resale listing.',
+            });
+            continue;
+          }
+          toInsert.push({
+            id: `lam_${crypto.randomUUID()}`,
+            resaleListingId,
+            amenityId,
+          });
+          attachedIds.push(amenityId);
+          results.push({
+            amenityId,
+            status: 'ATTACHED',
+            message: 'Attached to resale listing.',
+          });
+        }
+
+        if (toInsert.length > 0) {
+          await tx.insert(resaleListingAmenities).values(toInsert);
+        }
+
+        return {
+          attachedCount: attachedIds.length,
+          skippedCount: skippedIds.length,
+          failedCount: 0,
+          attachedIds,
+          skippedIds,
+          invalidIds: [],
+          results,
+        };
+      });
+    });
+  }
+
   async removeAmenity(resaleListingId: string, amenityId: string): Promise<void> {
     const db = this.requireDb();
+    const { isValidUuidFormat } = await import('@/src/domain/amenities/amenityAssociationBatch');
+    if (!isValidUuidFormat(amenityId)) return;
     return runWithPersistenceGuard('Resale listing', async () => {
       await db
         .delete(resaleListingAmenities)
@@ -921,13 +1166,15 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
       id: row.id,
       slug: row.slug ?? undefined,
       projectId: row.projectId ?? undefined,
+      projectConfigurationId: row.projectConfigurationId ?? null,
       locationId: row.locationId ?? undefined,
       latitude: row.latitude ? parseFloat(row.latitude) : undefined,
       longitude: row.longitude ? parseFloat(row.longitude) : undefined,
       geometry: row.geometry ?? undefined,
       propertyType: row.propertyType,
+      typology: resolveConfigurationTypology(row.typology, row.propertyType),
       configuration: row.configuration ?? null,
-      bedroomCount: row.bedroomCount ?? null,
+      bedroomCount: deserializeBhkFromDb(row.bedroomCount),
       carpetArea: row.carpetArea ? parseFloat(row.carpetArea) : undefined,
       builtUpArea: row.builtUpArea ? parseFloat(row.builtUpArea) : undefined,
       superBuiltUpArea: row.superBuiltUpArea ? parseFloat(row.superBuiltUpArea) : undefined,
@@ -941,6 +1188,14 @@ export class ResaleListingRepositoryPostgres implements ResaleListingRepository 
       description: row.description ?? undefined,
       customLocalityDisplay: row.customLocalityDisplay ?? undefined,
       customProjectDisplay: row.customProjectDisplay ?? undefined,
+      bathroomCount: row.bathroomCount ?? null,
+      balconyCount: row.balconyCount ?? null,
+      coveredParking: row.coveredParking ?? null,
+      openParking: row.openParking ?? null,
+      propertyAgeYears: row.propertyAgeYears ?? null,
+      totalFloors: row.totalFloors ?? null,
+      isCornerPlot: row.isCornerPlot ?? null,
+      headline: row.headline ?? null,
       listingPartyType: row.listingPartyType,
       listingPartyDisplayName: row.listingPartyDisplayName ?? undefined,
       ownerName: row.ownerName ?? undefined,

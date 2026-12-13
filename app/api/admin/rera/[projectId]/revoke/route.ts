@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
 import { projectIntelligenceService } from '@/src/domain/projects/services/projectIntelligenceService';
-import { projectRepository } from '@/src/infrastructure/repositories/memory/projectRepositoryMemory';
+import { projectRepository } from '@/src/infrastructure/repositories/projectProvider';
 import { ensureSeedData } from '@/src/infrastructure/seed';
+import { resolveReraAuthority } from '@/src/domain/projects/reraAuthority';
 
 interface RouteContext {
   params: Promise<{ projectId: string }>;
@@ -26,12 +27,22 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const newStatus = body.status === 'NOT_PROVIDED' ? 'NOT_PROVIDED' : 'PROVIDED';
     const staffUser = req.headers.get('x-staff-user') || auth.role || 'staff-admin';
 
+    const locationPath = project.locationId
+      ? await projectIntelligenceService.resolveLocationPath(project.locationId).catch(() => [])
+      : [];
+    const regNum = body.registrationNumber ?? project.reraRegistrationNumber ?? null;
+    const resolvedAuthority = resolveReraAuthority({
+      explicitAuthority: body.authority,
+      registrationNumber: regNum,
+      locationPath,
+    });
+
     const updatedRera = await projectIntelligenceService.upsertRera(
       projectId,
       {
         status: newStatus,
-        authority: body.authority || 'WBRERA',
-        registrationNumber: body.registrationNumber ?? project.reraRegistrationNumber ?? null,
+        authority: resolvedAuthority,
+        registrationNumber: regNum,
         verifiedAt: null,
         verifiedBy: null,
         internalNotes: body.internalNotes || `Verification revoked on ${new Date().toISOString()} by ${staffUser}`,

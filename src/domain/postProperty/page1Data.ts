@@ -28,6 +28,7 @@ import {
   rentalListingService,
 } from '@/src/domain/projects/services/rentalService';
 import { normalizeMediaPublicUrl } from '@/src/lib/mediaUtils';
+import { deserializeBhkFromDb, formatBhkNumber } from '@/src/domain/projects/typology';
 import type {
   PostPropertyStatsData,
   RecentPostedPropertyItem,
@@ -104,7 +105,8 @@ function buildCompactListingTitle(
         ? cleanedConfig
         : `${cleanedConfig} ${propLabel}`;
   } else if (typeof item.bedroomCount === 'number' && item.bedroomCount > 0) {
-    headlinePrefix = `${item.bedroomCount} BHK ${propLabel}`;
+    const formattedBhk = formatBhkNumber(item.bedroomCount) ?? String(item.bedroomCount);
+    headlinePrefix = `${formattedBhk} BHK ${propLabel}`;
   } else {
     headlinePrefix = `${kind === 'RESALE' ? '2 BHK' : '2 BHK'} ${propLabel}`;
   }
@@ -448,7 +450,7 @@ async function fetchPostPropertyPage1DataDirect(): Promise<PostPropertyPage1Data
     locationId: string | null;
     propertyType: string;
     configuration: string | null;
-    bedroomCount: number | null;
+    bedroomCount: string | number | null;
     carpetArea: string | null;
     plotArea?: string | null;
     askingPrice: string;
@@ -464,7 +466,7 @@ async function fetchPostPropertyPage1DataDirect(): Promise<PostPropertyPage1Data
     locationId: string | null;
     propertyType: string;
     configuration: string | null;
-    bedroomCount: number | null;
+    bedroomCount: string | number | null;
     carpetArea: string | null;
     plotArea?: string | null;
     monthlyRent: string;
@@ -744,7 +746,7 @@ async function fetchPostPropertyPage1DataDirect(): Promise<PostPropertyPage1Data
           {
             propertyType: row.propertyType,
             configuration: row.configuration,
-            bedroomCount: row.bedroomCount,
+            bedroomCount: deserializeBhkFromDb(row.bedroomCount),
             locationName,
           },
           'RESALE'
@@ -774,7 +776,7 @@ async function fetchPostPropertyPage1DataDirect(): Promise<PostPropertyPage1Data
           {
             propertyType: row.propertyType,
             configuration: row.configuration,
-            bedroomCount: row.bedroomCount,
+            bedroomCount: deserializeBhkFromDb(row.bedroomCount),
             locationName,
           },
           'RENTAL'

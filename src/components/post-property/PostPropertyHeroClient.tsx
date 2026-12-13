@@ -14,6 +14,7 @@ import {
   buildSelectableKolkataLocations,
   type PostPropertyLocationOption,
 } from '@/src/domain/locations/locationOptions';
+import { isCanonicalPropertyType } from '@/src/domain/properties/canonicalContract';
 import { QuickPostHeroForm } from './QuickPostHeroForm';
 
 export const POST_PROPERTY_PURPOSE_EVENT = 'gh:post-property-purpose';
@@ -57,12 +58,9 @@ function PostPropertyUrlParamSync({
     if (listingParam === 'RENTAL' || listingParam === 'RESALE') {
       parsed.listingType = listingParam;
     }
-    if (
-      propertyParam === 'APARTMENT' ||
-      propertyParam === 'INDEPENDENT_HOUSE' ||
-      propertyParam === 'PLOT'
-    ) {
-      parsed.propertyType = propertyParam;
+    const normalizedPropertyParam = propertyParam.trim().toUpperCase();
+    if (isCanonicalPropertyType(normalizedPropertyParam)) {
+      parsed.propertyType = normalizedPropertyParam;
     }
     if (locationKeyParam) {
       parsed.locationKey = locationKeyParam;
@@ -284,7 +282,8 @@ export function PostPropertyHeroClient({
         onSubmit={handleQuickFormSubmit}
         errors={quickFormErrors}
         isSubmitting={isNavigatingToWizard}
-        ctaLabel="Start Now"
+        ctaLabel="Continue to List Property"
+        isAccountVerified={Boolean(!authLoading && customer)}
       />
     </>
   );

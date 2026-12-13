@@ -1,5 +1,6 @@
 import {
   PropertyType,
+  ConfigurationTypology,
   FurnishingStatus,
   FacingDirection,
   FloorCategory,
@@ -11,6 +12,7 @@ import {
 } from '../entities/rentalEntities';
 export type {
   PropertyType,
+  ConfigurationTypology,
   FurnishingStatus,
   FacingDirection,
   FloorCategory,
@@ -20,7 +22,12 @@ export type {
   ListingPartyType,
   ProjectMediaCategory,
 };
-import { BoundedLocationDto } from '../dto/projectDto';
+import { BoundedLocationDto, PublicProjectAmenityDto } from '../dto/projectDto';
+import type {
+  AdminListingFurnishingDto,
+  PublicListingFurnishingDto,
+} from '../../furnishings/dto';
+import type { LegacyListingWarningCode } from '../../properties/canonicalContract';
 
 export interface BoundedRentalProjectDto {
   id: string;
@@ -35,6 +42,7 @@ export interface BoundedRentalProjectDto {
   featuredImageUrl?: string | null;
   bhkSummary?: string | number[] | null;
   startingPrice?: number | null;
+  amenities?: PublicProjectAmenityDto[];
 }
 
 export interface BoundedRentalMediaDto {
@@ -50,18 +58,22 @@ export interface BoundedRentalMediaDto {
 export interface BoundedRentalAmenityDto {
   id: string;
   name: string;
+  slug?: string;
   category: string;
+  icon?: string | null;
 }
 
 export interface PublicRentalListingDto {
   id: string;
   slug?: string | null;
   projectId: string | null;
+  projectConfigurationId?: string | null;
   project: BoundedRentalProjectDto | null;
   location?: BoundedLocationDto | null;
   customLocalityDisplay?: string | null;
   customProjectDisplay?: string | null;
   propertyType: PropertyType;
+  typology: ConfigurationTypology;
   configuration?: string | null;
   bedroomCount?: number | null;
   carpetArea: number | null;
@@ -74,13 +86,23 @@ export interface PublicRentalListingDto {
   securityDeposit: number | null;
 
   furnishing?: FurnishingStatus | null;
-  facing: FacingDirection;
+  facing?: FacingDirection | null;
   floorCategory?: FloorCategory | null;
-  possession: PossessionStatus;
+  possession?: PossessionStatus | null;
   availabilityDate: string | null;
   leaseDuration: string | null;
   noticePeriod: string | null;
   description: string | null;
+
+  // Migration 0021 Public Structural Specifications (nullable; 0 and false preserved distinctly from null)
+  headline?: string | null;
+  bathroomCount?: number | null;
+  balconyCount?: number | null;
+  coveredParking?: number | null;
+  openParking?: number | null;
+  propertyAgeYears?: number | null;
+  totalFloors?: number | null;
+  isCornerPlot?: boolean | null;
 
   listingParty: {
     type: ListingPartyType;
@@ -93,17 +115,33 @@ export interface PublicRentalListingDto {
 
   amenities: BoundedRentalAmenityDto[];
   media: BoundedRentalMediaDto[];
+  furnishings?: PublicListingFurnishingDto[];
 
   createdAt: string;
   updatedAt: string;
 }
 
+export interface AdminRentalMediaDto extends BoundedRentalMediaDto {
+  mediaType?: string;
+}
+
+export interface AdminLinkedRentalProjectConfigurationDto {
+  id: string;
+  name: string | null;
+  bhk: number | null;
+  typology: ConfigurationTypology;
+}
+
 export interface AdminRentalListingDto extends PublicRentalListingDto {
+  projectConfiguration?: AdminLinkedRentalProjectConfigurationDto | null;
   locationId?: string | null;
   latitude?: number | null;
   longitude?: number | null;
   geometry?: string | null;
   lifecycleStatus: RentalLifecycleStatus;
+  listingPartyType?: ListingPartyType;
+  listingPartyDisplayName?: string | null;
+  contactAccessGranted?: boolean;
   internalNotes: string | null;
   source: string | null;
   crmId: string | null;
@@ -116,4 +154,7 @@ export interface AdminRentalListingDto extends PublicRentalListingDto {
   brokerEmail: string | null;
   privatePhone: string | null;
   privateEmail: string | null;
+  media: AdminRentalMediaDto[];
+  furnishings?: AdminListingFurnishingDto[];
+  legacyWarnings?: LegacyListingWarningCode[];
 }

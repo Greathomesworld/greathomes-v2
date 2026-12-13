@@ -36,6 +36,9 @@ import {
   formatAccuracyAwareDistanceKm,
   resolveLocationCoordinate,
 } from '../../locationIntelligence/geoMath';
+import { isCentroidCoordinateCopy } from '../locationGovernance';
+import { nearbyPlaceService } from '../../places/services/nearbyPlaceService';
+import { NearbyPlaceDto } from '../../places/entities';
 export { calculateGeodesicDistanceKm, formatDistanceKm };
 
 export interface DiscoveryProximityRef {
@@ -242,6 +245,7 @@ export class PropertyDiscoveryService {
       configuration?: string | null;
       bedroomCount?: number | null;
       propertyType?: string | null;
+      typology?: string | null;
       slug?: string | null;
       description?: string | null;
       plotArea?: number | null;
@@ -263,6 +267,9 @@ export class PropertyDiscoveryService {
         ? `${fields.plotArea} sq.ft ${fields.plotArea} sqft`
         : '';
     const propTypeText = (fields.propertyType || '').replace(/_/g, ' ').toLowerCase();
+    const typologyText = fields.typology
+      ? `${fields.typology.replace(/_/g, ' ').toLowerCase()} ${formatTypologyLabel(fields.typology).toLowerCase()}`
+      : '';
 
     const searchableHaystack = [
       fields.locationName,
@@ -276,6 +283,7 @@ export class PropertyDiscoveryService {
       bhkText,
       plotText,
       propTypeText,
+      typologyText,
       fields.slug,
       fields.description,
     ]
@@ -485,7 +493,7 @@ export class PropertyDiscoveryService {
       const prox = this.evaluateProximityDistance(
         projCoord,
         filters.proximityRef,
-        resolvedProjCoord.source !== 'PROJECT'
+        !resolvedProjCoord.hasVerifiedProjectCoordinates
       );
       if (!prox.inRadius) continue;
 
@@ -643,7 +651,7 @@ export class PropertyDiscoveryService {
         const nbProx = this.evaluateProximityDistance(
           nbCoord,
           filters.proximityRef,
-          resolvedNbCoord.source !== 'PROJECT'
+          !resolvedNbCoord.hasVerifiedProjectCoordinates
         );
         if (!nbProx.inRadius) continue;
 
@@ -685,7 +693,7 @@ export class PropertyDiscoveryService {
         }
         if (
           filters.propertyType &&
-          !this.matchesPropertyTypeFilter(filters.propertyType, [r.propertyType])
+          !this.matchesPropertyTypeFilter(filters.propertyType, [r.propertyType, r.typology])
         ) {
           continue;
         }
@@ -740,6 +748,7 @@ export class PropertyDiscoveryService {
             bedroomCount: r.bedroomCount,
             plotArea: r.plotArea ?? null,
             propertyType: r.propertyType,
+            typology: r.typology,
             slug: r.slug,
             description: r.description,
           });
@@ -759,9 +768,12 @@ export class PropertyDiscoveryService {
           type: 'RESALE' as const,
           project: bp,
           propertyType: r.propertyType as PropertyType,
+          typology: resolveConfigurationTypology(r.typology, r.propertyType),
           configuration: r.configuration ?? null,
           bedroomCount: r.bedroomCount ?? null,
           carpetArea: r.carpetArea ?? null,
+          builtUpArea: r.builtUpArea ?? null,
+          superBuiltUpArea: r.superBuiltUpArea ?? null,
           plotArea: r.plotArea ?? null,
           askingPrice: r.askingPrice,
           furnishing: r.furnishing ?? null,
@@ -856,7 +868,7 @@ export class PropertyDiscoveryService {
       }
       if (
         filters.propertyType &&
-        !this.matchesPropertyTypeFilter(filters.propertyType, [r.propertyType])
+        !this.matchesPropertyTypeFilter(filters.propertyType, [r.propertyType, r.typology])
       ) {
         continue;
       }
@@ -912,6 +924,7 @@ export class PropertyDiscoveryService {
           bedroomCount: r.bedroomCount,
           plotArea: r.plotArea ?? null,
           propertyType: r.propertyType,
+          typology: r.typology,
           slug: r.slug,
           description: r.description,
         });
@@ -936,9 +949,12 @@ export class PropertyDiscoveryService {
         type: 'RENT' as const,
         project: bp,
         propertyType: r.propertyType as PropertyType,
+        typology: resolveConfigurationTypology(r.typology, r.propertyType),
         configuration: r.configuration ?? null,
         bedroomCount: r.bedroomCount ?? null,
         carpetArea: r.carpetArea ?? null,
+        builtUpArea: r.builtUpArea ?? null,
+        superBuiltUpArea: r.superBuiltUpArea ?? null,
         plotArea: r.plotArea ?? null,
         monthlyRent: r.monthlyRent,
         maintenance: r.maintenance,
@@ -1535,7 +1551,9 @@ export class PropertyDiscoveryService {
         propertyType: r.propertyType as PropertyType,
         configuration: r.configuration ?? null,
         bedroomCount: r.bedroomCount ?? null,
-        carpetArea: r.carpetArea ?? r.builtUpArea ?? null,
+        carpetArea: r.carpetArea ?? null,
+        builtUpArea: r.builtUpArea ?? null,
+        superBuiltUpArea: r.superBuiltUpArea ?? null,
         plotArea: r.plotArea ?? null,
         askingPrice: r.askingPrice,
         furnishing: r.furnishing ?? null,
@@ -1576,7 +1594,7 @@ export class PropertyDiscoveryService {
       }
 
       // 4. Area compatibility
-      if (isAreaCompatible(item.carpetArea)) score += 14;
+      if (isAreaCompatible(item.carpetArea ?? item.builtUpArea ?? item.superBuiltUpArea ?? null)) score += 14;
 
       // 5. Furnishing & property type
       if (item.propertyType && item.propertyType === currentProject.propertyType) score += 10;
@@ -1638,7 +1656,9 @@ export class PropertyDiscoveryService {
         propertyType: r.propertyType as PropertyType,
         configuration: r.configuration ?? null,
         bedroomCount: r.bedroomCount ?? null,
-        carpetArea: r.carpetArea ?? r.builtUpArea ?? null,
+        carpetArea: r.carpetArea ?? null,
+        builtUpArea: r.builtUpArea ?? null,
+        superBuiltUpArea: r.superBuiltUpArea ?? null,
         plotArea: r.plotArea ?? null,
         monthlyRent: r.monthlyRent,
         maintenance: r.maintenance,
@@ -1684,7 +1704,7 @@ export class PropertyDiscoveryService {
       }
 
       // 4. Area compatibility
-      if (isAreaCompatible(item.carpetArea)) score += 14;
+      if (isAreaCompatible(item.carpetArea ?? item.builtUpArea ?? item.superBuiltUpArea ?? null)) score += 14;
 
       // 5. Furnishing & property type
       if (item.propertyType && item.propertyType === currentProject.propertyType) score += 10;
@@ -1811,6 +1831,15 @@ export class PropertyDiscoveryService {
       slug: string;
       shortDescription: string | null;
       description: string | null;
+      latitude?: number | null;
+      longitude?: number | null;
+      projectCoordinates?: {
+        latitude: number;
+        longitude: number;
+        isExactProjectLocation: boolean;
+      } | null;
+      nearbyPlaces?: NearbyPlaceDto[];
+      nearbyDisclosure?: string | null;
     } | null;
   }> {
     const limit = params.limit ?? 6;
@@ -1821,15 +1850,80 @@ export class PropertyDiscoveryService {
     ]);
 
     // Resolve effective location ID from standalone locationId or parent project locationId
+    const parentProj = params.projectId ? maps.projectMap.get(params.projectId) ?? null : null;
     let effectiveLocationId = params.locationId || null;
-    if (!effectiveLocationId && params.projectId) {
-      const parentProj = maps.projectMap.get(params.projectId);
-      if (parentProj?.locationId) {
-        effectiveLocationId = parentProj.locationId;
-      }
+    if (!effectiveLocationId && parentProj?.locationId) {
+      effectiveLocationId = parentProj.locationId;
     }
 
     const locEntity = effectiveLocationId ? maps.locMap.get(effectiveLocationId) : null;
+
+    // Resolve honest listing coordinates:
+    // 1. If linked to a project with valid, non-centroid-copy coordinates -> verified project complex location
+    // 2. Otherwise fall back to approximate locality centroid (never invent coordinates)
+    const hasLocCoords =
+      locEntity !== null &&
+      locEntity !== undefined &&
+      isValidCoordinate(locEntity.latitude, locEntity.longitude) &&
+      locEntity.latitude !== null &&
+      locEntity.latitude !== undefined &&
+      locEntity.longitude !== null &&
+      locEntity.longitude !== undefined;
+
+    const hasProjCoords =
+      parentProj !== null &&
+      isValidCoordinate(parentProj.latitude, parentProj.longitude) &&
+      parentProj.latitude !== null &&
+      parentProj.latitude !== undefined &&
+      parentProj.longitude !== null &&
+      parentProj.longitude !== undefined;
+
+    const projIsCentroidCopy =
+      hasProjCoords &&
+      hasLocCoords &&
+      isCentroidCoordinateCopy(
+        Number(parentProj!.latitude),
+        Number(parentProj!.longitude),
+        Number(locEntity!.latitude),
+        Number(locEntity!.longitude)
+      );
+
+    const projectCoordinates = hasProjCoords
+      ? {
+          latitude: Number(parentProj!.latitude),
+          longitude: Number(parentProj!.longitude),
+          isExactProjectLocation: !projIsCentroidCopy,
+        }
+      : null;
+
+    const discoveryOrigin = projectCoordinates
+      ? { latitude: projectCoordinates.latitude, longitude: projectCoordinates.longitude }
+      : hasLocCoords
+        ? { latitude: Number(locEntity!.latitude), longitude: Number(locEntity!.longitude) }
+        : null;
+
+    let nearbyPlaces: NearbyPlaceDto[] = [];
+    let nearbyDisclosure: string | null = null;
+    if (discoveryOrigin) {
+      try {
+        const connectivity = await nearbyPlaceService.getLocationCentroidConnectivity(
+          {
+            latitude: discoveryOrigin.latitude,
+            longitude: discoveryOrigin.longitude,
+            name: locEntity?.name ?? parentProj?.name ?? null,
+            slug: locEntity?.slug ?? null,
+          },
+          { limit: 12 }
+        );
+        nearbyPlaces = connectivity.places;
+        nearbyDisclosure = projectCoordinates?.isExactProjectLocation
+          ? `Straight-line distances from the verified ${parentProj?.name || 'project'} complex; exact tower/flat entry shared upon site visit.`
+          : connectivity.disclosureMessage;
+      } catch {
+        nearbyPlaces = [];
+      }
+    }
+
     const locationInfo = locEntity
       ? {
           id: locEntity.id,
@@ -1837,6 +1931,11 @@ export class PropertyDiscoveryService {
           slug: locEntity.slug,
           shortDescription: locEntity.shortDescription ?? null,
           description: locEntity.description ?? null,
+          latitude: hasLocCoords ? Number(locEntity.latitude) : null,
+          longitude: hasLocCoords ? Number(locEntity.longitude) : null,
+          projectCoordinates,
+          nearbyPlaces,
+          nearbyDisclosure,
         }
       : null;
 
@@ -1928,7 +2027,9 @@ export class PropertyDiscoveryService {
             propertyType: r.propertyType as PropertyType,
             configuration: r.configuration ?? null,
             bedroomCount: r.bedroomCount ?? null,
-            carpetArea: r.carpetArea ?? r.builtUpArea ?? null,
+            carpetArea: r.carpetArea ?? null,
+            builtUpArea: r.builtUpArea ?? null,
+            superBuiltUpArea: r.superBuiltUpArea ?? null,
             plotArea: r.plotArea ?? null,
             askingPrice: r.askingPrice,
             furnishing: r.furnishing ?? null,
@@ -2029,7 +2130,9 @@ export class PropertyDiscoveryService {
             propertyType: r.propertyType as PropertyType,
             configuration: r.configuration ?? null,
             bedroomCount: r.bedroomCount ?? null,
-            carpetArea: r.carpetArea ?? r.builtUpArea ?? null,
+            carpetArea: r.carpetArea ?? null,
+            builtUpArea: r.builtUpArea ?? null,
+            superBuiltUpArea: r.superBuiltUpArea ?? null,
             plotArea: r.plotArea ?? null,
             monthlyRent: r.monthlyRent,
             maintenance: r.maintenance,

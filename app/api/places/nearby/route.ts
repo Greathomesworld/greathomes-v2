@@ -122,14 +122,22 @@ export async function GET(req: NextRequest) {
   // Mode 2: Explicit coordinate lookup
   if (
     locationStatusParam === 'APPROXIMATE_LOCATION' ||
+    locationStatusParam === 'UNVERIFIED_COORDINATES' ||
     coordinateSourceParam === 'LOCATION'
   ) {
+    const requestedStatus =
+      locationStatusParam === 'UNVERIFIED_COORDINATES'
+        ? 'UNVERIFIED_COORDINATES'
+        : 'APPROXIMATE_LOCATION';
+    const requestedSource =
+      requestedStatus === 'UNVERIFIED_COORDINATES' ? 'PROJECT' : 'LOCATION';
+
     const connectivity = await nearbyPlaceService.getProjectNearbyConnectivity(
       {
         latitude: latStr ? parseFloat(latStr) : null,
         longitude: lngStr ? parseFloat(lngStr) : null,
-        locationStatus: 'APPROXIMATE_LOCATION',
-        coordinateSource: 'LOCATION',
+        locationStatus: requestedStatus,
+        coordinateSource: requestedSource,
         hasVerifiedProjectCoordinates: false,
       },
       { radiusKm, limit, category, allowRoadRouting: false }
@@ -200,40 +208,30 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  // Security audit safeguard: Restrict arbitrary spatial probing to supported operational market bounds
-  // West Bengal / Kolkata Regional Market: Lat [21.5, 27.5], Lng [85.5, 89.9]
-  const isWithinOperationalMarket =
-    latitude >= 21.5 && latitude <= 27.5 && longitude >= 85.5 && longitude <= 89.9;
-
-  if (!isWithinOperationalMarket) {
+  // Pan-India spatial guard: Restrict arbitrary spatial probing to India bounds [6.0..37.6, 68.0..97.5]
+  const { isWithinIndiaBounds } = await import('@/src/domain/projects/locationGovernance');
+  if (!isWithinIndiaBounds(latitude, longitude)) {
     return withCorrelationHeaders(
       NextResponse.json(
-        { error: 'Spatial queries are restricted to supported operational regional markets (West Bengal / Kolkata).' },
+        { error: 'Spatial queries are restricted to valid geographic bounds within India.' },
         { status: 400 }
       ),
       ctx.requestId
     );
   }
 
-  // Abuse Protection: Raw coordinate queries without a verified projectId/projectSlug
-  // return verified straight-line geodesic places ONLY (`allowRoadRouting: false`, `maxRoutedPlaces: 0`)
-  // so arbitrary coordinate probing cannot trigger upstream routing calls or pollute the route cache.
-  const connectivity = await nearbyPlaceService.getProjectNearbyConnectivity(
+  // Abuse Protection & Origin Honesty: Raw coordinate queries without a verified projectId/projectSlug
+  // are classified as UNVERIFIED_COORDINATES (never VERIFIED_PROJECT_LOCATION), return straight-line
+  // geodesic distances only, and keep hasVerifiedProjectCoordinates and isExactEntranceToEntrance false.
+  const connectivity = await nearbyPlaceService.getArbitraryCoordinateConnectivity(
     {
       latitude,
       longitude,
-      projectLatitude: latitude,
-      projectLongitude: longitude,
-      locationStatus: 'VERIFIED_PROJECT_LOCATION',
-      coordinateSource: 'PROJECT',
-      hasVerifiedProjectCoordinates: true,
     },
     {
       radiusKm,
       limit,
       category,
-      maxRoutedPlaces: 0,
-      allowRoadRouting: false,
     }
   );
 
@@ -247,11 +245,12 @@ export async function GET(req: NextRequest) {
       },
       originStatus: connectivity.originStatus,
       coordinateSource: connectivity.coordinateSource,
-      hasVerifiedProjectCoordinates: connectivity.hasVerifiedProjectCoordinates,
+      hasVerifiedProjectCoordinates: false,
       routingProvider: 'NONE',
       attribution: null,
       disclosureMessage:
-        'Arbitrary coordinate lookup returns verified straight-line geodesic distances only. Pass a verified projectId or projectSlug for project road-route connectivity.',
+        connectivity.disclosureMessage ||
+        'Arbitrary coordinate lookup returns straight-line geodesic distances only. Destination coordinate precision is labeled per landmark. Pass a verified projectId or projectSlug for project road-route connectivity.',
       radiusKm,
       data: connectivity.places,
     }),

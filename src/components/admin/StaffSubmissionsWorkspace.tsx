@@ -19,6 +19,10 @@ import {
 import { useAdminAuth } from '@/src/components/admin/AdminAuthProvider';
 import { getAdminHeaders } from '@/src/lib/adminAuth';
 import { safeFetchJson } from '@/src/lib/safeApiFetch';
+import {
+  CANONICAL_PROPERTY_TYPE_OPTIONS,
+  formatCanonicalPropertyTypeLabel,
+} from '@/src/domain/properties/canonicalContract';
 
 interface SubmissionSummaryItem {
   id: string;
@@ -315,9 +319,11 @@ export function StaffSubmissionsWorkspace() {
             className="px-3 py-2 text-sm bg-neutral-50 border border-neutral-300 rounded-lg text-neutral-700 focus:outline-none font-display"
           >
             <option value="">All Property Types</option>
-            <option value="APARTMENT">Apartment</option>
-            <option value="INDEPENDENT_HOUSE">Independent House</option>
-            <option value="PLOT">Residential Plot</option>
+            {CANONICAL_PROPERTY_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </select>
 
           <label className="inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold text-neutral-700 bg-neutral-50 border border-neutral-300 rounded-lg cursor-pointer font-display">
@@ -405,7 +411,7 @@ export function StaffSubmissionsWorkspace() {
                     </td>
                     <td className="py-4 px-4">
                       <div className="font-display font-medium text-neutral-900">
-                        {sub.propertyType || 'Property'}
+                        {formatCanonicalPropertyTypeLabel(sub.propertyType)}
                       </div>
                       <div className="text-xs text-neutral-500 flex items-center gap-2 mt-0.5">
                         {sub.listingType === 'RESALE' ? (

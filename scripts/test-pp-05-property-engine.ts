@@ -44,10 +44,10 @@ async function runPp05Tests() {
     delete envRef.DATABASE_URL;
     delete envRef.PERSISTENCE_PROVIDER;
 
-    // Deterministic canonical reference lookup for isolated testing
-    const LOC_RAJARHAT = 'loc-rajarhat-0001';
-    const LOC_NEW_TOWN = 'loc-newtown-0002';
-    const LOC_RAJARHAT_SUB = 'loc-rajarhat-sub-0003';
+    // Deterministic canonical reference lookup for isolated testing (valid UUIDs per Phase 2D Case B)
+    const LOC_RAJARHAT = 'aaaa1111-1111-4111-8111-111111111111';
+    const LOC_NEW_TOWN = 'aaaa2222-2222-4222-8222-222222222222';
+    const LOC_RAJARHAT_SUB = 'aaaa3333-3333-4333-8333-333333333333';
 
     const PROJ_RAJARHAT_ID = '11111111-1111-4111-8111-111111111111';
     const PROJ_NEWTOWN_ID = '22222222-2222-4222-8222-222222222222';

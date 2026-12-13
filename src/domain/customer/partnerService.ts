@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { sql, eq, desc } from 'drizzle-orm';
-import { getDb } from '../../db/client';
+import { sql, eq, and, desc } from 'drizzle-orm';
+import { getDb, isPreviewOrProdDeployment } from '../../db/client';
 import {
   customers,
   customerPartnerProfiles,
@@ -86,29 +86,253 @@ export interface AdminPartnerListItem {
   updatedAt: string;
 }
 
+export interface AdminPartnerAuditEntryDto {
+  id: string;
+  partnerId: string;
+  customerId: string;
+  previousStatus: string | null;
+  newStatus: string;
+  action: PartnerAuditActionType;
+  actingStaffUserId: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
 export interface AdminPartnerDetailDto {
   profile: AdminPartnerListItem & {
     declarationText: string | null;
   };
-  auditHistory: Array<{
-    id: string;
-    customerId: string;
-    previousStatus: string | null;
-    newStatus: string;
-    actingStaffUserId: string | null;
-    reason: string | null;
-    createdAt: string;
-  }>;
+  auditHistory: AdminPartnerAuditEntryDto[];
 }
 
-export type PartnerAdminAction = 'APPROVE' | 'REJECT' | 'SUSPEND' | 'REVOKE' | 'REACTIVATE';
+export type PartnerAdminAction =
+  | 'APPROVE'
+  | 'REJECT'
+  | 'SUSPEND'
+  | 'REVOKE'
+  | 'REACTIVATE'
+  | 'REINSTATE';
+
+export type CanonicalPartnerAdminAction =
+  | 'APPROVE'
+  | 'REJECT'
+  | 'SUSPEND'
+  | 'REVOKE'
+  | 'REINSTATE';
+
+export type PartnerAuditActionType =
+  | 'SUBMIT'
+  | 'APPROVE'
+  | 'REJECT'
+  | 'SUSPEND'
+  | 'REVOKE'
+  | 'REINSTATE'
+  | 'STATUS_CHANGE';
+
+export function normalizePartnerAdminAction(
+  action: PartnerAdminAction
+): CanonicalPartnerAdminAction {
+  return action === 'REACTIVATE' ? 'REINSTATE' : action;
+}
+
+export function derivePartnerAuditAction(
+  previousStatus: string | null | undefined,
+  newStatus: string
+): PartnerAuditActionType {
+  const prev = previousStatus ? String(previousStatus).toUpperCase() : null;
+  const next = String(newStatus).toUpperCase();
+  if (next === 'ACTIVE' && (prev === 'SUSPENDED' || prev === 'REVOKED')) {
+    return 'REINSTATE';
+  }
+  if (next === 'ACTIVE') {
+    return 'APPROVE';
+  }
+  if (next === 'SUSPENDED') {
+    return 'SUSPEND';
+  }
+  if (next === 'REVOKED') {
+    return 'REVOKE';
+  }
+  if (next === 'REJECTED') {
+    return 'REJECT';
+  }
+  if (next === 'PENDING' && (!prev || prev === 'REJECTED')) {
+    return 'SUBMIT';
+  }
+  return 'STATUS_CHANGE';
+}
+
+export interface ResolvedPartnerTransition {
+  canonicalAction: CanonicalPartnerAdminAction;
+  previousStatus: PartnerProfileStatus;
+  nextStatus: PartnerProfileStatus;
+  defaultAuditNote: string;
+  profilePatch: {
+    status: PartnerProfileStatus;
+    approvedByStaffId?: string;
+    approvedAt?: Date;
+    rejectionReason?: string | null;
+    suspensionReason?: string | null;
+    revocationReason?: string | null;
+    updatedAt: Date;
+  };
+}
+
+/**
+ * Pure canonical partner governance state-machine validator shared by both
+ * PostgreSQL and test-only In-Memory repository paths.
+ *
+ * Business rules (Phase 2):
+ * - SUSPEND: ACTIVE -> SUSPENDED (reason >= 5 chars required). Live listings remain untouched.
+ * - REVOKE: PENDING | ACTIVE | REJECTED | SUSPENDED -> REVOKED (reason >= 5 chars required). Live listings remain untouched.
+ * - REINSTATE (or alias REACTIVATE): SUSPENDED | REVOKED -> ACTIVE. Changes partner account status ONLY;
+ *   never modifies listings and rejects ACTIVE / PENDING / REJECTED profiles.
+ */
+export function resolvePartnerAdminTransition(params: {
+  previousStatus: PartnerProfileStatus;
+  action: PartnerAdminAction;
+  reason: string;
+  staffId: string;
+  now: Date;
+}): ResolvedPartnerTransition {
+  const { previousStatus, staffId, now } = params;
+  const canonicalAction = normalizePartnerAdminAction(params.action);
+  const reason = params.reason.trim();
+
+  if (
+    canonicalAction === 'REJECT' ||
+    canonicalAction === 'SUSPEND' ||
+    canonicalAction === 'REVOKE'
+  ) {
+    if (reason.length < 5) {
+      throw new PartnerDomainError(
+        `A clear reason (at least 5 characters) is required when executing ${canonicalAction}.`,
+        400,
+        { code: 'REASON_REQUIRED' }
+      );
+    }
+  }
+
+  switch (canonicalAction) {
+    case 'APPROVE':
+      if (previousStatus !== 'PENDING' && previousStatus !== 'REJECTED') {
+        throw new PartnerDomainError(
+          `Cannot approve partner profile from status ${previousStatus}.`,
+          409,
+          { code: 'INVALID_PARTNER_TRANSITION' }
+        );
+      }
+      return {
+        canonicalAction,
+        previousStatus,
+        nextStatus: 'ACTIVE',
+        defaultAuditNote: 'Partner application approved by admin',
+        profilePatch: {
+          status: 'ACTIVE',
+          approvedByStaffId: staffId,
+          approvedAt: now,
+          rejectionReason: null,
+          suspensionReason: null,
+          updatedAt: now,
+        },
+      };
+
+    case 'REJECT':
+      if (previousStatus !== 'PENDING') {
+        throw new PartnerDomainError(
+          `Cannot reject partner profile from status ${previousStatus}.`,
+          409,
+          { code: 'INVALID_PARTNER_TRANSITION' }
+        );
+      }
+      return {
+        canonicalAction,
+        previousStatus,
+        nextStatus: 'REJECTED',
+        defaultAuditNote: reason,
+        profilePatch: {
+          status: 'REJECTED',
+          rejectionReason: reason,
+          updatedAt: now,
+        },
+      };
+
+    case 'SUSPEND':
+      if (previousStatus !== 'ACTIVE') {
+        throw new PartnerDomainError(
+          `Only ACTIVE partner profiles can be suspended (current status: ${previousStatus}).`,
+          409,
+          { code: 'INVALID_PARTNER_TRANSITION' }
+        );
+      }
+      return {
+        canonicalAction,
+        previousStatus,
+        nextStatus: 'SUSPENDED',
+        defaultAuditNote: reason,
+        profilePatch: {
+          status: 'SUSPENDED',
+          suspensionReason: reason,
+          updatedAt: now,
+        },
+      };
+
+    case 'REVOKE':
+      if (previousStatus === 'REVOKED') {
+        throw new PartnerDomainError(
+          'Partner profile authorization is already REVOKED.',
+          409,
+          { code: 'INVALID_PARTNER_TRANSITION' }
+        );
+      }
+      return {
+        canonicalAction,
+        previousStatus,
+        nextStatus: 'REVOKED',
+        defaultAuditNote: reason,
+        profilePatch: {
+          status: 'REVOKED',
+          revocationReason: reason,
+          updatedAt: now,
+        },
+      };
+
+    case 'REINSTATE':
+      if (previousStatus !== 'SUSPENDED' && previousStatus !== 'REVOKED') {
+        throw new PartnerDomainError(
+          previousStatus === 'ACTIVE'
+            ? 'Partner profile is already ACTIVE and cannot be reinstated.'
+            : `Only SUSPENDED or REVOKED partner profiles can be reinstated (current status: ${previousStatus}).`,
+          409,
+          { code: 'INVALID_PARTNER_TRANSITION' }
+        );
+      }
+      return {
+        canonicalAction,
+        previousStatus,
+        nextStatus: 'ACTIVE',
+        defaultAuditNote: `Partner reinstated from ${previousStatus} to ACTIVE by admin (account status only; existing listings unchanged).`,
+        profilePatch: {
+          status: 'ACTIVE',
+          suspensionReason: null,
+          revocationReason: null,
+          approvedByStaffId: staffId,
+          approvedAt: now,
+          updatedAt: now,
+        },
+      };
+
+    default:
+      throw new PartnerDomainError(`Unsupported partner action: ${String(params.action)}`, 400);
+  }
+}
 
 function resultRows(result: any): any[] {
   return Array.isArray(result?.rows) ? result.rows : [];
 }
 
-function getReadyDb() {
-  const db = getDb();
+function getReadyDb(customDbResolver?: () => ReturnType<typeof getDb>) {
+  const db = customDbResolver ? customDbResolver() : getDb();
   if (!db) {
     throw new PartnerDomainError(
       'Database persistence is required for partner account operations.',
@@ -117,6 +341,42 @@ function getReadyDb() {
     );
   }
   return db;
+}
+
+interface MemoryPartnerRecord {
+  profile: AdminPartnerListItem & { declarationText: string | null };
+  auditHistory: Array<{
+    id: string;
+    partnerId: string;
+    customerId: string;
+    previousStatus: string | null;
+    newStatus: string;
+    actingStaffUserId: string | null;
+    reason: string | null;
+    createdAt: Date;
+  }>;
+}
+
+const memoryPartnerStore = new Map<string, MemoryPartnerRecord>();
+const memoryPartnerLocks = new Map<string, Promise<void>>();
+
+async function withMemoryPartnerLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = memoryPartnerLocks.get(key) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  memoryPartnerLocks.set(key, chained);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (memoryPartnerLocks.get(key) === chained) {
+      memoryPartnerLocks.delete(key);
+    }
+  }
 }
 
 export function validatePartnerRegistrationInput(
@@ -676,6 +936,127 @@ function mapPartnerCustomerDto(row: any, partnerStatus: PartnerProfileStatus | n
 }
 
 export class PartnerService {
+  private readonly dbResolver?: () => ReturnType<typeof getDb>;
+  private allowTestMemoryPersistence: boolean;
+
+  constructor(options?: {
+    dbResolver?: () => ReturnType<typeof getDb>;
+    allowTestMemoryPersistence?: boolean;
+  }) {
+    this.dbResolver = options?.dbResolver;
+    this.allowTestMemoryPersistence = Boolean(options?.allowTestMemoryPersistence);
+  }
+
+  private isStrictTestEnvironment(): boolean {
+    if (process.env.NODE_ENV !== 'test') return false;
+    if (isPreviewOrProdDeployment()) return false;
+    if (
+      process.env.VERCEL_ENV === 'production' ||
+      process.env.VERCEL_ENV === 'preview'
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private isTestMemoryActive(): boolean {
+    return this.isStrictTestEnvironment() && this.allowTestMemoryPersistence === true;
+  }
+
+  enableTestMemoryMode(): void {
+    if (!this.isStrictTestEnvironment()) {
+      throw new PartnerDomainError(
+        'In-memory partner persistence is disabled outside isolated test execution.',
+        503,
+        { code: 'PERSISTENCE_UNAVAILABLE' }
+      );
+    }
+    this.allowTestMemoryPersistence = true;
+  }
+
+  disableTestMemoryMode(): void {
+    this.allowTestMemoryPersistence = false;
+  }
+
+  resetMemoryStoreForTesting(): void {
+    if (!this.isStrictTestEnvironment()) {
+      throw new PartnerDomainError(
+        'Test memory reset requires isolated test execution.',
+        503,
+        { code: 'PERSISTENCE_UNAVAILABLE' }
+      );
+    }
+    memoryPartnerStore.clear();
+    memoryPartnerLocks.clear();
+  }
+
+  seedMemoryPartnerForTesting(params: {
+    profile: AdminPartnerListItem & { declarationText?: string | null };
+    auditHistory?: Array<{
+      id: string;
+      previousStatus: string | null;
+      newStatus: string;
+      actingStaffUserId?: string | null;
+      reason?: string | null;
+      createdAt?: Date | string;
+    }>;
+  }): void {
+    if (!this.isTestMemoryActive()) {
+      throw new PartnerDomainError(
+        'Test memory partner seeding requires NODE_ENV=test and explicit test memory activation.',
+        503,
+        { code: 'PERSISTENCE_UNAVAILABLE' }
+      );
+    }
+    const profile: AdminPartnerListItem & { declarationText: string | null } = {
+      ...params.profile,
+      declarationText: params.profile.declarationText ?? CANONICAL_PARTNER_ONBOARDING_DECLARATION_TEXT,
+    };
+    const history = (params.auditHistory || []).map((h) => ({
+      id: h.id,
+      partnerId: profile.id,
+      customerId: profile.customerId,
+      previousStatus: h.previousStatus ?? null,
+      newStatus: h.newStatus,
+      actingStaffUserId: h.actingStaffUserId ?? null,
+      reason: h.reason ?? null,
+      createdAt: h.createdAt ? new Date(h.createdAt) : new Date(),
+    }));
+    memoryPartnerStore.set(profile.id, { profile, auditHistory: history });
+  }
+
+  private findMemoryRecord(partnerOrCustomerId: string): MemoryPartnerRecord | null {
+    const direct = memoryPartnerStore.get(partnerOrCustomerId);
+    if (direct) return direct;
+    for (const rec of memoryPartnerStore.values()) {
+      if (rec.profile.customerId === partnerOrCustomerId) {
+        return rec;
+      }
+    }
+    return null;
+  }
+
+  private toMemoryDetailDto(rec: MemoryPartnerRecord): AdminPartnerDetailDto {
+    const sortedHistory = [...rec.auditHistory]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .filter((h) => h.newStatus !== 'OWNER')
+      .map((h) => ({
+        id: h.id,
+        partnerId: rec.profile.id,
+        customerId: h.customerId,
+        previousStatus: h.previousStatus ?? null,
+        newStatus: h.newStatus,
+        action: derivePartnerAuditAction(h.previousStatus, h.newStatus),
+        actingStaffUserId: h.actingStaffUserId ?? null,
+        reason: h.reason,
+        createdAt: h.createdAt.toISOString(),
+      }));
+    return {
+      profile: { ...rec.profile },
+      auditHistory: sortedHistory,
+    };
+  }
+
   async getCustomerPartnerStatusDetail(customerId: string): Promise<
     PartnerEligibilityStatus & {
       accountType: CustomerAccountType | null;
@@ -1137,11 +1518,66 @@ export class PartnerService {
       REVOKED: number;
     };
   }> {
-    const db = getReadyDb();
-    const schemaCaps = await getPartnerSchemaCapabilities(db);
     const page = Math.max(1, options.page || 1);
     const limit = Math.min(100, Math.max(1, options.limit || 20));
     const offset = (page - 1) * limit;
+
+    if (this.isTestMemoryActive() && !this.dbResolver) {
+      const statusFilter =
+        options.status && options.status !== 'ALL'
+          ? options.status.trim().toUpperCase()
+          : null;
+      const searchTerm = options.search?.trim() ? options.search.trim().toLowerCase() : null;
+      const countsByStatus = {
+        ALL: 0,
+        PENDING: 0,
+        ACTIVE: 0,
+        REJECTED: 0,
+        SUSPENDED: 0,
+        REVOKED: 0,
+      };
+      const allProfiles = Array.from(memoryPartnerStore.values()).map((r) => ({ ...r.profile }));
+      for (const p of allProfiles) {
+        countsByStatus.ALL += 1;
+        if (p.status in countsByStatus) {
+          countsByStatus[p.status as keyof typeof countsByStatus] += 1;
+        }
+      }
+      const filtered = allProfiles.filter((item) => {
+        if (statusFilter && item.status !== statusFilter) return false;
+        if (searchTerm) {
+          const haystack = [
+            item.agencyName,
+            item.locality,
+            item.city,
+            item.agencyContactPhone,
+            item.customerName,
+            item.customerPhone,
+            item.customerEmail,
+            item.id,
+            item.customerId,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          if (!haystack.includes(searchTerm)) return false;
+        }
+        return true;
+      });
+      return {
+        items: filtered.slice(offset, offset + limit),
+        pagination: {
+          total: filtered.length,
+          page,
+          limit,
+          totalPages: Math.max(1, Math.ceil(filtered.length / limit)),
+        },
+        countsByStatus,
+      };
+    }
+
+    const db = getReadyDb(this.dbResolver);
+    const schemaCaps = await getPartnerSchemaCapabilities(db);
 
     const statusFilter =
       options.status && options.status !== 'ALL'
@@ -1383,7 +1819,17 @@ export class PartnerService {
   }
 
   async getPartnerDetailForAdmin(partnerOrCustomerId: string): Promise<AdminPartnerDetailDto> {
-    const db = getReadyDb();
+    if (this.isTestMemoryActive() && !this.dbResolver) {
+      const rec = this.findMemoryRecord(partnerOrCustomerId);
+      if (!rec) {
+        throw new PartnerDomainError('Partner application not found.', 404, {
+          code: 'PARTNER_NOT_FOUND',
+        });
+      }
+      return this.toMemoryDetailDto(rec);
+    }
+
+    const db = getReadyDb(this.dbResolver);
     const schemaCaps = await getPartnerSchemaCapabilities(db);
 
     let r: any;
@@ -1460,9 +1906,11 @@ export class PartnerService {
       .where(eq(customerPartnerAuditHistory.customerId, String(r.customer_id)))
       .orderBy(desc(customerPartnerAuditHistory.createdAt));
 
+    const partnerId = String(r.id);
+
     return {
       profile: {
-        id: String(r.id),
+        id: partnerId,
         customerId: String(r.customer_id),
         customerName: String(r.customer_name || ''),
         customerPhone: r.customer_phone ?? null,
@@ -1493,9 +1941,11 @@ export class PartnerService {
         .filter((h) => h.newStatus !== 'OWNER')
         .map((h) => ({
           id: h.id,
+          partnerId,
           customerId: h.customerId,
           previousStatus: h.previousStatus ?? null,
           newStatus: h.newStatus,
+          action: derivePartnerAuditAction(h.previousStatus, h.newStatus),
           actingStaffUserId: h.actingStaffUserId ?? null,
           reason: decodeLegacyPartnerAuditReason(h.reason).note,
           createdAt: h.createdAt.toISOString(),
@@ -1509,20 +1959,118 @@ export class PartnerService {
     req: RequestLike | null,
     input: { action: PartnerAdminAction; reason?: string }
   ): Promise<AdminPartnerDetailDto> {
-    const db = getReadyDb();
-    const schemaCaps = await getPartnerSchemaCapabilities(db);
     const action = input.action;
+    const canonicalAction = normalizePartnerAdminAction(action);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
 
-    if (action === 'REJECT' || action === 'SUSPEND' || action === 'REVOKE') {
+    if (
+      canonicalAction === 'REJECT' ||
+      canonicalAction === 'SUSPEND' ||
+      canonicalAction === 'REVOKE'
+    ) {
       if (reason.length < 5) {
         throw new PartnerDomainError(
-          `A clear reason (at least 5 characters) is required when executing ${action}.`,
+          `A clear reason (at least 5 characters) is required when executing ${canonicalAction}.`,
           400,
           { code: 'REASON_REQUIRED' }
         );
       }
     }
+
+    // Test-only In-Memory parity path (strictly disabled in Preview/Production and non-test runtimes)
+    if (this.isTestMemoryActive() && !this.dbResolver) {
+      const existingPeek = this.findMemoryRecord(partnerOrCustomerId);
+      const lockKey = existingPeek ? existingPeek.profile.id : partnerOrCustomerId;
+
+      const memResult = await withMemoryPartnerLock(lockKey, async () => {
+        const rec = this.findMemoryRecord(partnerOrCustomerId);
+        if (!rec) {
+          throw new PartnerDomainError('Partner profile not found.', 404, {
+            code: 'PARTNER_NOT_FOUND',
+          });
+        }
+        const now = new Date();
+        const transition = resolvePartnerAdminTransition({
+          previousStatus: rec.profile.status,
+          action,
+          reason,
+          staffId: staff.id,
+          now,
+        });
+
+        // Apply partner account status transition ONLY — never touches listings or submissions
+        rec.profile.status = transition.nextStatus;
+        rec.profile.updatedAt = now.toISOString();
+        if ('approvedByStaffId' in transition.profilePatch) {
+          rec.profile.approvedByStaffId = transition.profilePatch.approvedByStaffId ?? null;
+        }
+        if ('approvedAt' in transition.profilePatch) {
+          rec.profile.approvedAt = transition.profilePatch.approvedAt
+            ? transition.profilePatch.approvedAt.toISOString()
+            : null;
+        }
+        if ('rejectionReason' in transition.profilePatch) {
+          rec.profile.rejectionReason = transition.profilePatch.rejectionReason ?? null;
+        }
+        if ('suspensionReason' in transition.profilePatch) {
+          rec.profile.suspensionReason = transition.profilePatch.suspensionReason ?? null;
+        }
+        if ('revocationReason' in transition.profilePatch) {
+          rec.profile.revocationReason = transition.profilePatch.revocationReason ?? null;
+        }
+
+        const historyId = `pah_${crypto.randomUUID()}`;
+        const auditNote = reason || transition.defaultAuditNote;
+        // Append-only audit trail (preserves all prior suspension/revocation history)
+        rec.auditHistory.push({
+          id: historyId,
+          partnerId: rec.profile.id,
+          customerId: rec.profile.customerId,
+          previousStatus: transition.previousStatus,
+          newStatus: transition.nextStatus,
+          actingStaffUserId: staff.id,
+          reason: auditNote,
+          createdAt: now,
+        });
+
+        return {
+          profileId: rec.profile.id,
+          customerId: rec.profile.customerId,
+          agencyName: rec.profile.agencyName,
+          previousStatus: transition.previousStatus,
+          nextStatus: transition.nextStatus,
+          canonicalAction: transition.canonicalAction,
+          historyId,
+          detail: this.toMemoryDetailDto(rec),
+        };
+      });
+
+      await auditService.record(req, staff, {
+        action: memResult.canonicalAction,
+        resourceType: 'CUSTOMER_PARTNER',
+        resourceId: memResult.profileId,
+        resourceLabel: memResult.agencyName || memResult.customerId,
+        before: { status: memResult.previousStatus },
+        after: { status: memResult.nextStatus },
+        metadata: {
+          partnerId: memResult.profileId,
+          customerId: memResult.customerId,
+          action: memResult.canonicalAction,
+          requestedAction: action,
+          previousStatus: memResult.previousStatus,
+          newStatus: memResult.nextStatus,
+          reason: reason || null,
+          historyId: memResult.historyId,
+          listingsModified: false,
+        },
+        success: true,
+      });
+
+      return memResult.detail;
+    }
+
+    const db = getReadyDb(this.dbResolver);
+    const schemaCaps = await getPartnerSchemaCapabilities(db);
 
     const txResult = await db.transaction(async (tx: any) => {
       const existingRows = resultRows(
@@ -1541,92 +2089,34 @@ export class PartnerService {
       }
 
       const previousStatus = String(profile.status) as PartnerProfileStatus;
-      let nextStatus: PartnerProfileStatus;
       const now = new Date();
-      const updatePatch: Record<string, any> = { updatedAt: now };
+      const transition = resolvePartnerAdminTransition({
+        previousStatus,
+        action,
+        reason,
+        staffId: staff.id,
+        now,
+      });
 
-      switch (action) {
-        case 'APPROVE':
-          if (previousStatus !== 'PENDING' && previousStatus !== 'REJECTED') {
-            throw new PartnerDomainError(
-              `Cannot approve partner profile from status ${previousStatus}.`,
-              409,
-              { code: 'INVALID_PARTNER_TRANSITION' }
-            );
-          }
-          nextStatus = 'ACTIVE';
-          updatePatch.status = 'ACTIVE';
-          updatePatch.approvedByStaffId = staff.id;
-          updatePatch.approvedAt = now;
-          updatePatch.rejectionReason = null;
-          updatePatch.suspensionReason = null;
-          break;
+      const nextStatus = transition.nextStatus;
+      const updatePatch: Record<string, any> = { ...transition.profilePatch };
 
-        case 'REJECT':
-          if (previousStatus !== 'PENDING') {
-            throw new PartnerDomainError(
-              `Cannot reject partner profile from status ${previousStatus}.`,
-              409,
-              { code: 'INVALID_PARTNER_TRANSITION' }
-            );
-          }
-          nextStatus = 'REJECTED';
-          updatePatch.status = 'REJECTED';
-          updatePatch.rejectionReason = reason;
-          break;
-
-        case 'SUSPEND':
-          if (previousStatus !== 'ACTIVE') {
-            throw new PartnerDomainError(
-              `Only ACTIVE partner profiles can be suspended (current status: ${previousStatus}).`,
-              409,
-              { code: 'INVALID_PARTNER_TRANSITION' }
-            );
-          }
-          nextStatus = 'SUSPENDED';
-          updatePatch.status = 'SUSPENDED';
-          updatePatch.suspensionReason = reason;
-          break;
-
-        case 'REVOKE':
-          if (previousStatus === 'REVOKED') {
-            throw new PartnerDomainError(
-              'Partner profile authorization is already REVOKED.',
-              409,
-              { code: 'INVALID_PARTNER_TRANSITION' }
-            );
-          }
-          nextStatus = 'REVOKED';
-          updatePatch.status = 'REVOKED';
-          updatePatch.revocationReason = reason;
-          break;
-
-        case 'REACTIVATE':
-          if (previousStatus !== 'SUSPENDED') {
-            throw new PartnerDomainError(
-              previousStatus === 'REVOKED'
-                ? 'Revoked partner authorizations cannot be reactivated.'
-                : `Only SUSPENDED partner profiles can be reactivated (current status: ${previousStatus}).`,
-              409,
-              { code: 'INVALID_PARTNER_TRANSITION' }
-            );
-          }
-          nextStatus = 'ACTIVE';
-          updatePatch.status = 'ACTIVE';
-          updatePatch.suspensionReason = null;
-          updatePatch.approvedByStaffId = staff.id;
-          updatePatch.approvedAt = now;
-          break;
-
-        default:
-          throw new PartnerDomainError(`Unsupported partner action: ${String(action)}`, 400);
-      }
-
+      // Conditional compare-and-swap guard inside FOR UPDATE transaction prevents duplicate transitions
+      let updatedRows: Array<{ id: string; status: string }> = [];
       if (schemaCaps.hasExtendedPartnerProfileColumns) {
-        await tx
+        updatedRows = await tx
           .update(customerPartnerProfiles)
           .set(updatePatch)
-          .where(eq(customerPartnerProfiles.id, String(profile.id)));
+          .where(
+            and(
+              eq(customerPartnerProfiles.id, String(profile.id)),
+              eq(customerPartnerProfiles.status, previousStatus)
+            )
+          )
+          .returning({
+            id: customerPartnerProfiles.id,
+            status: customerPartnerProfiles.status,
+          });
       } else {
         const legacyPatch: Record<string, any> = {
           status: updatePatch.status,
@@ -1644,10 +2134,27 @@ export class PartnerService {
         if ('revocationReason' in updatePatch) {
           legacyPatch.revocationReason = updatePatch.revocationReason;
         }
-        await tx
+        updatedRows = await tx
           .update(customerPartnerProfiles)
           .set(legacyPatch)
-          .where(eq(customerPartnerProfiles.id, String(profile.id)));
+          .where(
+            and(
+              eq(customerPartnerProfiles.id, String(profile.id)),
+              eq(customerPartnerProfiles.status, previousStatus)
+            )
+          )
+          .returning({
+            id: customerPartnerProfiles.id,
+            status: customerPartnerProfiles.status,
+          });
+      }
+
+      if (!Array.isArray(updatedRows) || updatedRows.length !== 1) {
+        throw new PartnerDomainError(
+          `Partner status changed concurrently from ${previousStatus}; please refresh and retry.`,
+          409,
+          { code: 'INVALID_PARTNER_TRANSITION' }
+        );
       }
 
       if (schemaCaps.hasCustomerAccountType) {
@@ -1667,13 +2174,13 @@ export class PartnerService {
           existingMeta = {
             ...existingMeta,
             rejectionReason:
-              action === 'REJECT'
+              canonicalAction === 'REJECT'
                 ? reason
-                : action === 'APPROVE'
+                : canonicalAction === 'APPROVE'
                   ? null
                   : existingMeta.rejectionReason ?? null,
           };
-        } else if (action === 'REJECT') {
+        } else if (canonicalAction === 'REJECT') {
           existingMeta = {
             agencyName: null,
             businessAddress: null,
@@ -1689,7 +2196,7 @@ export class PartnerService {
       }
 
       const historyId = `pah_${crypto.randomUUID()}`;
-      const auditNote = reason || `Partner status updated via ${action}`;
+      const auditNote = reason || transition.defaultAuditNote;
       await tx.insert(customerPartnerAuditHistory).values({
         id: historyId,
         customerId: String(profile.customer_id),
@@ -1710,26 +2217,37 @@ export class PartnerService {
           : existingMeta?.agencyName ?? null,
         previousStatus,
         nextStatus,
+        canonicalAction: transition.canonicalAction,
         historyId,
       };
     });
 
     await auditService.record(req, staff, {
-      action,
+      action: txResult.canonicalAction,
       resourceType: 'CUSTOMER_PARTNER',
       resourceId: txResult.profileId,
       resourceLabel: txResult.agencyName || txResult.customerId,
       before: { status: txResult.previousStatus },
       after: { status: txResult.nextStatus },
       metadata: {
+        partnerId: txResult.profileId,
         customerId: txResult.customerId,
+        action: txResult.canonicalAction,
+        requestedAction: action,
+        previousStatus: txResult.previousStatus,
+        newStatus: txResult.nextStatus,
         reason: reason || null,
         historyId: txResult.historyId,
+        listingsModified: false,
       },
       success: true,
     });
 
-    const notificationCopy = buildPartnerNotificationCopy(txResult.nextStatus, reason);
+    const notificationCopy = buildPartnerNotificationCopy(
+      txResult.nextStatus,
+      reason,
+      txResult.previousStatus
+    );
     try {
       await notificationService.createNotification({
         customerId: txResult.customerId,
@@ -1742,6 +2260,7 @@ export class PartnerService {
         metadata: {
           previousStatus: txResult.previousStatus,
           newStatus: txResult.nextStatus,
+          action: txResult.canonicalAction,
           reason: reason || null,
         },
       });
@@ -1755,10 +2274,18 @@ export class PartnerService {
 
 function buildPartnerNotificationCopy(
   status: PartnerProfileStatus,
-  reason: string
+  reason: string,
+  previousStatus?: PartnerProfileStatus
 ): { title: string; message: string } {
   switch (status) {
     case 'ACTIVE':
+      if (previousStatus === 'SUSPENDED' || previousStatus === 'REVOKED') {
+        return {
+          title: 'Listing Partner Account Reinstated',
+          message:
+            'Your Great Homes Listing Partner account has been reinstated and is now active. You may resume submitting verified owner-consented properties. Existing listings remain unchanged.',
+        };
+      }
       return {
         title: 'Listing Partner Account Approved',
         message:
@@ -1776,14 +2303,14 @@ function buildPartnerNotificationCopy(
         title: 'Partner Submission Privileges Suspended',
         message: reason
           ? `Your Listing Partner account has been suspended: ${reason}. Existing live listings remain unaffected unless deactivated separately.`
-          : 'Your Listing Partner account has been suspended. Please contact Great Homes support.',
+          : 'Your Listing Partner account has been suspended. Existing live listings remain unaffected unless deactivated separately.',
       };
     case 'REVOKED':
       return {
         title: 'Listing Partner Authorization Revoked',
         message: reason
-          ? `Your Great Homes Listing Partner authorization has been permanently revoked: ${reason}.`
-          : 'Your Great Homes Listing Partner authorization has been permanently revoked.',
+          ? `Your Great Homes Listing Partner authorization has been revoked: ${reason}. Existing live listings remain unaffected unless deactivated separately.`
+          : 'Your Great Homes Listing Partner authorization has been revoked. Existing live listings remain unaffected unless deactivated separately.',
       };
     default:
       return {

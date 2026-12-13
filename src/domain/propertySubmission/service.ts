@@ -5,10 +5,12 @@ import {
   SubmissionRecord,
   PropertySubmissionDomainError,
   CustomerSubmissionDetail,
+  DeleteDraftResult,
   ListCustomerSubmissionsOptions,
   PaginatedCustomerSubmissionsResult,
   mapMediaAssetToSubmissionPhoto,
 } from './repository.ts';
+import { getStorageProviderForAsset } from '../media/storage/storageProvider.ts';
 import {
   validateSubmissionForSubmit,
   validateConditionalPropertyRules,
@@ -29,6 +31,7 @@ import {
 } from './validation.ts';
 import { hasCapability, type StaffCapability } from '../auth/capabilityModel.ts';
 import type { StaffRole } from '../auth/roles.ts';
+import type { SuperAdminExceptionInput } from '../properties/canonicalContract.ts';
 
 function assertStaffRoleCapability(actorRole: string, capability: StaffCapability): void {
   if (capability === 'submission.override' && actorRole !== 'SUPER_ADMIN') {
@@ -154,6 +157,30 @@ export class PropertySubmissionService {
       projectId?: string | null;
       isCustomLocality?: boolean;
     };
+
+    if (loc.isCustomLocality && loc.locationId) {
+      throw new PropertySubmissionDomainError(
+        'A canonical locality ID cannot be linked when using a custom locality.',
+        400,
+        {
+          'location.locationId':
+            'A canonical locality ID cannot be linked when using a custom locality.',
+        }
+      );
+    }
+
+    if (loc.locationId) {
+      const canonicalLocation = await this.referenceLookup.findLocationById(loc.locationId);
+      if (!canonicalLocation) {
+        throw new PropertySubmissionDomainError(
+          `LOCATION_NOT_FOUND: Selected canonical locality '${loc.locationId}' does not exist.`,
+          400,
+          {
+            'location.locationId': 'Selected canonical locality does not exist.',
+          }
+        );
+      }
+    }
 
     if (!loc.projectId) return;
 
@@ -496,6 +523,30 @@ export class PropertySubmissionService {
     return await this.repo.withdraw(id, customerId.trim());
   }
 
+  async deleteDraft(
+    id: string,
+    customerId: string,
+    options?: { beforeCommitHook?: () => Promise<void> | void }
+  ): Promise<DeleteDraftResult> {
+    if (!customerId || !customerId.trim()) {
+      throw new PropertySubmissionDomainError('Authenticated customer identity is required.', 401);
+    }
+    const result = await this.repo.deleteDraft(id, customerId.trim(), options);
+
+    // Post-commit best-effort physical cleanup ONLY for storage keys with zero remaining references
+    for (const asset of result.unreferencedMediaAssets) {
+      if (!asset.storageKey) continue;
+      try {
+        const storage = getStorageProviderForAsset(asset.storageProvider);
+        await storage.delete(asset.storageKey);
+      } catch {
+        // Storage cleanup failure must never fail an already-committed draft deletion
+      }
+    }
+
+    return result;
+  }
+
   async listSubmissionsForStaff(options: {
     status?: string;
     propertyType?: string;
@@ -632,9 +683,17 @@ export class PropertySubmissionService {
     });
   }
 
-  async publishSubmission(submissionId: string, staffId: string, actorRole: string) {
+  async publishSubmission(
+    submissionId: string,
+    staffId: string,
+    actorRole: string,
+    options?: {
+      customLocalityException?: SuperAdminExceptionInput | null;
+      legacyCarpetAreaException?: SuperAdminExceptionInput | null;
+    }
+  ) {
     assertStaffRoleCapability(actorRole, 'submission.publish');
-    return await this.repo.publishSubmission(submissionId, staffId, actorRole);
+    return await this.repo.publishSubmission(submissionId, staffId, actorRole, options);
   }
 
   async deactivateListing(
@@ -663,9 +722,16 @@ export class PropertySubmissionService {
     );
   }
 
-  async reactivateListing(submissionId: string, staffId: string, actorRole: string) {
+  async reactivateListing(
+    submissionId: string,
+    staffId: string,
+    actorRole: string,
+    options?: {
+      legacyCarpetAreaException?: SuperAdminExceptionInput | null;
+    }
+  ) {
     assertStaffRoleCapability(actorRole, 'submission.reactivate');
-    return await this.repo.reactivateListing(submissionId, staffId, actorRole);
+    return await this.repo.reactivateListing(submissionId, staffId, actorRole, options);
   }
 
   async overrideSubmission(
@@ -684,6 +750,8 @@ export class PropertySubmissionService {
         fieldErrors
       );
     }
+    const rawObj =
+      rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {};
     return await this.repo.overrideSubmission(submissionId, staffId, actorRole, {
       targetStatus: parsed.data.targetStatus,
       reason: parsed.data.reason,
@@ -691,6 +759,10 @@ export class PropertySubmissionService {
       internalNote: parsed.data.internalNote,
       contactConfirmed: parsed.data.contactConfirmed,
       checklist: parsed.data.checklist,
+      customLocalityException:
+        (rawObj.customLocalityException as SuperAdminExceptionInput | null | undefined) ?? null,
+      legacyCarpetAreaException:
+        (rawObj.legacyCarpetAreaException as SuperAdminExceptionInput | null | undefined) ?? null,
     });
   }
 
@@ -777,10 +849,16 @@ export class PropertySubmissionService {
         fieldErrors
       );
     }
+    const rawObj =
+      rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {};
     return await this.repo.resolveChangeRequest(submissionId, requestId, staffId, actorRole, {
       status: parsed.data.status,
       staffResponse: parsed.data.staffResponse,
       deactivateListing: parsed.data.deactivateListing,
+      listingUpdates:
+        rawObj.listingUpdates && typeof rawObj.listingUpdates === 'object'
+          ? (rawObj.listingUpdates as Record<string, unknown>)
+          : undefined,
     });
   }
 }

@@ -347,7 +347,10 @@ export async function handleStaffSubmissionAction(
         if (!hasCapability(role, 'submission.publish')) {
           return forbiddenCapabilityResponse(role, 'submission.publish', requestId);
         }
-        result = await service.publishSubmission(submissionId, staffId, role);
+        result = await service.publishSubmission(submissionId, staffId, role, {
+          customLocalityException: body.customLocalityException ?? null,
+          legacyCarpetAreaException: body.legacyCarpetAreaException ?? null,
+        });
         break;
 
       case 'DEACTIVATE':
@@ -367,7 +370,9 @@ export async function handleStaffSubmissionAction(
         if (!hasCapability(role, 'submission.reactivate')) {
           return forbiddenCapabilityResponse(role, 'submission.reactivate', requestId);
         }
-        result = await service.reactivateListing(submissionId, staffId, role);
+        result = await service.reactivateListing(submissionId, staffId, role, {
+          legacyCarpetAreaException: body.legacyCarpetAreaException ?? null,
+        });
         break;
 
       case 'OVERRIDE':
@@ -526,8 +531,23 @@ export async function handlePublishStaffSubmission(
     return withCorrelationHeaders(NextResponse.json({ success: false, error: 'Invalid submission identifier.' }, { status: 400 }), requestId);
   }
 
+  let body: Record<string, any> = {};
   try {
-    const result = await authResult.service.publishSubmission(submissionId, authResult.staffId, authResult.role);
+    body = (await req.json()) || {};
+  } catch {
+    body = {};
+  }
+
+  try {
+    const result = await authResult.service.publishSubmission(
+      submissionId,
+      authResult.staffId,
+      authResult.role,
+      {
+        customLocalityException: body.customLocalityException ?? null,
+        legacyCarpetAreaException: body.legacyCarpetAreaException ?? null,
+      }
+    );
     return withCorrelationHeaders(NextResponse.json({ ...result, success: true }), requestId);
   } catch (err: unknown) {
     return handleStaffErrorResponse(err, requestId, 'Failed to publish submission.');
@@ -582,8 +602,22 @@ export async function handleReactivateStaffSubmission(
     return withCorrelationHeaders(NextResponse.json({ success: false, error: 'Invalid submission identifier.' }, { status: 400 }), requestId);
   }
 
+  let body: Record<string, any> = {};
   try {
-    const result = await authResult.service.reactivateListing(submissionId, authResult.staffId, authResult.role);
+    body = (await req.json()) || {};
+  } catch {
+    body = {};
+  }
+
+  try {
+    const result = await authResult.service.reactivateListing(
+      submissionId,
+      authResult.staffId,
+      authResult.role,
+      {
+        legacyCarpetAreaException: body.legacyCarpetAreaException ?? null,
+      }
+    );
     return withCorrelationHeaders(NextResponse.json({ ...result, success: true }), requestId);
   } catch (err: unknown) {
     return handleStaffErrorResponse(err, requestId, 'Failed to reactivate listing.');

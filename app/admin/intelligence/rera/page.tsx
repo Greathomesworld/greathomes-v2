@@ -8,6 +8,7 @@ import { AdminLoadingState } from '@/src/components/admin/AdminLoadingState';
 import { AdminErrorState } from '@/src/components/admin/AdminErrorState';
 import { AdminConfirmDialog } from '@/src/components/admin/AdminConfirmDialog';
 import { getAdminHeaders } from '@/src/lib/adminAuth';
+import { resolveReraAuthority } from '@/src/domain/projects/reraAuthority';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -70,7 +71,7 @@ export default function AdminReraPage() {
   const [verifyModalOpen, setVerifyModalOpen] = useState(false);
   const [selectedProject, setSelectedProject] = useState<ReraRecordItem | null>(null);
   const [verifyRegNumber, setVerifyRegNumber] = useState('');
-  const [verifyAuthority, setVerifyAuthority] = useState('WBRERA');
+  const [verifyAuthority, setVerifyAuthority] = useState('');
   const [verifyNotes, setVerifyNotes] = useState('');
   const [verifySubmitting, setVerifySubmitting] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
@@ -79,7 +80,7 @@ export default function AdminReraPage() {
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editStatus, setEditStatus] = useState<'VERIFIED' | 'PROVIDED' | 'NOT_PROVIDED'>('PROVIDED');
   const [editRegNumber, setEditRegNumber] = useState('');
-  const [editAuthority, setEditAuthority] = useState('WBRERA');
+  const [editAuthority, setEditAuthority] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
@@ -127,7 +128,12 @@ export default function AdminReraPage() {
   const openVerifyModal = (item: ReraRecordItem) => {
     setSelectedProject(item);
     setVerifyRegNumber(item.rera.registrationNumber || '');
-    setVerifyAuthority(item.rera.authority || 'WBRERA');
+    const inferred = resolveReraAuthority({
+      explicitAuthority: item.rera.authority,
+      registrationNumber: item.rera.registrationNumber,
+      cityName: item.locationName,
+    });
+    setVerifyAuthority(inferred || '');
     setVerifyNotes(item.rera.internalNotes || '');
     setVerifyError(null);
     setVerifyModalOpen(true);
@@ -146,12 +152,18 @@ export default function AdminReraPage() {
       setVerifySubmitting(true);
       setVerifyError(null);
 
+      const resolvedAuth = resolveReraAuthority({
+        explicitAuthority: verifyAuthority.trim() || null,
+        registrationNumber: verifyRegNumber.trim(),
+        cityName: selectedProject.locationName,
+      });
+
       const res = await fetch(`/api/admin/rera/${selectedProject.projectId}/verify`, {
         method: 'POST',
         headers: getAdminHeaders(),
         body: JSON.stringify({
           registrationNumber: verifyRegNumber.trim(),
-          authority: verifyAuthority.trim() || 'WBRERA',
+          authority: resolvedAuth || null,
           internalNotes: verifyNotes.trim() || `Verified via state RERA registry lookup.`,
         }),
       });
@@ -174,7 +186,12 @@ export default function AdminReraPage() {
     setSelectedProject(item);
     setEditStatus(item.rera.status);
     setEditRegNumber(item.rera.registrationNumber || '');
-    setEditAuthority(item.rera.authority || 'WBRERA');
+    const inferred = resolveReraAuthority({
+      explicitAuthority: item.rera.authority,
+      registrationNumber: item.rera.registrationNumber,
+      cityName: item.locationName,
+    });
+    setEditAuthority(inferred || '');
     setEditNotes(item.rera.internalNotes || '');
     setEditError(null);
     setEditModalOpen(true);
@@ -188,13 +205,19 @@ export default function AdminReraPage() {
       setEditSubmitting(true);
       setEditError(null);
 
+      const resolvedAuth = resolveReraAuthority({
+        explicitAuthority: editAuthority.trim() || null,
+        registrationNumber: editRegNumber.trim() || null,
+        cityName: selectedProject.locationName,
+      });
+
       const res = await fetch(`/api/projects/${selectedProject.projectId}/rera`, {
         method: 'POST',
         headers: getAdminHeaders(),
         body: JSON.stringify({
           status: editStatus,
           registrationNumber: editRegNumber.trim() || null,
-          authority: editAuthority.trim() || 'WBRERA',
+          authority: resolvedAuth || null,
           internalNotes: editNotes.trim() || null,
         }),
       });
@@ -431,7 +454,7 @@ export default function AdminReraPage() {
 
                         <td className="py-3 px-4">
                           <span className="font-mono font-semibold bg-neutral-100 text-neutral-700 px-2 py-0.5 rounded text-2xs">
-                            {item.rera.authority || 'WBRERA'}
+                            {item.rera.authority || '—'}
                           </span>
                         </td>
 
@@ -583,7 +606,7 @@ export default function AdminReraPage() {
                   type="text"
                   value={verifyAuthority}
                   onChange={(e) => setVerifyAuthority(e.target.value)}
-                  placeholder="e.g. WBRERA"
+                  placeholder="e.g. WBRERA / MahaRERA / Karnataka RERA / UPRERA"
                   className="w-full bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 text-xs text-neutral-900 focus:outline-hidden"
                   required
                 />
@@ -677,7 +700,7 @@ export default function AdminReraPage() {
                   type="text"
                   value={editAuthority}
                   onChange={(e) => setEditAuthority(e.target.value)}
-                  placeholder="e.g. WBRERA"
+                  placeholder="e.g. WBRERA / MahaRERA / Karnataka RERA / UPRERA"
                   className="w-full bg-neutral-50 border border-neutral-200 rounded-lg p-2.5 text-xs text-neutral-900 focus:outline-hidden"
                 />
               </div>

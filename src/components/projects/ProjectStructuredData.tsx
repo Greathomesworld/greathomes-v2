@@ -7,6 +7,8 @@ import {
   SITE_ORIGIN,
 } from '@/src/domain/seo/metadataBuilder';
 import { resolveConfigurationTypology } from '@/src/domain/projects/typology';
+import { resolveLocationHierarchyContext } from '@/src/domain/projects/reraAuthority';
+import { formatProjectLocationShortLabel } from '@/src/domain/projects/viewModels/projectLocationViewModel';
 
 interface ProjectStructuredDataProps {
   project: PublicProjectDto;
@@ -46,9 +48,11 @@ export function ProjectStructuredData({ project }: ProjectStructuredDataProps) {
     .map((m) => normalizePublicSeoImageUrl(m.url))
     .filter((u): u is string => Boolean(u));
 
+  const locCtx = resolveLocationHierarchyContext(project.location);
+  const shortLocationLabel = formatProjectLocationShortLabel(project.location);
   const cleanDesc = sanitizeMetaDescription(
     project.shortDescription || project.description,
-    `${project.name} residential project in ${project.location.name}, Kolkata.`,
+    `${project.name} residential project in ${shortLocationLabel || project.location.name}.`,
     { minLength: 30, maxLength: 300 }
   );
 
@@ -70,7 +74,7 @@ export function ProjectStructuredData({ project }: ProjectStructuredDataProps) {
     address: {
       '@type': 'PostalAddress',
       addressLocality: project.location.name,
-      addressRegion: 'West Bengal',
+      ...(locCtx.stateName ? { addressRegion: locCtx.stateName } : {}),
       addressCountry: 'IN',
     },
     ...(geoCoordinates ? { geo: geoCoordinates } : {}),

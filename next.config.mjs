@@ -8,6 +8,10 @@ export default function (phase) {
     distDir: isDev ? '.next-dev' : '.next',
     reactStrictMode: true,
     devIndicators: false,
+    onDemandEntries: {
+      maxInactiveAge: 20 * 1000,
+      pagesBufferLength: 2,
+    },
     // Ensure search engine, AI, and social crawlers receive blocking <head> metadata instead of streamed <body> tags
     htmlLimitedBots:
       /Googlebot|Google-InspectionTool|Storebot-Google|AdsBot-Google|Mediapartners-Google|Bingbot|Slurp|DuckDuckBot|Baiduspider|YandexBot|Applebot|GPTBot|ClaudeBot|PerplexityBot|OAI-SearchBot|facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|WhatsApp|Discordbot|TelegramBot/i,
@@ -23,6 +27,9 @@ export default function (phase) {
         process.env.VERCEL_ENV === 'production' ||
         process.env.GH_RUNTIME_ENV === 'production';
 
+      const isAiStudioSandbox =
+        Boolean(process.env.K_SERVICE) && !process.env.VERCEL;
+
       const cspReportOnlyDirectives = [
         "default-src 'self'",
         "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.googletagmanager.com https://*.google-analytics.com",
@@ -31,7 +38,9 @@ export default function (phase) {
         "img-src 'self' data: blob: https://images.unsplash.com https://media.greathomes.co.in https://*.r2.dev https://*.r2.cloudflarestorage.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.google-analytics.com https://*.googletagmanager.com",
         "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.r2.dev https://*.r2.cloudflarestorage.com",
         "worker-src 'self' blob:",
-        "frame-ancestors 'self'",
+        isAiStudioSandbox
+          ? "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com"
+          : "frame-ancestors 'self'",
         "base-uri 'self'",
         "form-action 'self'",
       ].join('; ');
@@ -68,6 +77,19 @@ export default function (phase) {
           source: '/(.*)',
           headers: globalSecurityHeaders,
         },
+        ...(isDev
+          ? [
+              {
+                source: '/_next/static/chunks/:path*',
+                headers: [
+                  {
+                    key: 'Cache-Control',
+                    value: 'no-store, must-revalidate',
+                  },
+                ],
+              },
+            ]
+          : []),
         { source: '/api/:path*', headers: noIndexHeader },
         { source: '/admin/:path*', headers: noIndexHeader },
         { source: '/account/:path*', headers: noIndexHeader },
@@ -176,17 +198,24 @@ export default function (phase) {
       '@aws-sdk/s3-request-presigner',
       'sharp',
       'pg',
+      '@react-pdf/renderer',
     ],
+    productionBrowserSourceMaps: false,
     eslint: {
-      ignoreDuringBuilds: false,
+      // Typechecking and ESLint run explicitly via `npm run lint` with a bounded 1024MB heap;
+      // skipping the duplicate child worker inside `next build` in AI Studio prevents 4GB container OOMs.
+      ignoreDuringBuilds: Boolean(process.env.K_SERVICE) && !process.env.VERCEL,
     },
     typescript: {
-      ignoreBuildErrors: false,
+      ignoreBuildErrors: Boolean(process.env.K_SERVICE) && !process.env.VERCEL,
     },
     experimental: {
       webpackMemoryOptimizations: true,
+      webpackBuildWorker: false,
       cpus: 1,
       workerThreads: false,
+      parallelServerCompiles: false,
+      parallelServerBuildTraces: false,
       optimizePackageImports: ['lucide-react', 'recharts'],
       serverActions: {
         allowedOrigins: [
@@ -197,6 +226,17 @@ export default function (phase) {
           '127.0.0.1:3000',
         ],
       },
+    },
+    webpack: (config, { dev }) => {
+      if (process.env.K_SERVICE && !process.env.VERCEL) {
+        // Avoid holding large serialized AST packfiles and heavy source maps
+        // in RAM / RAM-backed container overlayfs during 4GB sandbox dev & build
+        config.cache = false;
+        if (dev) {
+          config.devtool = false;
+        }
+      }
+      return config;
     },
     transpilePackages: ['motion'],
   };

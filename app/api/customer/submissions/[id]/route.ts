@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyCustomerAuth } from '@/src/domain/customer/customerAuth';
 import { propertySubmissionService } from '@/src/domain/propertySubmission/service';
-import { handleGetCustomerSubmissionDetail } from '@/src/domain/propertySubmission/customerSubmissionRouteHandlers';
+import {
+  handleGetCustomerSubmissionDetail,
+  handleDeleteCustomerDraft,
+} from '@/src/domain/propertySubmission/customerSubmissionRouteHandlers';
 import {
   isPersistenceUnavailableError,
   PropertySubmissionDomainError,
@@ -129,4 +132,12 @@ export async function PUT(
     );
     return withCorrelationHeaders(response, requestId);
   }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const { id } = await context.params;
+  return await handleDeleteCustomerDraft(req, id);
 }

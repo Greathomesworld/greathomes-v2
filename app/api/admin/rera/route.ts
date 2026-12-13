@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
-import { projectRepository, projectReraRepository } from '@/src/infrastructure/repositories/memory/projectRepositoryMemory';
-import { developerRepository } from '@/src/infrastructure/repositories/memory/developerRepositoryMemory';
-import { locationRepository } from '@/src/infrastructure/repositories/memory/locationRepositoryMemory';
+import { projectRepository, projectReraRepository } from '@/src/infrastructure/repositories/projectProvider';
+import { developerRepository } from '@/src/infrastructure/repositories/developerProvider';
+import { locationRepository } from '@/src/infrastructure/repositories/locationProvider';
 import { ensureSeedData } from '@/src/infrastructure/seed';
+import { resolveReraAuthority } from '@/src/domain/projects/reraAuthority';
 
 export async function GET(req: NextRequest) {
   try {
@@ -27,6 +28,21 @@ export async function GET(req: NextRequest) {
 
     const allLocations = await locationRepository.findAll();
     const locMap = new Map(allLocations.map(l => [l.id, l.name]));
+    const locEntityMap = new Map(allLocations.map(l => [l.id, l]));
+
+    const buildPath = (locationId?: string | null) => {
+      const path: Array<{ name: string; slug: string; type: string }> = [];
+      let curId = locationId || null;
+      const visited = new Set<string>();
+      while (curId && !visited.has(curId)) {
+        visited.add(curId);
+        const loc = locEntityMap.get(curId);
+        if (!loc) break;
+        path.unshift({ name: loc.name, slug: loc.slug, type: loc.type });
+        curId = loc.parentId ?? null;
+      }
+      return path;
+    };
 
     let totalProjects = allProjects.length;
     let verifiedCount = 0;
@@ -37,7 +53,13 @@ export async function GET(req: NextRequest) {
       const rera = reraMap.get(p.id);
       const status = rera?.status || p.reraStatus || 'NOT_PROVIDED';
       const registrationNumber = rera?.registrationNumber || p.reraRegistrationNumber || null;
-      const authority = rera?.authority || (registrationNumber ? 'WBRERA' : null);
+      const locPath = buildPath(p.locationId);
+      const authority = resolveReraAuthority({
+        explicitAuthority: rera?.authority,
+        registrationNumber,
+        cityName: locMap.get(p.locationId) || null,
+        locationPath: locPath,
+      });
 
       if (status === 'VERIFIED') verifiedCount++;
       else if (status === 'PROVIDED') providedCount++;

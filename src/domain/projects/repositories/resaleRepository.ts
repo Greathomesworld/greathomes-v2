@@ -2,7 +2,9 @@ import {
   ResaleListing,
   ResaleListingMedia,
   ResaleListingAmenity,
+  ConfigurationTypology,
 } from '../entities/resaleEntities';
+import { resolveConfigurationTypology } from '../typology';
 import { Amenity } from '../entities';
 import { amenityRepository } from '../../../infrastructure/repositories/memory/projectRepositoryMemory';
 import { getDb } from '../../../db/client';
@@ -13,18 +15,30 @@ import {
 } from '../../../lib/persistenceGuard';
 import { ResaleListingRepositoryPostgres } from '../../../infrastructure/repositories/postgres/resaleRepositoryPostgres';
 
-export type ResaleSortOption = 'newest' | 'price_asc' | 'price_desc' | 'area_desc';
+export type ResaleSortOption =
+  | 'newest'
+  | 'created_desc'
+  | 'updated_desc'
+  | 'price_asc'
+  | 'price_desc'
+  | 'area_desc'
+  | 'area_asc'
+  | 'status_asc'
+  | 'status_desc';
 
 export interface ResaleFilterOptions {
   projectId?: string;
+  projectLink?: 'LINKED' | 'UNLINKED';
   locationIds?: string[];
   propertyType?: string;
+  typology?: ConfigurationTypology;
   lifecycleStatus?: string;
   verificationStatus?: string;
   listingPartyType?: string;
   minPrice?: number;
   maxPrice?: number;
   bedroomCount?: number;
+  minBedrooms?: number;
   furnishing?: string;
   floorCategory?: string;
   facing?: string;
@@ -47,14 +61,23 @@ export interface ProjectResaleInventoryFacets {
   maxPrice: number | null;
 }
 
+export type ResaleListingCreateInput = Omit<
+  ResaleListing,
+  'id' | 'createdAt' | 'updatedAt' | 'typology'
+> & {
+  typology?: ConfigurationTypology;
+  id?: string;
+};
+
 function isEligibleResaleEntity(l: ResaleListing): boolean {
   if (l.lifecycleStatus !== 'PUBLISHED') return false;
   if (typeof l.askingPrice !== 'number' || !Number.isFinite(l.askingPrice) || l.askingPrice <= 0) return false;
   const hasConfig = typeof l.configuration === 'string' && l.configuration.trim().length > 0;
   const hasBedrooms = typeof l.bedroomCount === 'number' && Number.isFinite(l.bedroomCount) && l.bedroomCount > 0;
+  const isStudio = l.typology === 'STUDIO';
   const isPlotWithArea =
     l.propertyType === 'PLOT' && typeof l.plotArea === 'number' && Number.isFinite(l.plotArea) && l.plotArea > 0;
-  return hasConfig || hasBedrooms || isPlotWithArea;
+  return hasConfig || hasBedrooms || isStudio || isPlotWithArea;
 }
 
 export interface ResaleListingRepository {
@@ -65,14 +88,16 @@ export interface ResaleListingRepository {
   findByProjectId(projectId: string): Promise<ResaleListing[]>;
   findPublishedByProjectId(projectId: string): Promise<ResaleListing[]>;
   findAll(filter?: ResaleFilterOptions): Promise<ResaleListing[]>;
+  count?(filter?: ResaleFilterOptions): Promise<number>;
   countAndFacetsForProject(projectId: string, filter?: ResaleFilterOptions): Promise<ProjectResaleInventoryFacets>;
-  create(data: Omit<ResaleListing, 'id' | 'createdAt' | 'updatedAt'>): Promise<ResaleListing>;
+  create(data: ResaleListingCreateInput): Promise<ResaleListing>;
   update(id: string, data: Partial<ResaleListing>): Promise<ResaleListing>;
   delete(id: string): Promise<boolean>;
 
   // Media
   findMediaByListingId(listingId: string): Promise<ResaleListingMedia[]>;
   findMediaByListingIds(listingIds: string[]): Promise<ResaleListingMedia[]>;
+  findMediaById?(mediaId: string): Promise<ResaleListingMedia | null>;
   addMedia(data: Omit<ResaleListingMedia, 'id' | 'createdAt' | 'updatedAt'>): Promise<ResaleListingMedia>;
   removeMedia(mediaId: string): Promise<boolean>;
   updateMedia(mediaId: string, data: Partial<ResaleListingMedia>): Promise<ResaleListingMedia | null>;
@@ -80,7 +105,12 @@ export interface ResaleListingRepository {
   // Amenities
   findAmenitiesByListingId(listingId: string): Promise<Amenity[]>;
   associateAmenity(resaleListingId: string, amenityId: string): Promise<void>;
+  associateAmenitiesBatch?(
+    resaleListingId: string,
+    amenityIds: string[]
+  ): Promise<import('../../amenities/amenityAssociationBatch').AmenityBatchAttachResult>;
   removeAmenity(resaleListingId: string, amenityId: string): Promise<void>;
+  getActivePostgresDb?(): ReturnType<typeof getDb>;
 }
 
 const globalForResale = globalThis as unknown as {
@@ -169,6 +199,11 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
       if (filter.projectId) {
         result = result.filter(l => l.projectId === filter.projectId);
       }
+      if (filter.projectLink === 'LINKED') {
+        result = result.filter(l => Boolean(l.projectId));
+      } else if (filter.projectLink === 'UNLINKED') {
+        result = result.filter(l => !l.projectId);
+      }
       if (filter.locationIds !== undefined) {
         const locSet = new Set(filter.locationIds.filter(Boolean));
         if (locSet.size === 0) return [];
@@ -179,6 +214,9 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
       }
       if (filter.propertyType) {
         result = result.filter(l => l.propertyType === filter.propertyType);
+      }
+      if (filter.typology) {
+        result = result.filter(l => l.typology === filter.typology);
       }
       if (filter.lifecycleStatus) {
         result = result.filter(l => l.lifecycleStatus === filter.lifecycleStatus);
@@ -191,6 +229,11 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
       }
       if (filter.bedroomCount !== undefined) {
         result = result.filter(l => l.bedroomCount === filter.bedroomCount);
+      }
+      if (filter.minBedrooms !== undefined) {
+        result = result.filter(
+          l => typeof l.bedroomCount === 'number' && l.bedroomCount >= filter.minBedrooms!
+        );
       }
       if (filter.furnishing) {
         result = result.filter(l => l.furnishing === filter.furnishing);
@@ -217,7 +260,10 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
 
       const sortBy = filter.sortBy || 'newest';
       result.sort((a, b) => {
-        if (sortBy === 'price_asc') {
+        if (sortBy === 'updated_desc') {
+          const updDiff = b.updatedAt.getTime() - a.updatedAt.getTime();
+          if (updDiff !== 0) return updDiff;
+        } else if (sortBy === 'price_asc') {
           if (a.askingPrice !== b.askingPrice) return a.askingPrice - b.askingPrice;
         } else if (sortBy === 'price_desc') {
           if (a.askingPrice !== b.askingPrice) return b.askingPrice - a.askingPrice;
@@ -225,6 +271,16 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
           const areaA = a.carpetArea ?? a.plotArea ?? -1;
           const areaB = b.carpetArea ?? b.plotArea ?? -1;
           if (areaA !== areaB) return areaB - areaA;
+        } else if (sortBy === 'area_asc') {
+          const areaA = a.carpetArea ?? a.plotArea ?? Number.POSITIVE_INFINITY;
+          const areaB = b.carpetArea ?? b.plotArea ?? Number.POSITIVE_INFINITY;
+          if (areaA !== areaB) return areaA - areaB;
+        } else if (sortBy === 'status_asc') {
+          const cmp = String(a.lifecycleStatus).localeCompare(String(b.lifecycleStatus));
+          if (cmp !== 0) return cmp;
+        } else if (sortBy === 'status_desc') {
+          const cmp = String(b.lifecycleStatus).localeCompare(String(a.lifecycleStatus));
+          if (cmp !== 0) return cmp;
         }
         const timeDiff = b.createdAt.getTime() - a.createdAt.getTime();
         if (timeDiff !== 0) return timeDiff;
@@ -232,6 +288,10 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
       });
     }
     return result;
+  }
+
+  async count(filter?: ResaleFilterOptions): Promise<number> {
+    return this.applyFilterAndSort(this.listings, filter).length;
   }
 
   async findAll(filter?: ResaleFilterOptions): Promise<ResaleListing[]> {
@@ -293,11 +353,13 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
     };
   }
 
-  async create(data: Omit<ResaleListing, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<ResaleListing> {
+  async create(data: ResaleListingCreateInput): Promise<ResaleListing> {
     const now = new Date();
     const id = data.id || `resale_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const listing: ResaleListing = {
       ...data,
+      typology: resolveConfigurationTypology(data.typology, data.propertyType),
+      projectConfigurationId: data.projectConfigurationId ?? null,
       id,
       createdAt: now,
       updatedAt: now,
@@ -338,9 +400,20 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
     return this.mediaList.filter(m => set.has(m.resaleListingId));
   }
 
+  async findMediaById(mediaId: string): Promise<ResaleListingMedia | null> {
+    return this.mediaList.find(m => m.id === mediaId) || null;
+  }
+
   async addMedia(data: Omit<ResaleListingMedia, 'id' | 'createdAt' | 'updatedAt'>): Promise<ResaleListingMedia> {
     const now = new Date();
     const id = `rmedia_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    if (data.isFeatured) {
+      for (let i = 0; i < this.mediaList.length; i++) {
+        if (this.mediaList[i].resaleListingId === data.resaleListingId && this.mediaList[i].isFeatured) {
+          this.mediaList[i] = { ...this.mediaList[i], isFeatured: false, updatedAt: now };
+        }
+      }
+    }
     const media: ResaleListingMedia = {
       ...data,
       id,
@@ -361,10 +434,19 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
   async updateMedia(mediaId: string, data: Partial<ResaleListingMedia>): Promise<ResaleListingMedia | null> {
     const index = this.mediaList.findIndex(m => m.id === mediaId);
     if (index === -1) return null;
+    const now = new Date();
+    if (data.isFeatured === true) {
+      const parentId = this.mediaList[index].resaleListingId;
+      for (let i = 0; i < this.mediaList.length; i++) {
+        if (this.mediaList[i].resaleListingId === parentId && i !== index && this.mediaList[i].isFeatured) {
+          this.mediaList[i] = { ...this.mediaList[i], isFeatured: false, updatedAt: now };
+        }
+      }
+    }
     this.mediaList[index] = {
       ...this.mediaList[index],
       ...data,
-      updatedAt: new Date(),
+      updatedAt: now,
     };
     return this.mediaList[index];
   }
@@ -388,6 +470,80 @@ export class ResaleListingRepositoryMemory implements ResaleListingRepository {
         amenityId,
       });
     }
+  }
+
+  async associateAmenitiesBatch(
+    resaleListingId: string,
+    amenityIds: string[]
+  ): Promise<import('../../amenities/amenityAssociationBatch').AmenityBatchAttachResult> {
+    const uniqueIds = Array.from(
+      new Set(amenityIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+    );
+    const availableMaster =
+      this.amenitiesStore.length > 0 ? this.amenitiesStore : await amenityRepository.findAll();
+    const validMasterSet = new Set(availableMaster.map((a) => a.id));
+
+    const invalidIds = uniqueIds.filter((id) => !validMasterSet.has(id));
+    if (invalidIds.length > 0) {
+      return {
+        attachedCount: 0,
+        skippedCount: 0,
+        failedCount: invalidIds.length,
+        attachedIds: [],
+        skippedIds: [],
+        invalidIds,
+        results: uniqueIds.map((id) => ({
+          amenityId: id,
+          status: 'INVALID' as const,
+          message: validMasterSet.has(id)
+            ? 'Batch aborted because one or more amenity IDs were invalid.'
+            : `Master amenity "${id}" does not exist.`,
+        })),
+      };
+    }
+
+    const existingSet = new Set(
+      this.listingAmenities
+        .filter((la) => la.resaleListingId === resaleListingId)
+        .map((la) => la.amenityId)
+    );
+    const attachedIds: string[] = [];
+    const skippedIds: string[] = [];
+    const results: import('../../amenities/amenityAssociationBatch').AmenityBatchItemResult[] = [];
+
+    for (const amenityId of uniqueIds) {
+      if (existingSet.has(amenityId)) {
+        skippedIds.push(amenityId);
+        results.push({
+          amenityId,
+          status: 'ALREADY_ATTACHED',
+          message: 'Already attached to this resale listing.',
+        });
+        continue;
+      }
+      this.listingAmenities.push({
+        id: `lam_${crypto.randomUUID()}`,
+        resaleListingId,
+        amenityId,
+      });
+      existingSet.add(amenityId);
+      attachedIds.push(amenityId);
+      results.push({
+        amenityId,
+        status: 'ATTACHED',
+        message: 'Attached to resale listing.',
+      });
+    }
+
+    return {
+      attachedCount: attachedIds.length,
+      skippedCount: skippedIds.length,
+      failedCount: 0,
+      attachedIds,
+      skippedIds,
+      invalidIds: [],
+      results,
+    };
   }
 
   async removeAmenity(resaleListingId: string, amenityId: string): Promise<void> {
@@ -473,6 +629,15 @@ export class GuardedResaleListingRepository implements ResaleListingRepository {
     return this.memRepo;
   }
 
+  getActivePostgresDb(): ReturnType<typeof getDb> {
+    const backend = resolveGuardedPersistenceBackend({
+      domain: 'Resale listing',
+      allowTestMemoryPersistence: this.allowTestMemoryPersistence,
+      dbResolver: this.dbResolver,
+    });
+    return backend.mode === 'postgres' ? backend.db : null;
+  }
+
   findById(id: string): Promise<ResaleListing | null> {
     return this.resolveDelegate().findById(id);
   }
@@ -494,6 +659,14 @@ export class GuardedResaleListingRepository implements ResaleListingRepository {
   findAll(filter?: ResaleFilterOptions): Promise<ResaleListing[]> {
     return this.resolveDelegate().findAll(filter);
   }
+  async count(filter?: ResaleFilterOptions): Promise<number> {
+    const delegate = this.resolveDelegate();
+    if (typeof delegate.count === 'function') {
+      return delegate.count(filter);
+    }
+    const all = await delegate.findAll({ ...filter, limit: undefined, offset: undefined });
+    return all.length;
+  }
   countAndFacetsForProject(
     projectId: string,
     filter?: ResaleFilterOptions
@@ -501,7 +674,7 @@ export class GuardedResaleListingRepository implements ResaleListingRepository {
     return this.resolveDelegate().countAndFacetsForProject(projectId, filter);
   }
   create(
-    data: Omit<ResaleListing, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+    data: ResaleListingCreateInput
   ): Promise<ResaleListing> {
     return this.resolveDelegate().create(data);
   }
@@ -516,6 +689,13 @@ export class GuardedResaleListingRepository implements ResaleListingRepository {
   }
   findMediaByListingIds(listingIds: string[]): Promise<ResaleListingMedia[]> {
     return this.resolveDelegate().findMediaByListingIds(listingIds);
+  }
+  findMediaById(mediaId: string): Promise<ResaleListingMedia | null> {
+    const delegate = this.resolveDelegate();
+    if (typeof delegate.findMediaById === 'function') {
+      return delegate.findMediaById(mediaId);
+    }
+    return Promise.resolve(null);
   }
   addMedia(
     data: Omit<ResaleListingMedia, 'id' | 'createdAt' | 'updatedAt'>
@@ -536,6 +716,16 @@ export class GuardedResaleListingRepository implements ResaleListingRepository {
   }
   associateAmenity(resaleListingId: string, amenityId: string): Promise<void> {
     return this.resolveDelegate().associateAmenity(resaleListingId, amenityId);
+  }
+  associateAmenitiesBatch(
+    resaleListingId: string,
+    amenityIds: string[]
+  ): Promise<import('../../amenities/amenityAssociationBatch').AmenityBatchAttachResult> {
+    const delegate = this.resolveDelegate();
+    if (typeof delegate.associateAmenitiesBatch === 'function') {
+      return delegate.associateAmenitiesBatch(resaleListingId, amenityIds);
+    }
+    throw new Error('Batch amenity association is not supported by the active resale repository.');
   }
   removeAmenity(resaleListingId: string, amenityId: string): Promise<void> {
     return this.resolveDelegate().removeAmenity(resaleListingId, amenityId);

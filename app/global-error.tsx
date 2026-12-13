@@ -9,6 +9,17 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const handleRetry = () => {
+    const isChunkError =
+      error?.name === 'ChunkLoadError' ||
+      /Loading chunk [^\s]+ failed|Failed to load chunk|ChunkLoadError/i.test(error?.message || '');
+    if (isChunkError && typeof window !== 'undefined') {
+      window.location.reload();
+      return;
+    }
+    reset();
+  };
+
   return (
     <html lang="en">
       <body className="min-h-screen flex items-center justify-center bg-neutral-50 px-4 py-16 text-neutral-900">
@@ -19,7 +30,7 @@ export default function GlobalError({
           </p>
           <button
             type="button"
-            onClick={() => reset()}
+            onClick={handleRetry}
             className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-[#E85D3F] text-white text-xs font-semibold cursor-pointer"
           >
             Try Again

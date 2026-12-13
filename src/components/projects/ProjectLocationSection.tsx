@@ -6,12 +6,12 @@ import {
   buildProjectLocationViewModel,
 } from '@/src/domain/projects/viewModels/projectLocationViewModel';
 import { NearbyPlaceDto } from '@/src/domain/places/entities';
-import { ProjectLocationMap } from './ProjectLocationMap';
-import { ProjectNearbyPlaces } from './ProjectNearbyPlaces';
+import { ProjectLocationInteractiveClient } from './ProjectLocationInteractiveClient';
 
 export interface ProjectLocationSectionProps {
   location: ProjectLocationViewModel | BoundedLocationDto;
   projectName: string;
+  projectSlug?: string;
   nearbyPlaces?: NearbyPlaceDto[];
   routingAttribution?: string | null;
   connectivityDisclosure?: string | null;
@@ -21,6 +21,7 @@ export interface ProjectLocationSectionProps {
 export function ProjectLocationSection({
   location,
   projectName,
+  projectSlug,
   nearbyPlaces = [],
   routingAttribution,
   connectivityDisclosure,
@@ -38,23 +39,6 @@ export function ProjectLocationSection({
     locationVm.longitude !== null
       ? { latitude: locationVm.latitude, longitude: locationVm.longitude }
       : null;
-
-  const nearbyMarkers = locationVm.hasVerifiedProjectCoordinates
-    ? nearbyPlaces.map(p => {
-        const isRoad =
-          p.isRoadRouteAvailable === true &&
-          p.distanceMetric === 'ROAD_ROUTE' &&
-          Boolean(p.formattedRouteDistance);
-        const distLabel = isRoad
-          ? `${p.formattedRouteDistance}${p.formattedDuration ? ` · ~${p.formattedDuration}` : ''}`
-          : `${p.formattedGeodesicDistance || p.formattedDistance} (straight-line)`;
-        return {
-          id: p.id,
-          coordinates: { latitude: p.latitude, longitude: p.longitude },
-          title: `${p.name} (${distLabel})`,
-        };
-      })
-    : [];
 
   return (
     <section
@@ -85,26 +69,18 @@ export function ProjectLocationSection({
         </p>
       )}
 
-      {/* Map Container */}
-      <ProjectLocationMap
+      {/* Interactive Map + Synchronized Nearby Places & On-Demand Driving Routes */}
+      <ProjectLocationInteractiveClient
         coordinates={coordinates}
         projectName={projectName}
+        projectSlug={projectSlug}
         locationName={locationVm.name}
         locationStatus={locationVm.locationStatus}
         coordinateSource={locationVm.coordinateSource}
-        nearbyMarkers={nearbyMarkers}
-      />
-
-      {/* Spatial Intelligence: Verified Nearby Places & Road Connectivity */}
-      <ProjectNearbyPlaces
-        places={locationVm.hasVerifiedProjectCoordinates ? nearbyPlaces : []}
-        hasCoordinates={locationVm.hasVerifiedProjectCoordinates}
-        locationStatus={locationVm.locationStatus}
-        coordinateSource={locationVm.coordinateSource}
-        locationName={locationVm.name}
-        projectName={projectName}
-        attribution={routingAttribution}
-        disclosureMessage={connectivityDisclosure}
+        hasVerifiedProjectCoordinates={locationVm.hasVerifiedProjectCoordinates}
+        nearbyPlaces={nearbyPlaces}
+        routingAttribution={routingAttribution}
+        connectivityDisclosure={connectivityDisclosure}
       />
 
       {/* Factual Contextual Hierarchy Breakdown */}

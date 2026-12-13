@@ -71,6 +71,7 @@ export function AdminPartnersWorkspace() {
     action: PartnerAdminAction;
     partnerId: string;
     agencyName: string;
+    currentStatus: string;
   } | null>(null);
   const [actionReason, setActionReason] = useState('');
   const [actionSubmitting, setActionSubmitting] = useState(false);
@@ -150,16 +151,90 @@ export function AdminPartnersWorkspace() {
   const openActionDialog = (
     action: PartnerAdminAction,
     partnerId: string,
-    agencyName: string
+    agencyName: string,
+    currentStatus: string
   ) => {
-    setActionModal({ action, partnerId, agencyName });
+    setActionModal({ action, partnerId, agencyName, currentStatus });
     setActionReason('');
     setActionError(null);
   };
 
+  const getActionDialogCopy = (action: PartnerAdminAction) => {
+    switch (action) {
+      case 'APPROVE':
+        return {
+          title: 'Confirm Partner Approval',
+          confirmLabel: 'Approve Partner',
+          submittingLabel: 'Approving...',
+          successVerb: 'approved and activated',
+        };
+      case 'REJECT':
+        return {
+          title: 'Confirm Application Rejection',
+          confirmLabel: 'Reject Application',
+          submittingLabel: 'Rejecting...',
+          successVerb: 'rejected',
+        };
+      case 'SUSPEND':
+        return {
+          title: 'Confirm Partner Suspension',
+          confirmLabel: 'Suspend Partner',
+          submittingLabel: 'Suspending...',
+          successVerb: 'suspended',
+        };
+      case 'REVOKE':
+        return {
+          title: 'Confirm Partner Revocation',
+          confirmLabel: 'Revoke Partner',
+          submittingLabel: 'Revoking...',
+          successVerb: 'revoked',
+        };
+      case 'REINSTATE':
+      case 'REACTIVATE':
+        return {
+          title: 'Confirm Partner Reinstatement',
+          confirmLabel: 'Reinstate Partner',
+          submittingLabel: 'Reinstating...',
+          successVerb: 'reinstated to ACTIVE (account status only; existing listings unchanged)',
+        };
+    }
+  };
+
+  const formatAuditActionLabel = (action: string | undefined, previousStatus: string | null, newStatus: string) => {
+    const resolved =
+      action ||
+      (newStatus === 'ACTIVE' && (previousStatus === 'SUSPENDED' || previousStatus === 'REVOKED')
+        ? 'REINSTATE'
+        : newStatus === 'ACTIVE'
+          ? 'APPROVE'
+          : newStatus === 'SUSPENDED'
+            ? 'SUSPEND'
+            : newStatus === 'REVOKED'
+              ? 'REVOKE'
+              : newStatus === 'REJECTED'
+                ? 'REJECT'
+                : 'SUBMIT');
+    switch (resolved) {
+      case 'REINSTATE':
+        return 'REINSTATED';
+      case 'SUSPEND':
+        return 'SUSPENDED';
+      case 'REVOKE':
+        return 'REVOKED';
+      case 'APPROVE':
+        return 'APPROVED';
+      case 'REJECT':
+        return 'REJECTED';
+      case 'SUBMIT':
+        return 'SUBMITTED';
+      default:
+        return resolved;
+    }
+  };
+
   const executePartnerAction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!actionModal) return;
+    if (!actionModal || actionSubmitting) return;
 
     const needsReason =
       actionModal.action === 'REJECT' ||
@@ -189,6 +264,7 @@ export function AdminPartnersWorkspace() {
         return;
       }
       const data = result.data;
+      const copy = getActionDialogCopy(actionModal.action);
 
       setActionModal(null);
       setSelectedDetail({
@@ -197,7 +273,7 @@ export function AdminPartnersWorkspace() {
       });
       setFeedbackBanner({
         type: 'success',
-        message: `Partner "${actionModal.agencyName}" updated to ${data.profile?.status || 'updated status'}.`,
+        message: `Partner "${actionModal.agencyName}" ${copy.successVerb}.`,
       });
       fetchPartners();
     } catch {
@@ -533,6 +609,38 @@ export function AdminPartnersWorkspace() {
                       {selectedDetail.profile.customerPhone || '—'}
                     </div>
                   </div>
+                  <div>
+                    <div className="text-neutral-500">Email Address</div>
+                    <div className="mt-1 text-neutral-900 break-all">
+                      {selectedDetail.profile.customerEmail || '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-neutral-500">Partner Submissions</div>
+                    <div className="mt-1 font-mono font-semibold text-neutral-900 tabular-nums">
+                      {selectedDetail.profile.submissionCount}
+                    </div>
+                  </div>
+                  {(selectedDetail.profile.approvedAt || selectedDetail.profile.approvedByStaffId) && (
+                    <div className="sm:col-span-2 pt-2 border-t border-neutral-200/80 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <div className="text-neutral-500">Last Approved / Reinstated At</div>
+                        <div className="mt-1 font-mono text-neutral-900">
+                          {selectedDetail.profile.approvedAt
+                            ? new Date(selectedDetail.profile.approvedAt).toLocaleString('en-IN', {
+                                timeZone: 'Asia/Kolkata',
+                              })
+                            : '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-neutral-500">Approved / Reinstated By</div>
+                        <div className="mt-1 font-mono text-neutral-900">
+                          {selectedDetail.profile.approvedByStaffId || '—'}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   <div className="sm:col-span-2">
                     <div className="text-neutral-500 flex items-center gap-1">
                       <MapPin className="h-3 w-3" /> Business Address
@@ -550,11 +658,11 @@ export function AdminPartnersWorkspace() {
                 {/* Onboarding Declaration */}
                 <div className="rounded-xl border border-neutral-200 p-4 space-y-2">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-neutral-900 flex items-center gap-1.5">
+                    <span className="font-semibold text-neutral-900 font-display flex items-center gap-1.5">
                       <FileCheck2 className="h-4 w-4 text-emerald-700" />
                       One-Login-Per-Agency Declaration
                     </span>
-                    <span className="text-[11px] text-neutral-500">
+                    <span className="text-[11px] text-neutral-500 font-body">
                       {selectedDetail.profile.declarationAcceptedAt
                         ? `Accepted ${new Date(
                             selectedDetail.profile.declarationAcceptedAt
@@ -562,7 +670,7 @@ export function AdminPartnersWorkspace() {
                         : 'Pending'}
                     </span>
                   </div>
-                  <p className="text-xs leading-relaxed text-neutral-700 bg-neutral-50 rounded-lg p-3 border border-neutral-100">
+                  <p className="text-xs leading-relaxed text-neutral-700 bg-neutral-50 rounded-lg p-3 border border-neutral-100 font-body">
                     {selectedDetail.profile.declarationText ||
                       'Agency confirmed single login and owner-consent compliance.'}
                   </p>
@@ -572,8 +680,8 @@ export function AdminPartnersWorkspace() {
                 {(selectedDetail.profile.rejectionReason ||
                   selectedDetail.profile.suspensionReason ||
                   selectedDetail.profile.revocationReason) && (
-                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-900 space-y-1">
-                    <div className="font-semibold">Recorded Governance Reason</div>
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-900 space-y-1 font-body">
+                    <div className="font-semibold font-display">Recorded Governance Reason</div>
                     {selectedDetail.profile.rejectionReason && (
                       <p>Rejection: {selectedDetail.profile.rejectionReason}</p>
                     )}
@@ -588,7 +696,7 @@ export function AdminPartnersWorkspace() {
 
                 {/* Governance Actions */}
                 <div className="rounded-xl border border-neutral-200 p-4 space-y-3">
-                  <div className="text-xs font-semibold text-neutral-900 uppercase tracking-wider">
+                  <div className="text-xs font-semibold text-neutral-900 uppercase tracking-wider font-display">
                     Admin Governance Actions
                   </div>
                   <div className="flex flex-wrap gap-2.5">
@@ -601,10 +709,11 @@ export function AdminPartnersWorkspace() {
                             openActionDialog(
                               'APPROVE',
                               selectedDetail.profile.id,
-                              selectedDetail.profile.agencyName || 'Agency'
+                              selectedDetail.profile.agencyName || 'Agency',
+                              selectedDetail.profile.status
                             )
                           }
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold font-display text-white hover:bg-emerald-800 cursor-pointer"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           <span>Approve Partner</span>
@@ -618,10 +727,11 @@ export function AdminPartnersWorkspace() {
                           openActionDialog(
                             'REJECT',
                             selectedDetail.profile.id,
-                            selectedDetail.profile.agencyName || 'Agency'
+                            selectedDetail.profile.agencyName || 'Agency',
+                            selectedDetail.profile.status
                           )
                         }
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold font-display text-rose-800 hover:bg-rose-100 cursor-pointer"
                       >
                         <XCircle className="h-3.5 w-3.5" />
                         <span>Reject Application</span>
@@ -635,32 +745,36 @@ export function AdminPartnersWorkspace() {
                           openActionDialog(
                             'SUSPEND',
                             selectedDetail.profile.id,
-                            selectedDetail.profile.agencyName || 'Agency'
+                            selectedDetail.profile.agencyName || 'Agency',
+                            selectedDetail.profile.status
                           )
                         }
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-3.5 py-2 text-xs font-semibold text-orange-900 hover:bg-orange-100 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-3.5 py-2 text-xs font-semibold font-display text-orange-900 hover:bg-orange-100 cursor-pointer"
                       >
                         <ShieldAlert className="h-3.5 w-3.5" />
                         <span>Suspend Partner</span>
                       </button>
                     )}
 
-                    {selectedDetail.profile.status === 'SUSPENDED' && canReactivate && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openActionDialog(
-                            'REACTIVATE',
-                            selectedDetail.profile.id,
-                            selectedDetail.profile.agencyName || 'Agency'
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-neutral-800 cursor-pointer"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span>Reactivate Partner</span>
-                      </button>
-                    )}
+                    {(selectedDetail.profile.status === 'SUSPENDED' ||
+                      selectedDetail.profile.status === 'REVOKED') &&
+                      canReactivate && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openActionDialog(
+                              'REINSTATE',
+                              selectedDetail.profile.id,
+                              selectedDetail.profile.agencyName || 'Agency',
+                              selectedDetail.profile.status
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-2 text-xs font-semibold font-display text-white hover:bg-neutral-800 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>Reinstate Partner</span>
+                        </button>
+                      )}
 
                     {selectedDetail.profile.status !== 'REVOKED' && canRevoke && (
                       <button
@@ -669,40 +783,47 @@ export function AdminPartnersWorkspace() {
                           openActionDialog(
                             'REVOKE',
                             selectedDetail.profile.id,
-                            selectedDetail.profile.agencyName || 'Agency'
+                            selectedDetail.profile.agencyName || 'Agency',
+                            selectedDetail.profile.status
                           )
                         }
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-800 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3.5 py-2 text-xs font-semibold font-display text-white hover:bg-rose-800 cursor-pointer"
                       >
                         <Ban className="h-3.5 w-3.5" />
-                        <span>Permanently Revoke</span>
+                        <span>Revoke Partner</span>
                       </button>
                     )}
                   </div>
-                  <p className="text-[11px] text-neutral-500">
-                    Revoked authorizations are permanent. Suspended partners retain existing live
-                    listings unless separately deactivated.
+                  <p className="text-[11px] text-neutral-500 font-body leading-relaxed">
+                    Suspending, revoking, or reinstating a partner updates partner account status
+                    only. Existing live listings remain live unless separately deactivated. Eligible
+                    suspended or revoked partners can be reinstated by authorised administrators.
                   </p>
                 </div>
 
                 {/* Immutable Audit History */}
                 <div className="space-y-3">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-600">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-600 font-display">
                     Partner Audit History
                   </h3>
                   {selectedDetail.auditHistory.length === 0 ? (
-                    <p className="text-xs text-neutral-500">No audit history entries recorded.</p>
+                    <p className="text-xs text-neutral-500 font-body">No audit history entries recorded.</p>
                   ) : (
                     <div className="space-y-2">
                       {selectedDetail.auditHistory.map((h) => (
                         <div
                           key={h.id}
-                          className="rounded-lg border border-neutral-200 p-3 text-xs space-y-1"
+                          className="rounded-lg border border-neutral-200 p-3 text-xs space-y-1 font-body"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-neutral-900">
-                              {h.previousStatus ? `${h.previousStatus} → ${h.newStatus}` : h.newStatus}
-                            </span>
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2">
+                              <span className="inline-flex items-center rounded bg-neutral-100 px-1.5 py-0.5 font-display text-[10px] font-bold uppercase tracking-wider text-neutral-700">
+                                {formatAuditActionLabel(h.action, h.previousStatus, h.newStatus)}
+                              </span>
+                              <span className="font-semibold text-neutral-900 font-display">
+                                {h.previousStatus ? `${h.previousStatus} → ${h.newStatus}` : h.newStatus}
+                              </span>
+                            </div>
                             <span className="font-mono text-[11px] text-neutral-500">
                               {new Date(h.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
                             </span>
@@ -725,71 +846,111 @@ export function AdminPartnersWorkspace() {
       )}
 
       {/* Action Confirmation & Reason Modal */}
-      {actionModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-neutral-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
-              <h3 className="text-sm font-bold text-neutral-900 font-display">
-                Confirm Partner {actionModal.action}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setActionModal(null)}
-                className="p-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {actionModal && (() => {
+        const dialogCopy = getActionDialogCopy(actionModal.action);
+        const isReinstatement =
+          actionModal.action === 'REINSTATE' || actionModal.action === 'REACTIVATE';
+        const isRestriction =
+          actionModal.action === 'SUSPEND' || actionModal.action === 'REVOKE';
+        const requiresReason = ['REJECT', 'SUSPEND', 'REVOKE'].includes(actionModal.action);
 
-            <p className="text-xs text-neutral-700">
-              Agency: <strong className="text-neutral-900">{actionModal.agencyName}</strong>
-            </p>
-
-            {actionError && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-                {actionError}
-              </div>
-            )}
-
-            <form onSubmit={executePartnerAction} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                  Reason / Audit Note{' '}
-                  {['REJECT', 'SUSPEND', 'REVOKE'].includes(actionModal.action)
-                    ? '(Required, min 5 characters)'
-                    : '(Optional)'}
-                </label>
-                <textarea
-                  rows={3}
-                  value={actionReason}
-                  onChange={(e) => setActionReason(e.target.value)}
-                  required={['REJECT', 'SUSPEND', 'REVOKE'].includes(actionModal.action)}
-                  placeholder="Provide clear verification or compliance notes..."
-                  className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-200">
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white border border-neutral-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
+                <h3 className="text-sm font-bold text-neutral-900 font-display">
+                  {dialogCopy.title}
+                </h3>
                 <button
                   type="button"
-                  onClick={() => setActionModal(null)}
+                  onClick={() => !actionSubmitting && setActionModal(null)}
                   disabled={actionSubmitting}
-                  className="rounded-lg border border-neutral-300 bg-white px-4 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+                  className="p-1 text-neutral-400 hover:text-neutral-700 disabled:opacity-40 cursor-pointer"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={actionSubmitting}
-                  className="rounded-lg bg-neutral-900 px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
-                >
-                  {actionSubmitting ? 'Applying...' : `Confirm ${actionModal.action}`}
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-            </form>
+
+              <div className="space-y-2 text-xs font-body text-neutral-700">
+                <p>
+                  Agency: <strong className="text-neutral-900">{actionModal.agencyName}</strong>
+                </p>
+                <p className="text-[11px] text-neutral-500">
+                  Current status: <strong className="text-neutral-800">{actionModal.currentStatus}</strong>
+                </p>
+              </div>
+
+              {isReinstatement && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 font-body leading-relaxed space-y-1">
+                  <p className="font-semibold font-display text-amber-900">
+                    Account Status Change Only
+                  </p>
+                  <p>
+                    Reinstating this partner restores their partner account status from{' '}
+                    <strong>{actionModal.currentStatus}</strong> to <strong>ACTIVE</strong> only. It
+                    will not automatically publish, reactivate, or modify any existing listings or
+                    submissions.
+                  </p>
+                </div>
+              )}
+
+              {isRestriction && (
+                <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-xs text-neutral-700 font-body leading-relaxed">
+                  Existing live listings belonging to this partner will remain live unless
+                  separately deactivated.
+                </div>
+              )}
+
+              {actionError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 font-body">
+                  {actionError}
+                </div>
+              )}
+
+              <form onSubmit={executePartnerAction} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 font-display mb-1">
+                    Reason / Audit Note{' '}
+                    {requiresReason ? '(Required, min 5 characters)' : '(Optional)'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={actionReason}
+                    onChange={(e) => setActionReason(e.target.value)}
+                    required={requiresReason}
+                    disabled={actionSubmitting}
+                    placeholder={
+                      isReinstatement
+                        ? 'Optional compliance or reinstatement review note...'
+                        : 'Provide clear verification or compliance notes...'
+                    }
+                    className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-xs font-body text-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900 disabled:bg-neutral-50"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-200">
+                  <button
+                    type="button"
+                    onClick={() => setActionModal(null)}
+                    disabled={actionSubmitting}
+                    className="rounded-lg border border-neutral-300 bg-white px-4 py-2 text-xs font-medium font-display text-neutral-700 hover:bg-neutral-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={actionSubmitting}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-4 py-2 text-xs font-semibold font-display text-white hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {actionSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>{actionSubmitting ? dialogCopy.submittingLabel : dialogCopy.confirmLabel}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

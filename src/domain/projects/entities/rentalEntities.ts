@@ -1,5 +1,6 @@
 import { PropertyType, ProjectMediaCategory } from '../entities';
-export type { PropertyType, ProjectMediaCategory };
+import type { ConfigurationTypology } from '../typology';
+export type { PropertyType, ProjectMediaCategory, ConfigurationTypology };
 
 export type ListingPartyType = 'OWNER' | 'LISTING_PARTNER';
 
@@ -61,11 +62,13 @@ export interface RentalListing {
   id: string;
   slug?: string | null;
   projectId?: string | null;
+  projectConfigurationId?: string | null;
   locationId?: string | null;
   latitude?: number | null;
   longitude?: number | null;
   geometry?: string | null;
   propertyType: PropertyType;
+  typology: ConfigurationTypology;
   configuration?: string | null;
   bedroomCount?: number | null;
   carpetArea?: number | null;
@@ -87,6 +90,16 @@ export interface RentalListing {
   description?: string | null;
   customLocalityDisplay?: string | null;
   customProjectDisplay?: string | null;
+
+  // Migration 0021 Structural Specifications (Admin / Domain)
+  bathroomCount?: number | null;
+  balconyCount?: number | null;
+  coveredParking?: number | null;
+  openParking?: number | null;
+  propertyAgeYears?: number | null;
+  totalFloors?: number | null;
+  isCornerPlot?: boolean | null;
+  headline?: string | null;
 
   listingPartyType: ListingPartyType;
   listingPartyDisplayName?: string | null;

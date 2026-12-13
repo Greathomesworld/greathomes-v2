@@ -13,8 +13,10 @@ tmp/
 scripts/audit-merlin.ts
 scripts/audit-verify.ts
 public/assets/aistudio/*.zip
+public/assets/aistudio/stage4-samples/
 /app/applet/
 .private-audit-archive/
+.local-private-storage/
 *.pem
 *.key
 *.p12

@@ -1,4 +1,5 @@
 import { LatLng } from '../spatial/distance';
+import type { PlaceCoordinatePrecisionStatus } from '../entities';
 import {
   CoordinateSource,
   ProjectLocationStatus,
@@ -37,9 +38,11 @@ export type DistanceCalculationMethod =
  */
 export type RouteAvailabilityStatus =
   | 'ROUTE_AVAILABLE'
+  | 'ORIGIN_UNVERIFIED_NOT_ELIGIBLE'
   | 'ORIGIN_APPROXIMATE_NOT_ELIGIBLE'
   | 'ORIGIN_UNAVAILABLE'
   | 'DESTINATION_UNAVAILABLE'
+  | 'DESTINATION_CANDIDATE_NOT_ELIGIBLE'
   | 'UNROUTABLE'
   | 'PROVIDER_UNCONFIGURED'
   | 'APPLICATION_BUDGET_EXCEEDED'
@@ -140,7 +143,8 @@ export interface ProjectRouteOriginInput {
   projectLatitude?: number | null;
   projectLongitude?: number | null;
   locationStatus?: ProjectLocationStatus;
-  coordinateSource?: CoordinateSource;
+  coordinateSource?: CoordinateSource | string | null;
+  coordinateVerificationStatus?: string | null;
   hasVerifiedProjectCoordinates?: boolean;
   location?: {
     id?: string;
@@ -159,6 +163,7 @@ export interface RouteDestinationInput {
   name?: string;
   latitude?: number | null;
   longitude?: number | null;
+  coordinatePrecisionStatus?: PlaceCoordinatePrecisionStatus;
 }
 
 /**
@@ -171,8 +176,19 @@ export interface RouteCoordinateEligibilityResult {
   coordinateSource: CoordinateSource;
   originCoordinates: LatLng | null;
   destinationCoordinates: LatLng | null;
+  destinationCoordinatePrecisionStatus?: PlaceCoordinatePrecisionStatus;
+  isExactEntranceToEntrance?: boolean;
   rejectionStatus: Exclude<RouteAvailabilityStatus, 'ROUTE_AVAILABLE'> | null;
   disclosureMessage: string | null;
+}
+
+/**
+ * Standard GeoJSON LineString geometry representing a road-following route polyline.
+ * Coordinates are strictly in GeoJSON [longitude, latitude] order.
+ */
+export interface RouteGeometryLineString {
+  type: 'LineString';
+  coordinates: Array<[number, number]>;
 }
 
 /**
@@ -185,6 +201,13 @@ export interface ProviderRouteResponse {
   durationSeconds?: number | null;
   errorMessage?: string | null;
   httpStatus?: number;
+}
+
+/**
+ * Raw result returned by a concrete provider adapter for an on-demand route geometry request.
+ */
+export interface ProviderRouteGeometryResponse extends ProviderRouteResponse {
+  geometry?: RouteGeometryLineString | null;
 }
 
 /**
@@ -203,6 +226,11 @@ export interface RoadRoutingProviderAdapter {
     destinations: LatLng[],
     options?: { timeoutMs?: number }
   ): Promise<ProviderRouteResponse[]>;
+  computeDrivingRouteGeometry?(
+    origin: LatLng,
+    destination: LatLng,
+    options?: { timeoutMs?: number }
+  ): Promise<ProviderRouteGeometryResponse>;
 }
 
 /**
@@ -241,6 +269,10 @@ export interface RoadRouteResult {
   originLocationStatus: ProjectLocationStatus;
   /** Origin coordinate source */
   originCoordinateSource: CoordinateSource;
+  /** Destination coordinate precision status */
+  destinationCoordinatePrecisionStatus?: PlaceCoordinatePrecisionStatus;
+  /** True ONLY when BOTH project origin and POI destination satisfy verified entrance precision */
+  isExactEntranceToEntrance?: boolean;
   /** ISO-8601 timestamp when the route was calculated */
   calculatedAt: string | null;
   /** Cache resolution metadata */
@@ -255,4 +287,14 @@ export interface RoadRouteResult {
   attribution: string | null;
   /** Honest user-facing or diagnostic disclosure message when route is unavailable or approximate */
   disclosureMessage: string | null;
+}
+
+/**
+ * On-demand Tier 2 road route geometry response for interactive map polyline display.
+ */
+export interface RoadRouteGeometryResult extends RoadRouteResult {
+  /** Verified road-following GeoJSON LineString geometry; null if unavailable (never fabricated as straight line) */
+  geometry: RouteGeometryLineString | null;
+  /** External Google Maps driving directions URL for one-click turn-by-turn navigation */
+  externalDirectionsUrl: string | null;
 }

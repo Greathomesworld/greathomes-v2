@@ -1,5 +1,6 @@
 import { PropertyType, ProjectMediaCategory } from '../entities';
-export type { PropertyType, ProjectMediaCategory };
+import type { ConfigurationTypology } from '../typology';
+export type { PropertyType, ProjectMediaCategory, ConfigurationTypology };
 
 export type ListingPartyType = 'OWNER' | 'LISTING_PARTNER';
 
@@ -61,13 +62,15 @@ export interface ResaleListing {
   id: string;
   slug?: string | null;
   projectId?: string | null; // Nullable project reference
+  projectConfigurationId?: string | null; // Nullable UUID linked to project_configurations(project_id, id)
   locationId?: string | null;
   latitude?: number | null;
   longitude?: number | null;
   geometry?: string | null;
   propertyType: PropertyType;
-  configuration?: string | null; // e.g. "3 BHK", nullable for PLOT
-  bedroomCount?: number | null;
+  typology: ConfigurationTypology;
+  configuration?: string | null; // e.g. "3 BHK", "2.5 BHK", "Studio", nullable for PLOT
+  bedroomCount?: number | null; // Half-step numeric(4,1) in [1.0, 99.5], NULL for STUDIO and PLOT
   carpetArea?: number | null;
   builtUpArea?: number | null;
   superBuiltUpArea?: number | null;
@@ -81,6 +84,16 @@ export interface ResaleListing {
   description?: string | null;
   customLocalityDisplay?: string | null;
   customProjectDisplay?: string | null;
+
+  // Migration 0021 Structural Specifications (Admin / Domain)
+  bathroomCount?: number | null;
+  balconyCount?: number | null;
+  coveredParking?: number | null;
+  openParking?: number | null;
+  propertyAgeYears?: number | null;
+  totalFloors?: number | null;
+  isCornerPlot?: boolean | null;
+  headline?: string | null;
 
   // Listing Party Model (Private operational fields)
   listingPartyType: ListingPartyType;

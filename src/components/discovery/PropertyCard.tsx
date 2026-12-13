@@ -186,8 +186,8 @@ function ResaleCard({ item, id }: { item: ResaleDiscoveryCardDto; id?: string })
   });
   const areaDetails = formatAreaDetails(
     item.carpetArea,
-    null,
-    null,
+    item.builtUpArea,
+    item.superBuiltUpArea,
     item.plotArea,
     item.propertyType
   );
@@ -310,8 +310,8 @@ function RentCard({ item, id }: { item: RentDiscoveryCardDto; id?: string }) {
   });
   const areaDetails = formatAreaDetails(
     item.carpetArea,
-    null,
-    null,
+    item.builtUpArea,
+    item.superBuiltUpArea,
     item.plotArea,
     item.propertyType
   );

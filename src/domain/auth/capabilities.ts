@@ -37,3 +37,21 @@ export async function requireAnyCapability(
   }
   return { authorized: true, role: auth.role, staff: auth.staff };
 }
+
+export function getRequiredMediaCapabilities(entityType?: string | null): StaffCapability[] {
+  const normalized = (entityType || '').trim().toUpperCase();
+  if (normalized === 'RESALE') {
+    return ['resale.manageMedia', 'MANAGE_MEDIA'];
+  }
+  if (normalized === 'RENTAL') {
+    return ['rental.manageMedia', 'MANAGE_MEDIA'];
+  }
+  return ['MANAGE_MEDIA'];
+}
+
+export function verifyScopedMediaCapability(
+  request: Request,
+  entityType?: string | null
+) {
+  return requireAnyCapability(request, getRequiredMediaCapabilities(entityType));
+}

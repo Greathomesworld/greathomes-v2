@@ -2,28 +2,43 @@ import { v4 as uuidv4 } from 'uuid';
 import { Place, NearbyPlace, PlaceCategory, PLACE_CATEGORY_REGISTRY } from '../../../domain/places/entities';
 import { PlaceRepository, NearbyPlaceQuery } from '../../../domain/places/repositories/placeRepository';
 import { calculateGeodesicDistanceKm, formatDistanceKm } from '../../../domain/places/spatial/distance';
+import { enrichPlaceGovernance, isEligibleOperationalPlace } from '../../../domain/places/poiGovernance';
 
 export class PlaceRepositoryMemory implements PlaceRepository {
   private places: Place[] = [];
 
-  constructor() {
-    this.seedDefaultVerifiedPlaces();
+  constructor(initialPlaces?: Place[]) {
+    if (Array.isArray(initialPlaces)) {
+      this.places = initialPlaces.map((p) => ({ ...p }));
+    } else {
+      this.seedDefaultVerifiedPlaces();
+    }
   }
 
   async findAll(): Promise<Place[]> {
-    return [...this.places];
+    return this.places.map((p) => enrichPlaceGovernance(p));
   }
 
   async findById(id: string): Promise<Place | null> {
-    return this.places.find(p => p.id === id) || null;
+    const found = this.places.find((p) => p.id === id);
+    return found ? enrichPlaceGovernance(found) : null;
   }
 
   async findByCategory(category: PlaceCategory): Promise<Place[]> {
-    return this.places.filter(p => p.category === category);
+    return this.places
+      .filter((p) => p.category === category)
+      .map((p) => enrichPlaceGovernance(p));
   }
 
   async findNearby(query: NearbyPlaceQuery): Promise<NearbyPlace[]> {
-    const { origin, radiusKm = 15, category, limit = 20 } = query;
+    const {
+      origin,
+      radiusKm = 15,
+      category,
+      limit = 50,
+      verifiedOnly = true,
+      operationalOnly = true,
+    } = query;
 
     const categoriesFilter = category
       ? Array.isArray(category)
@@ -33,7 +48,15 @@ export class PlaceRepositoryMemory implements PlaceRepository {
 
     const nearbyList: NearbyPlace[] = [];
 
-    for (const place of this.places) {
+    for (const rawPlace of this.places) {
+      const place = enrichPlaceGovernance(rawPlace);
+
+      if (verifiedOnly && !place.isVerified) {
+        continue;
+      }
+      if (operationalOnly && !isEligibleOperationalPlace(place)) {
+        continue;
+      }
       if (categoriesFilter && !categoriesFilter.includes(place.category)) {
         continue;
       }
@@ -63,14 +86,56 @@ export class PlaceRepositoryMemory implements PlaceRepository {
   }
 
   async create(data: Omit<Place, 'id' | 'createdAt' | 'updatedAt'>): Promise<Place> {
-    const place: Place = {
+    const place: Place = enrichPlaceGovernance({
       ...data,
       id: uuidv4(),
       createdAt: new Date(),
       updatedAt: new Date(),
-    };
+    });
     this.places.push(place);
     return place;
+  }
+
+  async update(
+    id: string,
+    patch: Partial<
+      Pick<
+        Place,
+        | 'name'
+        | 'category'
+        | 'categoryDisplay'
+        | 'latitude'
+        | 'longitude'
+        | 'address'
+        | 'locality'
+        | 'corridor'
+        | 'city'
+        | 'isVerified'
+        | 'operationalStatus'
+        | 'importanceTier'
+        | 'sourceProvider'
+        | 'externalProviderId'
+        | 'lastVerifiedAt'
+        | 'dataProvenance'
+        | 'coordinatePrecisionStatus'
+      >
+    >
+  ): Promise<Place | null> {
+    const idx = this.places.findIndex((p) => p.id === id);
+    if (idx === -1) return null;
+    const existing = this.places[idx];
+    const nextCategory = patch.category ?? existing.category;
+    const updated = enrichPlaceGovernance({
+      ...existing,
+      ...patch,
+      category: nextCategory,
+      categoryDisplay:
+        patch.categoryDisplay ??
+        (patch.category ? PLACE_CATEGORY_REGISTRY[nextCategory]?.label || nextCategory : existing.categoryDisplay),
+      updatedAt: new Date(),
+    });
+    this.places[idx] = updated;
+    return updated;
   }
 
   private seedDefaultVerifiedPlaces(): void {

@@ -66,6 +66,7 @@ export interface ProjectRepository {
   findByDeveloperIds(developerIds: string[]): Promise<Project[]>;
   findByLocationId(locationId: string): Promise<Project[]>;
   update(id: string, project: Partial<Project>): Promise<Project | null>;
+  updateProjectPinStrict?(id: string, project: Partial<Project>): Promise<Project | null>;
   delete(id: string): Promise<boolean>;
 }
 
@@ -112,6 +113,18 @@ export interface ProjectReraRepository {
   findAll(): Promise<ProjectRera[]>;
 }
 
+export interface AmenityAssociationCounts {
+  projectCount: number;
+  resaleCount: number;
+  rentalCount: number;
+  totalCount: number;
+}
+
+export interface AmenityBulkCreateResult {
+  created: Amenity[];
+  skippedSlugs: string[];
+}
+
 export interface AmenityRepository {
   findAll(): Promise<Amenity[]>;
   findById(id: string): Promise<Amenity | null>;
@@ -120,10 +133,22 @@ export interface AmenityRepository {
   findByProjectId(projectId: string): Promise<{ amenity: Amenity; isFeatured: boolean; sortOrder: number }[]>;
   findByProjectIds(projectIds: string[]): Promise<Map<string, { amenity: Amenity; isFeatured: boolean; sortOrder: number }[]>>;
   create(amenity: Omit<Amenity, 'id' | 'createdAt' | 'updatedAt'>): Promise<Amenity>;
+  createManyIdempotent?(items: Omit<Amenity, 'id' | 'createdAt' | 'updatedAt'>[]): Promise<AmenityBulkCreateResult>;
   update(id: string, amenity: Partial<Amenity>): Promise<Amenity | null>;
   delete(id: string): Promise<boolean>;
   countProjectAssociations(amenityId: string): Promise<number>;
+  getAssociationCounts?(amenityId: string): Promise<AmenityAssociationCounts>;
+  getAssociationCountsByAmenityIds?(amenityIds?: string[]): Promise<Map<string, AmenityAssociationCounts>>;
   associateWithProject(projectId: string, amenityId: string, isFeatured?: boolean, sortOrder?: number): Promise<void>;
+  associateManyWithProject?(
+    projectId: string,
+    items: Array<{ amenityId: string; isFeatured?: boolean; sortOrder?: number }>
+  ): Promise<import('../amenities/amenityAssociationBatch').AmenityBatchAttachResult>;
+  updateProjectAmenity?(
+    projectId: string,
+    amenityId: string,
+    data: { isFeatured?: boolean; sortOrder?: number }
+  ): Promise<{ amenityId: string; isFeatured: boolean; sortOrder: number } | null>;
   dissociateFromProject(projectId: string, amenityId: string): Promise<boolean>;
 }
 

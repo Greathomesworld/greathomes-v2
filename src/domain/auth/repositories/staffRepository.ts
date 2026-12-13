@@ -4,6 +4,7 @@ import { StaffRole } from '../authorizationBoundary';
 
 export interface StaffRepository {
   findById(id: string): Promise<StaffUserEntity | null>;
+  findByIds?(ids: string[]): Promise<StaffUserEntity[]>;
   findByEmail(email: string): Promise<StaffUserEntity | null>;
   list(filter?: StaffFilterDto): Promise<{ items: StaffUserEntity[]; total: number }>;
   create(data: Omit<StaffUserEntity, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<StaffUserEntity>;
@@ -19,6 +20,16 @@ export class InMemoryStaffRepository implements StaffRepository {
 
   async findById(id: string): Promise<StaffUserEntity | null> {
     return this.staff.get(id) || null;
+  }
+
+  async findByIds(ids: string[]): Promise<StaffUserEntity[]> {
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    const result: StaffUserEntity[] = [];
+    for (const id of uniqueIds) {
+      const found = this.staff.get(id);
+      if (found) result.push(found);
+    }
+    return result;
   }
 
   async findByEmail(email: string): Promise<StaffUserEntity | null> {

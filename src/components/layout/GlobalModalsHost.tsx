@@ -1,34 +1,12 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import dynamic from 'next/dynamic';
 import { useEnquiry } from '@/src/components/enquiry/EnquiryContext';
 import { useCustomerAuth } from '@/src/components/customer/CustomerAuthContext';
 import { useSearch } from '@/src/context/SearchContext';
-
-const GreatHomesEnquiryDialog = dynamic(
-  () =>
-    import('@/src/components/enquiry/GreatHomesEnquiryDialog').then(
-      (mod) => mod.GreatHomesEnquiryDialog
-    ),
-  { ssr: false }
-);
-
-const CustomerAuthModal = dynamic(
-  () =>
-    import('@/src/components/customer/CustomerAuthModal').then(
-      (mod) => mod.CustomerAuthModal
-    ),
-  { ssr: false }
-);
-
-const ImmersiveSearchModal = dynamic(
-  () =>
-    import('@/src/components/search/ImmersiveSearchModal').then(
-      (mod) => mod.ImmersiveSearchModal
-    ),
-  { ssr: false }
-);
+import { GreatHomesEnquiryDialog } from '@/src/components/enquiry/GreatHomesEnquiryDialog';
+import { CustomerAuthModal } from '@/src/components/customer/CustomerAuthModal';
+import { ImmersiveSearchModal } from '@/src/components/search/ImmersiveSearchModal';
 
 /**
  * Defers downloading and hydrating heavy global modals (Enquiry, Customer OTP Auth,

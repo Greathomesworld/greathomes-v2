@@ -37,6 +37,7 @@ async function runPhase2Tests() {
     projectLongitude: 88.51089,
     latitude: 22.625274,
     longitude: 88.51089,
+    coordinateSource: 'RERA_SITE_RECORD',
     location: {
       id: 'loc-rajarhat',
       name: 'Rajarhat',
@@ -425,11 +426,13 @@ async function runPhase2Tests() {
   const origProvider = process.env.ROAD_ROUTING_PROVIDER;
   const origOsrmUrl = process.env.OSRM_BASE_URL;
   const origDbUrl = process.env.DATABASE_URL;
+  const origPreviewDbUrl = process.env.PREVIEW_DATABASE_URL;
 
   try {
     // 8a. Reject OSRM public demo server in production
     process.env.NODE_ENV = 'production';
     process.env.DATABASE_URL = origDbUrl || 'postgresql://localhost:5432/greathomes';
+    process.env.PREVIEW_DATABASE_URL = origPreviewDbUrl || 'postgresql://localhost:5432/greathomes';
     process.env.ROAD_ROUTING_PROVIDER = 'osrm';
     process.env.OSRM_BASE_URL = 'https://router.project-osrm.org/route/v1';
     resetConfigCacheForTesting();
@@ -459,6 +462,8 @@ async function runPhase2Tests() {
     else delete process.env.OSRM_BASE_URL;
     if (origDbUrl !== undefined) process.env.DATABASE_URL = origDbUrl;
     else delete process.env.DATABASE_URL;
+    if (origPreviewDbUrl !== undefined) process.env.PREVIEW_DATABASE_URL = origPreviewDbUrl;
+    else delete process.env.PREVIEW_DATABASE_URL;
     resetConfigCacheForTesting();
   }
   console.log('✓ Test 8 Passed: Production OSRM demo server block and NEXT_PUBLIC_ secret leak guard verified');

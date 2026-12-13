@@ -8,9 +8,14 @@ import {
   ArrowLeft,
   ArrowRight,
   Building2,
+  Calendar,
   Check,
   CheckCircle2,
   AlertCircle,
+  Copy,
+  HelpCircle,
+  IndianRupee,
+  Layers,
   Loader2,
   MapPin,
   ShieldCheck,
@@ -23,6 +28,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { useCustomerAuth } from '@/src/components/customer/CustomerAuthContext';
+import { useEnquiry } from '@/src/components/enquiry/EnquiryContext';
 import { safeFetchJson } from '@/src/lib/safeApiFetch';
 import {
   buildSelectableKolkataLocations,
@@ -46,10 +52,34 @@ import {
   MAX_SUBMISSION_IMAGE_SIZE_BYTES,
   SUBMISSION_PHOTO_CATEGORIES,
   getCanonicalAmenitiesForPropertyType,
+  isCanonicalAmenityApplicableForPropertyType,
   validateAreaHierarchy,
   validateWizardStep,
   computeHighestReachedWizardStep,
 } from '@/src/domain/propertySubmission/validation';
+import {
+  ALLOWED_TYPOLOGIES_BY_PROPERTY_TYPE,
+  CANONICAL_PROPERTY_TYPE_OPTIONS,
+  CUSTOMER_BHK_OPTIONS,
+  formatCanonicalPropertyTypeLabel,
+  formatCanonicalTypologyLabel,
+  isCanonicalPropertyType,
+  isPlotAreaAllowedForClassification,
+  isTypologyAllowedForPropertyType,
+} from '@/src/domain/properties/canonicalContract';
+import { isCornerPlotEligibleForDb } from '@/src/domain/properties/structuralSpecsValidation';
+import {
+  mapProjectPropertyTypeToDefaultTypology,
+  parseConfigurationTypology,
+  type ConfigurationTypology,
+} from '@/src/domain/projects/typology';
+import { LocationAutocomplete } from './LocationAutocomplete';
+import { PropertyTypeDropdown } from './PropertyTypeDropdown';
+import { StandaloneAmenitySelector } from './StandaloneAmenitySelector';
+import {
+  CustomerFurnishingSection,
+  type CanonicalFurnishingStatus,
+} from './CustomerFurnishingSection';
 import {
   AccountEligibilityPanel,
   evaluateBeforeYouStartState,
@@ -109,8 +139,10 @@ interface ProjectItem {
 interface AmenityOption {
   id: string;
   slug: string;
+  canonicalSlug?: string;
   name: string;
   category: string;
+  icon?: string | null;
   applicablePropertyTypes: readonly SubmissionPropertyType[];
 }
 
@@ -320,12 +352,24 @@ export function isDuplicateUploadQueueFile(
   return false;
 }
 
+function isVerticalResidentialType(propertyType: SubmissionPropertyType): boolean {
+  return propertyType === 'APARTMENT' || propertyType === 'FLAT' || propertyType === 'PENTHOUSE';
+}
+
 function sanitizeDetailsForSelection(
   details: PropertySubmissionPayload['details'] | undefined,
   propertyType: SubmissionPropertyType,
   listingType: ListingType
 ): NonNullable<PropertySubmissionPayload['details']> {
   const next = { ...(details || {}) };
+
+  const parsedTypology = next.typology ? parseConfigurationTypology(next.typology) : null;
+  const resolvedTypology: ConfigurationTypology =
+    parsedTypology && isTypologyAllowedForPropertyType(propertyType, parsedTypology)
+      ? parsedTypology
+      : mapProjectPropertyTypeToDefaultTypology(propertyType);
+
+  next.typology = resolvedTypology;
 
   if (propertyType === 'PLOT') {
     delete next.bedroomCount;
@@ -334,37 +378,59 @@ function sanitizeDetailsForSelection(
     delete next.floorCategory;
     delete next.totalFloors;
     delete next.furnishing;
+    delete next.furnishings;
     delete next.carpetArea;
     delete next.builtUpArea;
     delete next.superBuiltUpArea;
     delete next.coveredParking;
     delete next.openParking;
     delete next.propertyAgeYears;
-    next.configuration = 'Residential Plot';
   } else {
-    delete next.plotArea;
-    if (propertyType === 'INDEPENDENT_HOUSE') {
+    if (isVerticalResidentialType(propertyType)) {
+      delete next.plotArea;
+      delete next.isCornerPlot;
+      if (!next.floorCategory) {
+        next.floorCategory = 'MID_FLOOR';
+      }
+    } else if (propertyType === 'INDEPENDENT_HOUSE' || propertyType === 'VILLA') {
       if (!next.floorCategory) {
         delete next.floorCategory;
       }
-    } else if (!next.floorCategory) {
-      next.floorCategory = 'MID_FLOOR';
+    } else if (propertyType === 'DUPLEX') {
+      delete next.isCornerPlot;
+      if (!isPlotAreaAllowedForClassification('DUPLEX', resolvedTypology)) {
+        delete next.plotArea;
+      }
     }
-    if (!next.bedroomCount) {
+
+    if (resolvedTypology === 'STUDIO') {
+      delete next.bedroomCount;
+    } else if (next.bedroomCount === undefined || next.bedroomCount === null) {
       next.bedroomCount = 3;
-      next.configuration = '3 BHK';
     }
-    if (!next.bathroomCount) {
+
+    if (!next.bathroomCount || next.bathroomCount < 1) {
       next.bathroomCount = 2;
     }
     if (!next.furnishing) {
       next.furnishing = 'SEMI_FURNISHED';
+    }
+    if (String(next.furnishing).trim().toUpperCase() === 'UNFURNISHED') {
+      next.furnishings = [];
+    }
+  }
+
+  if (next.facing === 'CORNER_PLOT') {
+    next.facing = 'UNKNOWN';
+    if (isCornerPlotEligibleForDb(propertyType)) {
+      next.isCornerPlot = true;
     }
   }
 
   if (listingType === 'RESALE') {
     delete next.monthlyRent;
     delete next.securityDeposit;
+    delete next.maintenance;
     delete next.leaseDuration;
     delete next.noticePeriod;
     delete next.availabilityDate;
@@ -374,10 +440,9 @@ function sanitizeDetailsForSelection(
   }
 
   if (Array.isArray(next.amenities)) {
-    const allowedSlugs = new Set(
-      getCanonicalAmenitiesForPropertyType(propertyType).map((a) => a.slug)
+    next.amenities = next.amenities.filter((slug) =>
+      isCanonicalAmenityApplicableForPropertyType(slug, propertyType)
     );
-    next.amenities = next.amenities.filter((slug) => allowedSlugs.has(slug));
   }
 
   return next;
@@ -395,16 +460,7 @@ function formatIndianCurrency(value?: number | null): string {
 }
 
 function formatPropertyTypeDisplay(propertyType: SubmissionPropertyType): string {
-  switch (propertyType) {
-    case 'APARTMENT':
-      return 'Apartment';
-    case 'INDEPENDENT_HOUSE':
-      return 'Independent House';
-    case 'PLOT':
-      return 'Residential Plot';
-    default:
-      return 'Property';
-  }
+  return formatCanonicalPropertyTypeLabel(propertyType);
 }
 
 export interface PostPropertyWizardProps {
@@ -420,6 +476,7 @@ export function PostPropertyWizard({
 }: PostPropertyWizardProps = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { openEnquiry } = useEnquiry();
   const { customer, partnerEligibility, loading: authLoading, openAuthModal, refresh } =
     useCustomerAuth();
 
@@ -471,7 +528,7 @@ export function PostPropertyWizard({
     },
     details: sanitizeDetailsForSelection(
       {
-        configuration: '3 BHK',
+        configuration: undefined,
         bedroomCount: 3,
         bathroomCount: 2,
         balconies: undefined,
@@ -488,7 +545,10 @@ export function PostPropertyWizard({
         maintenance: undefined,
         furnishing: 'SEMI_FURNISHED',
         facing: 'EAST',
-        floorCategory: page2Entry.propertyType === 'APARTMENT' ? 'MID_FLOOR' : undefined,
+        isCornerPlot: undefined,
+        floorCategory: isVerticalResidentialType(page2Entry.propertyType)
+          ? 'MID_FLOOR'
+          : undefined,
         totalFloors: undefined,
         possession: 'READY_TO_MOVE',
         possessionDate: undefined,
@@ -538,13 +598,19 @@ export function PostPropertyWizard({
       CANONICAL_RESIDENTIAL_AMENITIES.map((a) => ({
         id: a.slug,
         slug: a.slug,
+        canonicalSlug: a.slug,
         name: a.name,
         category: a.category,
+        icon: a.icon,
         applicablePropertyTypes: a.applicablePropertyTypes,
       }))
   );
   const [loadingReferenceData, setLoadingReferenceData] = useState(false);
   const [loadingLocalityProjects, setLoadingLocalityProjects] = useState(false);
+  const [inheritedProjectAmenities, setInheritedProjectAmenities] = useState<
+    Array<{ id: string; slug: string; name: string; category?: string }>
+  >([]);
+  const [loadingProjectAmenities, setLoadingProjectAmenities] = useState(false);
   const [projectResetNotice, setProjectResetNotice] = useState<string | null>(null);
   const [invalidUrlLocationNotice, setInvalidUrlLocationNotice] = useState(false);
 
@@ -613,6 +679,7 @@ export function PostPropertyWizard({
   // Final submission state
   const [isSyncingDraft, setIsSyncingDraft] = useState(false);
   const [isSubmittingFinal, setIsSubmittingFinal] = useState(false);
+  const [copiedReference, setCopiedReference] = useState(false);
   const [submittedRecord, setSubmittedRecord] = useState<{
     id: string;
     submissionStatus: string;
@@ -768,10 +835,11 @@ export function PostPropertyWizard({
           sub.listingType === 'RENTAL' ? 'RENTAL' : 'RESALE';
         const hydratedListingSource: ListingSource =
           sub.listingSource === 'PARTNER' ? 'PARTNER' : 'OWNER';
-        const hydratedPropertyType: SubmissionPropertyType =
-          payload.propertyType === 'INDEPENDENT_HOUSE' || payload.propertyType === 'PLOT'
-            ? payload.propertyType
-            : 'APARTMENT';
+        const hydratedPropertyType: SubmissionPropertyType = isCanonicalPropertyType(
+          payload.propertyType
+        )
+          ? (String(payload.propertyType).trim().toUpperCase() as SubmissionPropertyType)
+          : 'APARTMENT';
 
         const hydratedLocationId =
           typeof loc.locationId === 'string' && loc.locationId.trim().length > 0
@@ -811,6 +879,12 @@ export function PostPropertyWizard({
         );
         setLoadedNextAction(data.nextAction || null);
 
+        const hydratedTypology = parseConfigurationTypology(det.typology) ?? undefined;
+        const hydratedBedroomCount =
+          hydratedTypology === 'STUDIO'
+            ? undefined
+            : det.bedroomCount ?? det.bedrooms ?? 3;
+
         const hydratedWizardPayload: PropertySubmissionPayload = {
           listingType: hydratedListingType,
           listingSource: hydratedListingSource,
@@ -827,10 +901,12 @@ export function PostPropertyWizard({
           } as any,
           details: sanitizeDetailsForSelection(
             {
+              typology: hydratedTypology,
               configuration:
-                det.configuration ||
-                (typeof det.bedrooms === 'number' ? `${det.bedrooms} BHK` : '3 BHK'),
-              bedroomCount: det.bedroomCount ?? det.bedrooms ?? 3,
+                typeof det.configuration === 'string' && det.configuration.trim().length > 0
+                  ? det.configuration.trim()
+                  : undefined,
+              bedroomCount: hydratedBedroomCount,
               bathroomCount: det.bathroomCount ?? det.bathrooms ?? 2,
               balconies: det.balconies ?? undefined,
               coveredParking: det.coveredParking ?? undefined,
@@ -845,7 +921,14 @@ export function PostPropertyWizard({
               securityDeposit: det.securityDeposit ?? undefined,
               maintenance: det.maintenance ?? det.maintenanceCharges ?? undefined,
               furnishing: det.furnishing ?? det.furnishingStatus ?? 'SEMI_FURNISHED',
-              facing: det.facing || 'EAST',
+              furnishings: Array.isArray(det.furnishings) ? det.furnishings : undefined,
+              facing: det.facing === 'CORNER_PLOT' ? 'UNKNOWN' : (det.facing || 'EAST'),
+              isCornerPlot:
+                typeof det.isCornerPlot === 'boolean'
+                  ? det.isCornerPlot
+                  : det.facing === 'CORNER_PLOT'
+                    ? true
+                    : undefined,
               floorCategory:
                 det.floorCategory ??
                 det.floorNumber ??
@@ -1095,6 +1178,10 @@ export function PostPropertyWizard({
                 projectId: null,
                 projectName: '',
               },
+              details: {
+                ...prev.details,
+                amenities: [],
+              },
             };
           });
         }
@@ -1110,6 +1197,94 @@ export function PostPropertyWizard({
       active = false;
     };
   }, [selectedLocationId, isCustomLocalityMode]);
+
+  const selectedProjectId = wizardState.location?.projectId || null;
+
+  // Fetch parent project amenities whenever selectedProjectId changes, clearing stale amenities immediately
+  useEffect(() => {
+    let active = true;
+    if (isCustomLocalityMode || !selectedProjectId) {
+      setInheritedProjectAmenities([]);
+      setLoadingProjectAmenities(false);
+      return;
+    }
+
+    // Immediately clear any previously selected project's amenities and any standalone details.amenities before fetching the new project
+    setInheritedProjectAmenities([]);
+    setLoadingProjectAmenities(true);
+    setWizardState((prev) => {
+      if (!prev.details?.amenities || prev.details.amenities.length === 0) {
+        return prev;
+      }
+      return {
+        ...prev,
+        details: {
+          ...prev.details,
+          amenities: [],
+        },
+      };
+    });
+
+    async function fetchParentProjectAmenities() {
+      try {
+        const res = await fetch(
+          `/api/projects/${encodeURIComponent(selectedProjectId!)}/amenities`,
+          { cache: 'no-store' }
+        );
+        if (!active) return;
+        if (!res.ok) {
+          setInheritedProjectAmenities([]);
+          return;
+        }
+        const json = await res.json();
+        const rawList: Array<Record<string, any>> = Array.isArray(json)
+          ? json
+          : Array.isArray(json?.data)
+          ? json.data
+          : Array.isArray(json?.amenities)
+          ? json.amenities
+          : [];
+        const normalizedProjectAmenities = rawList
+          .map((entry) => {
+            const item =
+              entry && typeof entry.amenity === 'object' && entry.amenity !== null
+                ? { ...entry, ...entry.amenity }
+                : entry;
+            if (!item || (!item.name && !item.slug)) return null;
+            const rawName = String(item.name || item.slug || '').trim();
+            const rawSlug = String(
+              item.slug ||
+                rawName
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, '-')
+                  .replace(/^-|-$/g, '')
+            ).trim();
+            return {
+              id: String(item.amenityId || item.id || rawSlug),
+              slug: rawSlug,
+              name: rawName,
+              category: typeof item.category === 'string' ? item.category : undefined,
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null);
+
+        setInheritedProjectAmenities(normalizedProjectAmenities);
+      } catch {
+        if (active) {
+          setInheritedProjectAmenities([]);
+        }
+      } finally {
+        if (active) {
+          setLoadingProjectAmenities(false);
+        }
+      }
+    }
+
+    fetchParentProjectAmenities();
+    return () => {
+      active = false;
+    };
+  }, [selectedProjectId, isCustomLocalityMode]);
 
   const visibleStep = toVisibleStep(currentStep);
   const highestVisibleStep = toVisibleStep(highestReachedStep);
@@ -1826,88 +2001,118 @@ export function PostPropertyWizard({
 
   // Confirmed Submission Screen (only after HTTP 200 SUBMITTED)
   if (submittedRecord) {
+    const shortRefDisplay = submittedRecord.id.toUpperCase();
+    const handleCopyReference = async () => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(submittedRecord.id);
+          setCopiedReference(true);
+          window.setTimeout(() => setCopiedReference(false), 2400);
+        }
+      } catch {
+        // Ignore clipboard errors gracefully
+      }
+    };
+
     return (
-      <div className="min-h-screen bg-[#FAFAF8] py-14 pb-24 px-4 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-2xl rounded-2xl border border-[#E5E0D8] bg-white p-6 sm:p-10 shadow-2xs">
-          <div className="inline-flex h-12 w-12 items-center justify-center rounded-xl bg-[#EBF7F0] text-[#218C5A]">
-            <CheckCircle2 className="h-6 w-6" />
+      <div className="min-h-screen bg-[#FAF7F2] py-14 pb-24 px-4 sm:px-6 lg:px-8 flex items-start justify-center">
+        <div className="mx-auto w-full max-w-lg rounded-2xl border border-[#E6E0D7] bg-white p-7 sm:p-10 text-center shadow-[0_16px_44px_rgba(20,16,12,0.06)]">
+          {/* Celebratory Checkmark with Subtle Confetti */}
+          <div className="relative mx-auto flex h-24 w-36 items-center justify-center">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 144 96"
+              className="pointer-events-none absolute inset-0 h-full w-full"
+              fill="none"
+            >
+              <path d="M26 28L34 22L36 30Z" fill="#E85D3F" />
+              <circle cx="44" cy="14" r="2.5" fill="#F2B84B" />
+              <rect x="104" y="16" width="6" height="6" rx="1" transform="rotate(24 104 16)" fill="#E85D3F" />
+              <path d="M116 38L124 33L122 42Z" fill="#3DA35D" />
+              <circle cx="24" cy="64" r="2.5" fill="#3DA35D" />
+              <path d="M112 68C116 64 120 67 122 72" stroke="#F2B84B" strokeWidth="2.2" strokeLinecap="round" />
+              <path d="M32 45C36 41 40 43 42 47" stroke="#E85D3F" strokeWidth="2" strokeLinecap="round" />
+            </svg>
+            <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-[#3DA35D] text-white shadow-[0_8px_22px_rgba(61,163,93,0.28)]">
+              <Check className="h-8 w-8 stroke-[2.75]" aria-hidden="true" />
+            </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-[#6E6A65] font-display">
-            <span>Status: {submittedRecord.submissionStatus}</span>
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums">Reference: {submittedRecord.id}</span>
-          </div>
-
-          <h1 className="mt-2 font-editorial text-3xl sm:text-4xl text-[#111111]">
-            Property Submitted for Great Homes Verification
+          <h1 className="mt-3 font-display text-2xl sm:text-[28px] font-bold leading-tight text-[#1A1918]">
+            Your Property Has Been Submitted!
           </h1>
 
-          <p className="mt-3 text-sm sm:text-base leading-relaxed text-[#4A4743] font-body">
-            Thank you, <span className="font-semibold text-[#111111]">{customer?.name}</span>. Your{' '}
+          <p className="mt-3 text-sm leading-relaxed text-[#555555] font-body">
+            Thank you{customer?.name ? `, ${customer.name}` : ''} for listing on Great Homes. Your{' '}
             {wizardState.listingType === 'RENTAL' ? 'rental' : 'resale'} submission for{' '}
-            <span className="font-semibold text-[#111111]">
+            <span className="font-semibold text-[#1A1918]">
               {wizardState.location?.locality}, {wizardState.location?.city}
             </span>{' '}
-            has been recorded and queued for review.
+            is now under review by our team.
           </p>
 
-          <div className="mt-6 rounded-xl border border-[#E5E0D8] bg-[#FAFAF8] p-5">
-            <div className="flex items-start gap-3">
-              <EyeOff className="mt-0.5 h-5 w-5 shrink-0 text-[#E85D3F]" />
-              <div className="text-xs sm:text-sm text-[#333333] font-body">
-                <p className="font-display font-bold text-[#111111]">
-                  Important: Your property is not yet publicly published
+          {/* Copyable Reference Pill */}
+          <div className="mt-6 flex items-center justify-between gap-3 rounded-xl border border-[#E6E0D7] bg-[#FAF8F5] px-4 py-3.5 text-left">
+            <div className="min-w-0">
+              <p className="font-display text-[11px] font-semibold uppercase tracking-wider text-[#6E6A65]">
+                Reference No.
+              </p>
+              <p className="mt-0.5 truncate font-mono text-sm font-bold text-[#1A1918] tabular-nums">
+                {shortRefDisplay}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyReference}
+              aria-label="Copy submission reference number"
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-[#DDD7CF] bg-white px-3 py-1.5 text-xs font-semibold text-[#1A1918] transition hover:bg-[#F5F1EB] font-display cursor-pointer"
+            >
+              {copiedReference ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[#218C5A]" aria-hidden="true" />
+                  <span className="text-[#218C5A]">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-[#6E6A65]" aria-hidden="true" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Non-Public Moderation Clarification */}
+          <div className="mt-5 rounded-xl border border-[#ECE4D8] bg-[#FCF8F3] p-4 text-left">
+            <div className="flex items-start gap-2.5">
+              <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-[#E85D3F]" aria-hidden="true" />
+              <div className="text-xs text-[#4A4743] font-body leading-relaxed">
+                <p className="font-display font-bold text-[#1A1918]">
+                  Not yet publicly visible ({submittedRecord.submissionStatus})
                 </p>
-                <p className="mt-1 leading-relaxed text-[#555555]">
-                  Every submission undergoes manual verification by the Great Homes property
-                  moderation team. Your listing will only appear in public discovery after our team
-                  verifies the details, photographs, and ownership/partner consent.
+                <p className="mt-0.5">
+                  Our verification team reviews details, photos, and ownership/partner consent
+                  before publishing your listing live.
                 </p>
               </div>
             </div>
           </div>
 
-          <dl className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 border-t border-[#E5E0D8] pt-6 text-sm font-body">
-            <div>
-              <dt className="text-xs text-[#6E6A65] font-display">Submission Reference</dt>
-              <dd className="mt-1 font-mono text-xs sm:text-sm font-semibold text-[#111111] tabular-nums">
-                {submittedRecord.id}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-[#6E6A65] font-display">Verification Queue Status</dt>
-              <dd className="mt-1 font-semibold text-[#218C5A]">
-                {submittedRecord.submissionStatus} (Pending Staff Review)
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-[#6E6A65] font-display">Listing Purpose &amp; Type</dt>
-              <dd className="mt-1 font-medium text-[#111111]">
-                {wizardState.listingType === 'RENTAL' ? 'Rent' : 'Sell'} ·{' '}
-                {formatPropertyTypeDisplay(wizardState.propertyType)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-[#6E6A65] font-display">Submission Source</dt>
-              <dd className="mt-1 font-medium text-[#111111]">{wizardState.listingSource}</dd>
-            </div>
-          </dl>
-
-          <div className="mt-8 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 pt-6 border-t border-[#E5E0D8]">
+          <div className="mt-7 space-y-3">
             <Link
               href="/my-properties"
-              className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-5 py-3 text-sm font-semibold text-white hover:bg-[#D44E32] font-display whitespace-nowrap"
+              className="min-h-[48px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white shadow-[0_6px_18px_rgba(232,93,63,0.24)] transition hover:bg-[#D44E32] font-display whitespace-nowrap"
             >
-              <span>Manage in My Property Submissions</span>
-              <ArrowRight className="h-4 w-4" />
+              <span>View My Submissions</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Link>
-            <Link
-              href="/post-property"
-              className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#D9D5D0] bg-white px-5 py-3 text-sm font-semibold text-[#111111] hover:bg-[#F5F3F0] font-display whitespace-nowrap"
-            >
-              <span>Return to Post Property Hub</span>
-            </Link>
+            <div className="pt-1">
+              <Link
+                href="/post-property"
+                className="inline-flex items-center justify-center text-sm font-semibold text-[#E85D3F] underline-offset-4 hover:underline font-display"
+              >
+                Post Another Property
+              </Link>
+            </div>
           </div>
         </div>
       </div>
@@ -1917,7 +2122,7 @@ export function PostPropertyWizard({
   const featuredPhoto =
     (wizardState.photos || []).find((p) => p.isFeatured) || (wizardState.photos || [])[0] || null;
 
-  // Derived locality display for the compact "Your Listing" summary bar
+  // Derived locality display for the contextual "Your Listing" summary
   const resolvedLocalityDisplay = wizardState.location?.locality
     ? `${wizardState.location.locality}, ${wizardState.location?.city || 'Kolkata'}`
     : wizardState.location?.isCustomLocality
@@ -1949,7 +2154,7 @@ export function PostPropertyWizard({
     '';
 
   const PropertyTypeSummaryIcon =
-    wizardState.propertyType === 'INDEPENDENT_HOUSE'
+    wizardState.propertyType === 'INDEPENDENT_HOUSE' || wizardState.propertyType === 'VILLA'
       ? Home
       : wizardState.propertyType === 'PLOT'
       ? LandPlot
@@ -1960,33 +2165,35 @@ export function PostPropertyWizard({
     !isHydratingDraft &&
     !draftHydrationError;
 
+  const completionPercentage = Math.round((visibleStep / 5) * 100);
+
   return (
-    <div className="min-h-screen bg-[#FAFAF8] pb-24 pt-6 sm:pt-9">
-      <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 space-y-6">
-        {/* Top Breadcrumb & Subtle Utility Links */}
+    <div className="min-h-screen bg-[#FAF7F2] pb-24 pt-6 sm:pt-8">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 space-y-5">
+        {/* Top Breadcrumb & Utility Links */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <nav
             aria-label="Breadcrumb"
-            className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-[#6E6A65] font-body"
+            className="flex flex-wrap items-center gap-2 text-xs sm:text-[13px] text-[#6E6A65] font-body"
           >
-            <Link href="/" className="hover:text-[#111111] transition-colors">
+            <Link href="/" className="hover:text-[#1A1918] transition-colors">
               Home
             </Link>
             <span aria-hidden="true" className="text-[#C5BFB7]">
               &gt;
             </span>
-            <Link href="/post-property" className="hover:text-[#111111] transition-colors">
+            <Link href="/post-property" className="hover:text-[#1A1918] transition-colors">
               Post Property
             </Link>
             <span aria-hidden="true" className="text-[#C5BFB7]">
               &gt;
             </span>
-            <span className="font-medium text-[#111111]">Submit Your Property</span>
+            <span className="font-medium text-[#1A1918]">Submit Your Property</span>
           </nav>
 
           <div className="flex flex-wrap items-center gap-3 text-xs text-[#6E6A65] font-body">
             {submissionId && (
-              <span className="font-mono text-[#111111] tabular-nums">
+              <span className="rounded-md border border-[#E6E0D7] bg-white px-2.5 py-0.5 font-mono text-[#1A1918] tabular-nums">
                 Ref: {loadedReferenceId || submissionId.slice(0, 12)}
               </span>
             )}
@@ -1999,15 +2206,21 @@ export function PostPropertyWizard({
           </div>
         </div>
 
-        {/* Page Editorial Header */}
-        <header className="max-w-3xl">
-          <h1 className="font-editorial text-[32px] leading-[1.08] tracking-tight text-[#111111] sm:text-[42px]">
-            Let&apos;s Get Your Property Listed
-          </h1>
-          <p className="mt-2 text-sm sm:text-base leading-relaxed text-[#555555] font-body">
-            We&apos;ll guide you through each step. Your property will be reviewed by our team before
-            it appears publicly.
-          </p>
+        {/* Page Title & Completion Header */}
+        <header className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-editorial text-[30px] leading-[1.08] tracking-tight text-[#1A1918] sm:text-[36px]">
+              Post Your Property
+            </h1>
+            <p className="mt-1 text-xs sm:text-sm text-[#6E6A65] font-body">
+              Complete the 5 guided steps below. Our team reviews every submission before publishing.
+            </p>
+          </div>
+          {showWizardContent && (
+            <span className="font-display text-xs sm:text-sm font-semibold text-[#6E6A65] tabular-nums">
+              {completionPercentage}% Complete
+            </span>
+          )}
         </header>
 
         {/* Contextual Account Introduction ("Before You Start") */}
@@ -2034,9 +2247,9 @@ export function PostPropertyWizard({
 
         {/* Draft Hydration Loading State */}
         {eligibilityEvaluation.canAccessWizard && isHydratingDraft && (
-          <div className="rounded-2xl border border-[#E5E0D8] bg-white p-10 text-center shadow-2xs">
+          <div className="rounded-2xl border border-[#E6E0D7] bg-white p-10 text-center shadow-[0_8px_28px_rgba(20,16,12,0.04)]">
             <Loader2 className="mx-auto h-7 w-7 animate-spin text-[#E85D3F]" />
-            <p className="mt-3 text-sm font-semibold text-[#111111] font-display">
+            <p className="mt-3 text-sm font-semibold text-[#1A1918] font-display">
               Loading Your Saved Property Submission...
             </p>
             <p className="mt-1 text-xs text-[#6E6A65] font-body">
@@ -2047,11 +2260,11 @@ export function PostPropertyWizard({
 
         {/* Draft Hydration Error State */}
         {eligibilityEvaluation.canAccessWizard && !isHydratingDraft && draftHydrationError && (
-          <div className="rounded-2xl border border-[#C84B31]/30 bg-white p-8 text-center shadow-2xs">
+          <div className="rounded-2xl border border-[#C84B31]/30 bg-white p-8 text-center shadow-[0_8px_28px_rgba(20,16,12,0.04)]">
             <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-xl bg-[#FFF5F2] text-[#C84B31]">
               <AlertCircle className="h-6 w-6" />
             </div>
-            <h2 className="mt-4 font-display text-2xl font-bold text-[#111111]">
+            <h2 className="mt-4 font-display text-2xl font-bold text-[#1A1918]">
               Submission Not Available
             </h2>
             <p className="mt-2 text-sm leading-relaxed text-[#555555] font-body max-w-lg mx-auto">
@@ -2060,14 +2273,14 @@ export function PostPropertyWizard({
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <Link
                 href="/my-properties"
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#111111] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#2A2A2A] font-display"
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#1A1918] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#2F2E2B] font-display"
               >
                 <span>Go to My Property Submissions</span>
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <Link
                 href="/post-property"
-                className="min-h-[44px] inline-flex items-center justify-center rounded-xl border border-[#D9D5D0] bg-white px-5 py-2.5 text-sm font-semibold text-[#111111] hover:bg-[#F5F3F0] font-display"
+                className="min-h-[44px] inline-flex items-center justify-center rounded-xl border border-[#DDD7CF] bg-white px-5 py-2.5 text-sm font-semibold text-[#1A1918] hover:bg-[#F5F1EB] font-display"
               >
                 Start a Fresh Submission
               </Link>
@@ -2078,44 +2291,108 @@ export function PostPropertyWizard({
         {/* Main Property Submission Workspace (Strictly Gated Behind Account Eligibility) */}
         {showWizardContent && (
           <div ref={wizardStepContainerRef} className="space-y-6">
-            {/* Compact Read-Only Carried-Forward Summary ("Your Listing") */}
-            <div className="rounded-2xl border border-[#E5E0D8] bg-white px-5 py-3.5 shadow-2xs">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
-                  <span className="font-display text-sm font-bold text-[#111111]">
+            {/* 5-Step Connected Progress Stepper (Full Width Above Form & Sidebar) */}
+            <nav aria-label="Property Submission Progress" className="pt-1 pb-1">
+              <div className="relative">
+                {/* Connecting horizontal hairline behind step circles */}
+                <div
+                  aria-hidden="true"
+                  className="absolute left-[10%] right-[10%] top-[18px] h-[2px] bg-[#E3DDD4]"
+                />
+                <div
+                  aria-hidden="true"
+                  className="absolute left-[10%] top-[18px] h-[2px] bg-[#E85D3F]/65 transition-all duration-300"
+                  style={{
+                    width: `${Math.max(0, ((visibleStep - 1) / 4) * 80)}%`,
+                  }}
+                />
+                <ol className="relative grid grid-cols-5 gap-1 sm:gap-3">
+                  {VISIBLE_WIZARD_STEPS.map((item) => {
+                    const isActive = item.visibleStep === visibleStep;
+                    const isCompleted = item.visibleStep < visibleStep;
+                    const isReachable = item.visibleStep <= highestVisibleStep;
+
+                    return (
+                      <li key={item.visibleStep} className="flex flex-col items-center text-center">
+                        <button
+                          type="button"
+                          disabled={!isReachable}
+                          aria-current={isActive ? 'step' : undefined}
+                          aria-label={`Step ${item.visibleStep} of 5: ${item.shortTitle}`}
+                          onClick={() => handleJumpToStep(item.internalStep)}
+                          className={`group flex flex-col items-center focus-visible:outline-none ${
+                            isReachable ? 'cursor-pointer' : 'cursor-not-allowed'
+                          }`}
+                        >
+                          <span
+                            className={`flex h-9 w-9 items-center justify-center rounded-full border text-xs sm:text-sm font-display font-bold tabular-nums transition ${
+                              isActive
+                                ? 'border-[#E85D3F] bg-[#E85D3F] text-white shadow-[0_0_0_4px_rgba(232,93,63,0.16)]'
+                                : isCompleted
+                                ? 'border-[#218C5A] bg-[#EBF7F0] text-[#218C5A] group-hover:bg-[#DCF1E5]'
+                                : isReachable
+                                ? 'border-[#C5BFB7] bg-white text-[#1A1918] group-hover:border-[#1A1918]'
+                                : 'border-[#DDD7CF] bg-white text-[#8D8881]'
+                            }`}
+                          >
+                            {isCompleted ? (
+                              <Check className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              item.visibleStep
+                            )}
+                          </span>
+
+                          <span
+                            className={`mt-2 hidden sm:block font-display text-xs leading-tight transition ${
+                              isActive
+                                ? 'font-bold text-[#E85D3F]'
+                                : isCompleted || isReachable
+                                ? 'font-semibold text-[#1A1918]'
+                                : 'font-medium text-[#8D8881]'
+                            }`}
+                          >
+                            {item.shortTitle}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+
+                {nextVisibleMeta && (
+                  <p className="mt-2.5 text-center text-[11px] text-[#6E6A65] font-body sm:hidden">
+                    Step {visibleStep} of 5 · <span className="font-semibold text-[#1A1918]">{activeVisibleMeta.shortTitle}</span>
+                  </p>
+                )}
+              </div>
+            </nav>
+
+            {/* Mobile/Tablet Compact Summary Strip ("Your Listing") */}
+            <div className="lg:hidden rounded-2xl border border-[#E6E0D7] bg-white px-4 py-3 shadow-[0_4px_16px_rgba(20,16,12,0.03)]">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 min-w-0">
+                  <span className="font-display text-xs font-bold uppercase tracking-wider text-[#6E6A65]">
                     Your Listing
                   </span>
-
-                  <span
-                    aria-hidden="true"
-                    className="hidden sm:inline-block h-5 w-px bg-[#E5E0D8]"
-                  />
-
-                  <span className="inline-flex items-center gap-2 rounded-lg bg-[#FFF3EE] px-3 py-1 text-xs sm:text-sm font-semibold text-[#C84B31] font-display">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-[#FFF3EE] px-2.5 py-0.5 text-xs font-semibold text-[#C84B31] font-display">
                     {wizardState.listingType === 'RENTAL' ? 'Rent' : 'Sell'}
                   </span>
-
-                  <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-[#111111] font-body">
-                    <PropertyTypeSummaryIcon
-                      className="h-4 w-4 text-[#6E6A65] shrink-0"
-                      aria-hidden="true"
-                    />
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1918] font-body">
+                    <PropertyTypeSummaryIcon className="h-3.5 w-3.5 text-[#6E6A65]" aria-hidden="true" />
                     <span>{formatPropertyTypeDisplay(wizardState.propertyType)}</span>
                   </span>
-
-                  <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#111111] font-body">
-                    <MapPin className="h-4 w-4 text-[#6E6A65] shrink-0" aria-hidden="true" />
-                    <span>{resolvedLocalityDisplay}</span>
+                  <span className="inline-flex items-center gap-1 text-xs text-[#4A4743] font-body truncate">
+                    <MapPin className="h-3.5 w-3.5 text-[#E85D3F] shrink-0" aria-hidden="true" />
+                    <span className="truncate">{resolvedLocalityDisplay}</span>
                   </span>
                 </div>
-
                 {!submissionId && !requestedDraftId && (
                   <Link
                     href={changeSelectionHref}
-                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-[#D9D5D0] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#111111] transition hover:bg-[#F5F3F0] font-display whitespace-nowrap self-start sm:self-auto"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#E85D3F] hover:underline font-display whitespace-nowrap"
                   >
-                    <Pencil className="h-3.5 w-3.5 text-[#555555]" aria-hidden="true" />
-                    <span>Change Selection</span>
+                    <Pencil className="h-3 w-3" aria-hidden="true" />
+                    <span>Change</span>
                   </Link>
                 )}
               </div>
@@ -2151,7 +2428,7 @@ export function PostPropertyWizard({
                   <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#C84B31]" />
                   <div className="flex-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h2 className="font-display text-sm sm:text-base font-bold text-[#111111]">
+                      <h2 className="font-display text-sm sm:text-base font-bold text-[#1A1918]">
                         Changes Requested by Great Homes Verification Team
                       </h2>
                       {loadedLatestFeedback?.createdAt && (
@@ -2172,7 +2449,7 @@ export function PostPropertyWizard({
                     </p>
                     <p className="mt-2 text-xs text-[#6E6A65] font-body">
                       Update the relevant steps below and click{' '}
-                      <span className="font-semibold text-[#111111]">
+                      <span className="font-semibold text-[#1A1918]">
                         Resubmit Property for Verification
                       </span>{' '}
                       in Step 5.
@@ -2205,7 +2482,7 @@ export function PostPropertyWizard({
                         submissionId
                       )}`;
                     }}
-                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#111111] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#2A2A2A] font-display shrink-0 cursor-pointer"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1A1918] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#2F2E2B] font-display shrink-0 cursor-pointer"
                   >
                     <span>Reload Latest Draft</span>
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -2219,7 +2496,7 @@ export function PostPropertyWizard({
               <div
                 role="region"
                 aria-label="Read-Only Submission Status"
-                className="rounded-2xl border border-[#E5E0D8] bg-white p-5 sm:p-6"
+                className="rounded-2xl border border-[#E6E0D7] bg-white p-5 sm:p-6"
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div>
@@ -2233,7 +2510,7 @@ export function PostPropertyWizard({
                   </div>
                   <Link
                     href="/my-properties"
-                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#111111] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#2A2A2A] font-display shrink-0"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1A1918] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#2F2E2B] font-display shrink-0"
                   >
                     <span>Back to My Property Submissions</span>
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -2242,128 +2519,51 @@ export function PostPropertyWizard({
               </div>
             )}
 
-            {/* 5-Step Connected Progress Stepper */}
-            <nav aria-label="Property Submission Progress" className="pt-1">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E6A65] font-display mb-4">
-                <span className="font-bold text-[#111111] tabular-nums">
-                  Step {visibleStep} of 5: {activeVisibleMeta.title}
-                </span>
-                <span className="tabular-nums">
-                  {Math.round((visibleStep / 5) * 100)}% Complete
-                </span>
-              </div>
-
-              <div className="relative">
-                {/* Connecting horizontal hairline behind step circles */}
-                <div
-                  aria-hidden="true"
-                  className="absolute left-[10%] right-[10%] top-[18px] h-px bg-[#E0DBD3]"
-                />
-                <ol className="relative grid grid-cols-5 gap-1 sm:gap-3">
-                  {VISIBLE_WIZARD_STEPS.map((item) => {
-                    const isActive = item.visibleStep === visibleStep;
-                    const isCompleted = item.visibleStep < visibleStep;
-                    const isReachable = item.visibleStep <= highestVisibleStep;
-
-                    return (
-                      <li key={item.visibleStep} className="flex flex-col items-center text-center">
-                        <button
-                          type="button"
-                          disabled={!isReachable}
-                          aria-current={isActive ? 'step' : undefined}
-                          aria-label={`Step ${item.visibleStep} of 5: ${item.shortTitle}`}
-                          onClick={() => handleJumpToStep(item.internalStep)}
-                          className={`group flex flex-col items-center focus-visible:outline-none ${
-                            isReachable ? 'cursor-pointer' : 'cursor-not-allowed'
-                          }`}
-                        >
-                          <span
-                            className={`flex h-9 w-9 items-center justify-center rounded-full border text-xs sm:text-sm font-display font-bold tabular-nums transition ${
-                              isActive
-                                ? 'border-[#E85D3F] bg-[#E85D3F] text-white shadow-[0_0_0_4px_rgba(232,93,63,0.16)]'
-                                : isCompleted
-                                ? 'border-[#218C5A] bg-[#EBF7F0] text-[#218C5A] group-hover:bg-[#DCF1E5]'
-                                : isReachable
-                                ? 'border-[#C5BFB7] bg-white text-[#111111] group-hover:border-[#111111]'
-                                : 'border-[#E5E0D8] bg-white text-[#8D8881]'
-                            }`}
-                          >
-                            {isCompleted ? (
-                              <Check className="h-4 w-4" aria-hidden="true" />
-                            ) : (
-                              item.visibleStep
-                            )}
-                          </span>
-
-                          <span
-                            className={`mt-2 hidden sm:block font-display text-xs leading-tight transition ${
-                              isActive
-                                ? 'font-bold text-[#E85D3F]'
-                                : isCompleted || isReachable
-                                ? 'font-semibold text-[#111111]'
-                                : 'font-medium text-[#8D8881]'
-                            }`}
-                          >
-                            {item.shortTitle}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ol>
-
-                {nextVisibleMeta && (
-                  <p className="mt-2.5 text-center text-[11px] text-[#6E6A65] font-body sm:hidden">
-                    Up next: <span className="font-medium text-[#111111]">{nextVisibleMeta.title}</span>
+            {/* 2-Column Main Workspace: Left Main Step Card (8 cols) + Right Sticky "Your Listing" Panel (4 cols) */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+              {/* Active Step Card Container */}
+              <div className="lg:col-span-8 rounded-2xl border border-[#E6E0D7] bg-white p-5 sm:p-7 lg:p-8 shadow-[0_8px_28px_rgba(20,16,12,0.04)]">
+                {/* Step Kicker, Heading & Subtitle */}
+                <div className="border-b border-[#F1EDE6] pb-4">
+                  <p className="font-display text-xs font-bold text-[#E85D3F] tabular-nums">
+                    Step {visibleStep} of 5
                   </p>
-                )}
-              </div>
-            </nav>
+                  <h2 className="mt-1 font-display text-xl sm:text-2xl font-bold text-[#1A1918]">
+                    {activeVisibleMeta.title}
+                  </h2>
+                  <p className="mt-1 text-xs sm:text-sm text-[#6E6A65] font-body">
+                    {activeVisibleMeta.description}
+                  </p>
+                </div>
 
-            {/* Active Step Card Container */}
-            <div className="rounded-2xl border border-[#E5E0D8] bg-white p-5 sm:p-8 shadow-2xs">
-              {/* Step Kicker, Heading & Subtitle */}
-              <div className="border-b border-[#F0EDE8] pb-5">
-                <span className="inline-flex items-center rounded-lg bg-[#FFF3EE] px-3 py-1 text-xs font-bold text-[#E85D3F] font-display tabular-nums">
-                  Step 0{visibleStep} of 05
-                </span>
-                <h2 className="mt-2.5 font-display text-2xl sm:text-3xl font-bold text-[#111111]">
-                  {activeVisibleMeta.title}
-                </h2>
-                <p className="mt-1.5 text-sm text-[#555555] font-body">
-                  {activeVisibleMeta.description}
-                </p>
-              </div>
-
-              {/* Validation & Server Error Alerts */}
-              {(stepErrors.length > 0 || apiError) && (
-                <div
-                  role="alert"
-                  className="mt-6 rounded-xl border border-[#E85D3F]/40 bg-[#FFF5F2] p-4"
-                >
-                  <div className="flex items-start gap-2.5">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#E85D3F]" />
-                    <div className="text-xs sm:text-sm text-[#111111] font-body">
-                      <p className="font-display font-bold text-[#111111]">
-                        Please resolve the following before continuing:
-                      </p>
-                      <ul className="mt-1.5 list-disc pl-4 space-y-1 text-[#4A4743]">
-                        {stepErrors.map((err, idx) => (
-                          <li key={idx}>{err}</li>
-                        ))}
-                        {apiError && <li>{apiError}</li>}
-                      </ul>
+                {/* Validation & Server Error Alerts */}
+                {(stepErrors.length > 0 || apiError) && (
+                  <div
+                    role="alert"
+                    className="mt-5 rounded-xl border border-[#E85D3F]/40 bg-[#FFF5F2] p-4"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#E85D3F]" />
+                      <div className="text-xs sm:text-sm text-[#1A1918] font-body">
+                        <p className="font-display font-bold text-[#1A1918]">
+                          Please resolve the following before continuing:
+                        </p>
+                        <ul className="mt-1.5 list-disc pl-4 space-y-1 text-[#4A4743]">
+                          {stepErrors.map((err, idx) => (
+                            <li key={idx}>{err}</li>
+                          ))}
+                          {apiError && <li>{apiError}</li>}
+                        </ul>
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* ================================================================= */}
-              {/* VISIBLE STEP 1 (Internal Step 2): LOCATION & PROJECT MAPPING      */}
-              {/* ================================================================= */}
-              {currentStep === 2 && (
-                <div className="mt-6 grid grid-cols-1 gap-7 lg:grid-cols-12 lg:items-start">
-                  <div className="lg:col-span-8 space-y-6">
+                {/* ================================================================= */}
+                {/* VISIBLE STEP 1 (Internal Step 2): LOCATION & PROJECT MAPPING      */}
+                {/* ================================================================= */}
+                {currentStep === 2 && (
+                  <div className="mt-6 space-y-5">
                     {invalidUrlLocationNotice && (
                       <div
                         role="status"
@@ -2378,43 +2578,15 @@ export function PostPropertyWizard({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-                      <div>
-                        <label
-                          htmlFor="wizard-city"
-                          className="block font-display text-xs font-bold uppercase tracking-wider text-[#555555]"
-                        >
-                          City *
-                        </label>
-                        <input
-                          id="wizard-city"
-                          type="text"
-                          value={wizardState.location?.city || 'Kolkata'}
-                          onChange={(e) =>
-                            setWizardState((prev) => ({
-                              ...prev,
-                              location: {
-                                ...(prev.location || {
-                                  city: 'Kolkata',
-                                  locality: '',
-                                  address: '',
-                                  isCustomLocality: false,
-                                }),
-                                city: e.target.value,
-                              },
-                            }))
-                          }
-                          className="mt-2 w-full min-h-[46px] rounded-xl border border-[#D9D5D0] bg-white px-4 py-2.5 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F]"
-                        />
-                      </div>
-
-                      <div>
+                    {/* Location & City */}
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
+                      <div className="sm:col-span-8">
                         <div className="flex items-center justify-between gap-2">
                           <label
                             htmlFor="wizard-locality"
-                            className="block font-display text-xs font-bold uppercase tracking-wider text-[#555555]"
+                            className="block font-display text-xs font-bold text-[#1A1918]"
                           >
-                            Locality / Area *
+                            Location *
                           </label>
                           <button
                             type="button"
@@ -2444,6 +2616,10 @@ export function PostPropertyWizard({
                                     projectName:
                                       nextIsCustom && hadProjectId ? '' : prev.location?.projectName,
                                   },
+                                  details:
+                                    nextIsCustom && hadProjectId
+                                      ? { ...prev.details, amenities: [] }
+                                      : prev.details,
                                 };
                               });
                             }}
@@ -2455,18 +2631,16 @@ export function PostPropertyWizard({
                           </button>
                         </div>
 
-                        {!wizardState.location?.isCustomLocality &&
-                        selectableLocations.length > 0 ? (
-                          <div className="relative mt-2">
-                            <select
+                        {!wizardState.location?.isCustomLocality ? (
+                          <div className="mt-1.5 space-y-2">
+                            <LocationAutocomplete
                               id="wizard-locality"
-                              value={selectedLocationDropdownValue}
-                              onChange={(e) => {
-                                const selectedId = e.target.value;
-                                const matchedLoc = selectableLocations.find(
-                                  (l) => l.id === selectedId
-                                );
-                                const nextLocId = matchedLoc?.id || null;
+                              variant="wizard"
+                              valueId={selectedLocationDropdownValue || null}
+                              valueLabel={wizardState.location?.locality || ''}
+                              initialLocations={selectableLocations}
+                              onSelectLocation={(matchedLoc) => {
+                                const nextLocId = matchedLoc.id;
                                 setProjectResetNotice(null);
                                 setInvalidUrlLocationNotice(false);
                                 setWizardState((prev) => {
@@ -2492,27 +2666,92 @@ export function PostPropertyWizard({
                                         address: '',
                                         isCustomLocality: false,
                                       }),
-                                      locality: matchedLoc?.name || '',
+                                      locality: matchedLoc.name,
                                       locationId: nextLocId,
+                                      isCustomLocality: false,
                                       projectId: keepProject ? prevProjId : null,
                                       projectName: keepProject ? prev.location?.projectName : '',
                                     },
+                                    details:
+                                      prevProjId && !keepProject
+                                        ? { ...prev.details, amenities: [] }
+                                        : prev.details,
                                   };
                                 });
                               }}
-                              className="w-full min-h-[46px] appearance-none rounded-xl border border-[#D9D5D0] bg-white pl-4 pr-10 py-2.5 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F] cursor-pointer"
-                            >
-                              <option value="">Select a Kolkata Locality...</option>
-                              {selectableLocations.map((loc) => (
-                                <option key={loc.id} value={loc.id}>
-                                  {loc.label}
-                                </option>
-                              ))}
-                            </select>
-                            <ChevronDown
-                              className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E6A65]"
-                              aria-hidden="true"
+                              onClear={() => {
+                                setProjectResetNotice(null);
+                                setWizardState((prev) => ({
+                                  ...prev,
+                                  location: {
+                                    ...(prev.location || {
+                                      city: 'Kolkata',
+                                      locality: '',
+                                      address: '',
+                                      isCustomLocality: false,
+                                    }),
+                                    locality: '',
+                                    locationId: null,
+                                    projectId: null,
+                                    projectName: prev.location?.projectId
+                                      ? ''
+                                      : prev.location?.projectName,
+                                  },
+                                  details: prev.location?.projectId
+                                    ? { ...prev.details, amenities: [] }
+                                    : prev.details,
+                                }));
+                              }}
+                              onSelectCustom={() => {
+                                setProjectResetNotice(null);
+                                setInvalidUrlLocationNotice(false);
+                                setWizardState((prev) => {
+                                  const hadProjectId = Boolean(prev.location?.projectId);
+                                  if (hadProjectId) {
+                                    setProjectResetNotice(
+                                      'Project selection was cleared because custom localities cannot link to verified projects.'
+                                    );
+                                  }
+                                  return {
+                                    ...prev,
+                                    location: {
+                                      ...(prev.location || {
+                                        city: 'Kolkata',
+                                        locality: '',
+                                        address: '',
+                                        isCustomLocality: true,
+                                      }),
+                                      isCustomLocality: true,
+                                      locality: '',
+                                      locationId: null,
+                                      projectId: null,
+                                      projectName: hadProjectId ? '' : prev.location?.projectName,
+                                    },
+                                    details: hadProjectId
+                                      ? { ...prev.details, amenities: [] }
+                                      : prev.details,
+                                  };
+                                });
+                              }}
+                              placeholder="Search locality (e.g., Rajarhat, Salt Lake, New Town, Ballygunge)"
+                              ariaLabel="Search canonical Kolkata locality"
                             />
+                            {wizardState.location?.locality && selectedLocationDropdownValue && (
+                              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#ECE4D8] bg-[#FBF6F0] px-3.5 py-2.5">
+                                <div className="min-w-0">
+                                  <p className="truncate font-display text-sm font-bold text-[#1A1918]">
+                                    {wizardState.location.locality}, {wizardState.location?.city || 'Kolkata'}
+                                  </p>
+                                  <p className="text-[11px] text-[#6E6A65] font-body">
+                                    Locality · {wizardState.location?.city || 'Kolkata'}
+                                  </p>
+                                </div>
+                                <CheckCircle2
+                                  className="h-4 w-4 shrink-0 text-[#218C5A]"
+                                  aria-hidden="true"
+                                />
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <input
@@ -2536,88 +2775,205 @@ export function PostPropertyWizard({
                                 },
                               }))
                             }
-                            className="mt-2 w-full min-h-[46px] rounded-xl border border-[#D9D5D0] bg-white px-4 py-2.5 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F]"
+                            className="mt-1.5 w-full min-h-[46px] rounded-xl border border-[#DDD7CF] bg-white px-4 py-2.5 text-base sm:text-sm text-[#1A1918] outline-none focus:border-[#E85D3F]"
                           />
                         )}
+                      </div>
+
+                      <div className="sm:col-span-4">
+                        <label
+                          htmlFor="wizard-city"
+                          className="block font-display text-xs font-bold text-[#1A1918]"
+                        >
+                          City *
+                        </label>
+                        <input
+                          id="wizard-city"
+                          type="text"
+                          value={wizardState.location?.city || 'Kolkata'}
+                          onChange={(e) =>
+                            setWizardState((prev) => ({
+                              ...prev,
+                              location: {
+                                ...(prev.location || {
+                                  city: 'Kolkata',
+                                  locality: '',
+                                  address: '',
+                                  isCustomLocality: false,
+                                }),
+                                city: e.target.value,
+                              },
+                            }))
+                          }
+                          className="mt-1.5 w-full min-h-[46px] rounded-xl border border-[#DDD7CF] bg-white px-4 py-2.5 text-base sm:text-sm text-[#1A1918] outline-none focus:border-[#E85D3F]"
+                        />
                       </div>
                     </div>
 
                     {/* Project / Society Mapping */}
-                    <div>
-                      <label
-                        htmlFor="wizard-project"
-                        className="block font-display text-xs font-bold uppercase tracking-wider text-[#555555]"
-                      >
-                        Project / Society{' '}
-                        <span className="font-normal normal-case tracking-normal text-[#6E6A65]">
-                          (Optional)
-                        </span>
-                      </label>
-                      <p className="mt-1 text-xs text-[#6E6A65] font-body">
-                        {isCustomLocalityMode
-                          ? 'Custom localities list as standalone properties. Add your building or society name below if applicable.'
-                          : selectedLocationId
-                          ? `Link your property to a registered project in ${wizardState.location?.locality || 'the selected locality'}, or enter a building name.`
-                          : 'Select a locality above to see matching residential projects, or enter a building name.'}
-                      </p>
+                    <div className="space-y-3 pt-1">
+                      <div>
+                        <label
+                          htmlFor="wizard-project"
+                          className="block font-display text-xs font-bold text-[#1A1918]"
+                        >
+                          Project{' '}
+                          <span className="font-normal text-[#6E6A65]">(Optional)</span>
+                        </label>
+                        <p className="mt-0.5 text-xs text-[#6E6A65] font-body">
+                          {isCustomLocalityMode
+                            ? 'Custom localities list as standalone properties. Add your building name below if applicable.'
+                            : selectedLocationId
+                            ? `Select a registered project in ${wizardState.location?.locality || 'the selected locality'}, or mark as standalone.`
+                            : 'Select a locality above to browse matching projects, or mark as standalone.'}
+                        </p>
+                      </div>
 
-                      <div className="mt-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                        <div className="relative">
-                          <select
-                            id="wizard-project"
-                            disabled={isCustomLocalityMode || !selectedLocationId || loadingLocalityProjects}
-                            value={wizardState.location?.projectId || ''}
-                            onChange={(e) => {
-                              const projId = e.target.value || null;
-                              const matchedProj = projects.find((p) => p.id === projId);
-                              setProjectResetNotice(null);
-                              setWizardState((prev) => ({
-                                ...prev,
-                                location: {
-                                  ...(prev.location || {
-                                    city: 'Kolkata',
-                                    locality: '',
-                                    address: '',
-                                    isCustomLocality: false,
-                                  }),
-                                  projectId: projId,
-                                  projectName: matchedProj
-                                    ? matchedProj.name
-                                    : projId === null
-                                    ? ''
-                                    : prev.location?.projectName,
-                                },
-                              }));
-                            }}
-                            className="w-full min-h-[46px] appearance-none rounded-xl border border-[#D9D5D0] bg-white pl-4 pr-10 py-2.5 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F] disabled:bg-[#F5F3F0] disabled:text-[#6E6A65] disabled:cursor-not-allowed"
-                          >
-                            {isCustomLocalityMode ? (
-                              <option value="">Standalone / Custom Locality</option>
-                            ) : !selectedLocationId ? (
-                              <option value="">Select a locality first</option>
-                            ) : loadingLocalityProjects ? (
-                              <option value="">Loading projects...</option>
-                            ) : (
-                              <option value="">Select a project / society</option>
-                            )}
-                            {!isCustomLocalityMode &&
-                              selectedLocationId &&
-                              projects.map((proj) => (
-                                <option key={proj.id} value={proj.id}>
-                                  {proj.name}
-                                </option>
-                              ))}
-                          </select>
-                          <ChevronDown
-                            className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E6A65]"
-                            aria-hidden="true"
-                          />
+                      <div className="relative">
+                        <select
+                          id="wizard-project"
+                          disabled={isCustomLocalityMode || !selectedLocationId || loadingLocalityProjects}
+                          value={wizardState.location?.projectId || ''}
+                          onChange={(e) => {
+                            const projId = e.target.value || null;
+                            const matchedProj = projects.find((p) => p.id === projId);
+                            setProjectResetNotice(null);
+                              if (!projId) {
+                                setInheritedProjectAmenities([]);
+                              }
+                            setWizardState((prev) => ({
+                              ...prev,
+                              location: {
+                                ...(prev.location || {
+                                  city: 'Kolkata',
+                                  locality: '',
+                                  address: '',
+                                  isCustomLocality: false,
+                                }),
+                                projectId: projId,
+                                projectName: matchedProj
+                                  ? matchedProj.name
+                                  : projId === null
+                                  ? ''
+                                  : prev.location?.projectName,
+                              },
+                              details: {
+                                ...prev.details,
+                                amenities: [],
+                              },
+                            }));
+                          }}
+                          className="w-full min-h-[46px] appearance-none rounded-xl border border-[#DDD7CF] bg-white pl-4 pr-10 py-2.5 text-base sm:text-sm text-[#1A1918] outline-none focus:border-[#E85D3F] disabled:bg-[#F5F2EE] disabled:text-[#6E6A65] disabled:cursor-not-allowed"
+                        >
+                          {isCustomLocalityMode ? (
+                            <option value="">Standalone / Custom Locality</option>
+                          ) : !selectedLocationId ? (
+                            <option value="">Select a locality first</option>
+                          ) : loadingLocalityProjects ? (
+                            <option value="">Loading projects...</option>
+                          ) : (
+                            <option value="">Select a project (if applicable)</option>
+                          )}
+                          {!isCustomLocalityMode &&
+                            selectedLocationId &&
+                            projects.map((proj) => (
+                              <option key={proj.id} value={proj.id}>
+                                {proj.name}
+                              </option>
+                            ))}
+                        </select>
+                        <ChevronDown
+                          className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E6A65]"
+                          aria-hidden="true"
+                        />
+                      </div>
+
+                      {/* Selected Project Preview Card (matches visual blueprint) */}
+                      {!isCustomLocalityMode && selectedProjectId && (
+                        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#DFD8CE] bg-[#FCF9F5] p-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <img
+                              src="/assets/aistudio/kolkata_apartment_preview.jpg"
+                              alt={wizardState.location?.projectName || 'Selected project'}
+                              className="h-12 w-16 rounded-lg object-cover border border-[#E6E0D7] shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate font-display text-sm font-bold text-[#1A1918]">
+                                {wizardState.location?.projectName || 'Selected Project'}
+                              </p>
+                              <p className="truncate text-xs text-[#6E6A65] font-body">
+                                {resolvedLocalityDisplay}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#3DA35D] text-white">
+                            <Check className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
+                          </span>
                         </div>
+                      )}
 
+                      {/* Standalone Property Radio Card */}
+                      {!isCustomLocalityMode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProjectResetNotice(null);
+                            setInheritedProjectAmenities([]);
+                            setWizardState((prev) => ({
+                              ...prev,
+                              location: {
+                                ...(prev.location || {
+                                  city: 'Kolkata',
+                                  locality: '',
+                                  address: '',
+                                  isCustomLocality: false,
+                                }),
+                                projectId: null,
+                                projectName: '',
+                              },
+                              details: {
+                                ...prev.details,
+                                amenities: [],
+                              },
+                            }));
+                          }}
+                          className={`flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition cursor-pointer ${
+                            !selectedProjectId
+                              ? 'border-[#E85D3F] bg-[#FFF8F5]'
+                              : 'border-[#E6E0D7] bg-white hover:border-[#C5BFB7]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                !selectedProjectId
+                                  ? 'border-[#E85D3F] bg-[#E85D3F]'
+                                  : 'border-[#C5BFB7] bg-white'
+                              }`}
+                              aria-hidden="true"
+                            >
+                              {!selectedProjectId && (
+                                <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="font-display text-xs sm:text-sm font-semibold text-[#1A1918]">
+                                This is a standalone property{' '}
+                                <span className="font-normal text-[#6E6A65]">
+                                  (Not part of any project)
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+                        </button>
+                      )}
+
+                      {/* Optional Manual Building / Society Name */}
+                      <div>
                         <input
                           id="wizard-project-name"
                           type="text"
-                          placeholder="Or type building / society name (optional)"
+                          placeholder="Building or society name (optional, if standalone)"
                           value={wizardState.location?.projectName || ''}
                           onChange={(e) =>
                             setWizardState((prev) => ({
@@ -2633,12 +2989,12 @@ export function PostPropertyWizard({
                               },
                             }))
                           }
-                          className="w-full min-h-[46px] rounded-xl border border-[#D9D5D0] bg-white px-4 py-2.5 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F]"
+                          className="w-full min-h-[44px] rounded-xl border border-[#DDD7CF] bg-white px-4 py-2.5 text-base sm:text-sm text-[#1A1918] outline-none focus:border-[#E85D3F]"
                         />
                       </div>
 
                       {projectResetNotice && (
-                        <p className="mt-1.5 text-xs text-[#E85D3F] font-body" role="status">
+                        <p className="text-xs text-[#E85D3F] font-body" role="status">
                           {projectResetNotice}
                         </p>
                       )}
@@ -2646,31 +3002,31 @@ export function PostPropertyWizard({
                         selectedLocationId &&
                         !loadingLocalityProjects &&
                         (projects.length > 0 ? (
-                          <p className="mt-1.5 text-xs text-[#6E6A65] font-body">
+                          <p className="text-xs text-[#6E6A65] font-body">
                             {projects.length} registered{' '}
                             {projects.length === 1 ? 'project' : 'projects'} available in{' '}
                             {wizardState.location?.locality || 'this locality'}.
                           </p>
                         ) : (
-                          <p className="mt-1.5 text-xs text-[#6E6A65] font-body">
+                          <p className="text-xs text-[#6E6A65] font-body">
                             No pre-listed projects found in{' '}
-                            {wizardState.location?.locality || 'this locality'}. Enter a building
-                            name if applicable or continue as a standalone home.
+                            {wizardState.location?.locality || 'this locality'}. Continue as a
+                            standalone residential property.
                           </p>
                         ))}
                       {(loadingReferenceData || loadingLocalityProjects) && (
-                        <p className="mt-1.5 text-xs text-[#6E6A65] font-body">
+                        <p className="text-xs text-[#6E6A65] font-body">
                           Loading Kolkata localities and residential projects...
                         </p>
                       )}
                     </div>
 
                     {/* Street Address & Landmark (Required for Verification) */}
-                    <div>
+                    <div className="pt-1">
                       <div className="flex items-center justify-between gap-2">
                         <label
                           htmlFor="wizard-address"
-                          className="block font-display text-xs font-bold uppercase tracking-wider text-[#555555]"
+                          className="block font-display text-xs font-bold text-[#1A1918]"
                         >
                           Full Address &amp; Landmark *
                         </label>
@@ -2678,9 +3034,8 @@ export function PostPropertyWizard({
                           {(wizardState.location?.address || '').length} / 250
                         </span>
                       </div>
-                      <p className="mt-1 text-xs text-[#6E6A65] font-body">
-                        Used only by the Great Homes verification team. Your exact address is never
-                        displayed publicly.
+                      <p className="mt-0.5 text-xs text-[#6E6A65] font-body">
+                        Used only by the Great Homes verification team. Exact address is never shown publicly.
                       </p>
                       <textarea
                         id="wizard-address"
@@ -2702,157 +3057,222 @@ export function PostPropertyWizard({
                             },
                           }))
                         }
-                        className="mt-2 w-full rounded-xl border border-[#D9D5D0] bg-white px-4 py-3 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F]"
+                        className="mt-1.5 w-full rounded-xl border border-[#DDD7CF] bg-white px-4 py-3 text-base sm:text-sm text-[#1A1918] outline-none focus:border-[#E85D3F]"
                       />
                     </div>
                   </div>
+                )}
 
-                  {/* Subtle Warm Guidance Panel (Right Rail on Desktop) */}
-                  <aside
-                    aria-label="Location guidance"
-                    className="lg:col-span-4 rounded-2xl border border-[#ECE6DE] bg-[#FAFAF8] p-5"
-                  >
-                    <div className="flex items-center gap-2 text-[#111111]">
-                      <Info className="h-4 w-4 text-[#E85D3F] shrink-0" aria-hidden="true" />
-                      <h3 className="font-display text-sm font-bold">Quick Tips</h3>
-                    </div>
-                    <ul className="mt-3.5 space-y-2.5 text-xs sm:text-sm text-[#4A4743] font-body">
-                      <li className="flex items-start gap-2">
-                        <Check
-                          className="mt-0.5 h-4 w-4 shrink-0 text-[#E85D3F]"
-                          aria-hidden="true"
-                        />
-                        <span>Confirm the correct Kolkata locality so buyers find your home easily.</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Check
-                          className="mt-0.5 h-4 w-4 shrink-0 text-[#E85D3F]"
-                          aria-hidden="true"
-                        />
-                        <span>Link to a residential project or society, if applicable.</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Check
-                          className="mt-0.5 h-4 w-4 shrink-0 text-[#E85D3F]"
-                          aria-hidden="true"
-                        />
-                        <span>Provide a street address or nearby landmark for verification.</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Check
-                          className="mt-0.5 h-4 w-4 shrink-0 text-[#E85D3F]"
-                          aria-hidden="true"
-                        />
-                        <span>Exact flat or house numbers are never shown publicly.</span>
-                      </li>
-                    </ul>
-                  </aside>
-                </div>
-              )}
-
-              {/* ================================================================= */}
-              {/* VISIBLE STEP 2 (Internal Step 3): DETAILS & PRICING               */}
-              {/* ================================================================= */}
-              {currentStep === 3 && (
-                <div className="mt-6 space-y-8">
-                  {wizardState.propertyType !== 'PLOT' ? (
-                    <div>
-                      <h3 className="font-display text-base font-bold text-[#111111]">
-                        Residential Configuration &amp; Area
-                      </h3>
-                      <p className="mt-1 text-xs text-[#6E6A65] font-body">
-                        Provide accurate configuration and area measurements for your{' '}
-                        {wizardState.propertyType === 'APARTMENT'
-                          ? 'apartment'
-                          : 'independent house'}
-                        .
-                      </p>
-
-                      <div className="mt-4 grid grid-cols-1 gap-5 sm:grid-cols-3">
-                        <div>
-                          <label
-                            htmlFor="wizard-bedrooms"
-                            className="block font-display text-xs font-bold uppercase tracking-wider text-[#555555]"
-                          >
-                            Bedrooms (BHK) *
-                          </label>
-                          <select
-                            id="wizard-bedrooms"
-                            value={wizardState.details?.bedroomCount ?? 3}
-                            onChange={(e) => {
-                              const count = parseInt(e.target.value, 10);
-                              setWizardState((prev) => ({
-                                ...prev,
-                                details: {
-                                  ...prev.details,
-                                  bedroomCount: count,
-                                  configuration: `${count} BHK`,
-                                },
-                              }));
-                            }}
-                            className="mt-2 w-full min-h-[46px] rounded-xl border border-[#D9D5D0] bg-white px-4 py-2.5 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F]"
-                          >
-                            {[1, 2, 3, 4, 5, 6].map((n) => (
-                              <option key={n} value={n}>
-                                {n} BHK ({n} Bedroom{n > 1 ? 's' : ''})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor="wizard-bathrooms"
-                            className="block font-display text-xs font-bold uppercase tracking-wider text-[#555555]"
-                          >
-                            Bathrooms *
-                          </label>
-                          <select
-                            id="wizard-bathrooms"
-                            value={wizardState.details?.bathroomCount ?? 2}
-                            onChange={(e) =>
-                              setWizardState((prev) => ({
-                                ...prev,
-                                details: {
-                                  ...prev.details,
-                                  bathroomCount: parseInt(e.target.value, 10),
-                                },
-                              }))
-                            }
-                            className="mt-2 w-full min-h-[46px] rounded-xl border border-[#D9D5D0] bg-white px-4 py-2.5 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F]"
-                          >
-                            {[1, 2, 3, 4, 5, 6].map((n) => (
-                              <option key={n} value={n}>
-                                {n} Bathroom{n > 1 ? 's' : ''}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor="wizard-furnishing"
-                            className="block font-display text-xs font-bold uppercase tracking-wider text-[#555555]"
-                          >
-                            Furnishing Status
-                          </label>
-                          <select
-                            id="wizard-furnishing"
-                            value={wizardState.details?.furnishing || 'SEMI_FURNISHED'}
-                            onChange={(e) =>
-                              setWizardState((prev) => ({
-                                ...prev,
-                                details: { ...prev.details, furnishing: e.target.value },
-                              }))
-                            }
-                            className="mt-2 w-full min-h-[46px] rounded-xl border border-[#D9D5D0] bg-white px-4 py-2.5 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F]"
-                          >
-                            <option value="UNFURNISHED">Unfurnished</option>
-                            <option value="SEMI_FURNISHED">Semi-Furnished</option>
-                            <option value="FULLY_FURNISHED">Fully Furnished</option>
-                          </select>
-                        </div>
+                {/* ================================================================= */}
+                {/* VISIBLE STEP 2 (Internal Step 3): DETAILS & PRICING               */}
+                {/* ================================================================= */}
+                {currentStep === 3 && (
+                  <div className="mt-6 space-y-7">
+                    {/* Property Classification Selector (Canonical 7 Property Types) */}
+                    <div className="space-y-4">
+                      <div className="flex items-center gap-2.5">
+                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#FFF2EE] text-[#E85D3F]">
+                          <Building2 className="h-4 w-4" aria-hidden="true" />
+                        </span>
+                        <h3 className="font-display text-base font-bold text-[#1A1918]">
+                          Property Type &amp; Layout
+                        </h3>
                       </div>
+
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor="wizard-property-type"
+                            className="block font-display text-xs font-bold text-[#1A1918]"
+                          >
+                            Property Type *
+                          </label>
+                          <div className="mt-1.5">
+                            <PropertyTypeDropdown
+                              id="wizard-property-type"
+                              variant="wizard"
+                              value={wizardState.propertyType}
+                              onChange={(nextType) => {
+                                setWizardState((prev) => ({
+                                  ...prev,
+                                  propertyType: nextType,
+                                  details: sanitizeDetailsForSelection(
+                                    prev.details,
+                                    nextType,
+                                    prev.listingType
+                                  ),
+                                }));
+                              }}
+                              ariaLabel="Property Type"
+                            />
+                          </div>
+                        </div>
+
+                        {wizardState.propertyType !== 'PLOT' && (
+                          <div>
+                            <label
+                              htmlFor="wizard-typology"
+                              className="block font-display text-xs font-bold text-[#1A1918]"
+                            >
+                              Layout / Typology
+                            </label>
+                            <div className="relative mt-1.5">
+                              <select
+                                id="wizard-typology"
+                                value={
+                                  wizardState.details?.typology ||
+                                  mapProjectPropertyTypeToDefaultTypology(wizardState.propertyType)
+                                }
+                                onChange={(e) => {
+                                  const nextTypology = e.target.value as ConfigurationTypology;
+                                  setWizardState((prev) => ({
+                                    ...prev,
+                                    details: sanitizeDetailsForSelection(
+                                      {
+                                        ...prev.details,
+                                        typology: nextTypology,
+                                        bedroomCount:
+                                          nextTypology === 'STUDIO'
+                                            ? undefined
+                                            : prev.details?.bedroomCount ?? 3,
+                                      },
+                                      prev.propertyType,
+                                      prev.listingType
+                                    ),
+                                  }));
+                                }}
+                                className="w-full min-h-[46px] appearance-none rounded-xl border border-[#DDD7CF] bg-white pl-4 pr-10 py-2.5 text-base sm:text-sm text-[#1A1918] outline-none focus:border-[#E85D3F]"
+                              >
+                                {ALLOWED_TYPOLOGIES_BY_PROPERTY_TYPE[wizardState.propertyType].map(
+                                  (typ) => (
+                                    <option key={typ} value={typ}>
+                                      {formatCanonicalTypologyLabel(typ)}
+                                    </option>
+                                  )
+                                )}
+                              </select>
+                              <ChevronDown
+                                className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E6A65]"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {wizardState.propertyType !== 'PLOT' ? (
+                      <div className="border-t border-[#F1EDE6] pt-6 space-y-5">
+                        <div className="flex items-center gap-2.5">
+                          <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#FFF2EE] text-[#E85D3F]">
+                            <Layers className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div>
+                            <h3 className="font-display text-base font-bold text-[#1A1918]">
+                              Configuration &amp; Area
+                            </h3>
+                            <p className="text-xs text-[#6E6A65] font-body">
+                              Provide accurate configuration and area measurements for your{' '}
+                              {formatPropertyTypeDisplay(wizardState.propertyType).toLowerCase()}.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                          <div>
+                            <label
+                              htmlFor="wizard-bedrooms"
+                              className="block font-display text-xs font-bold text-[#1A1918]"
+                            >
+                              Bedrooms (BHK){' '}
+                              {wizardState.details?.typology === 'STUDIO' ? '' : '*'}
+                            </label>
+                            {wizardState.details?.typology === 'STUDIO' ? (
+                              <div className="mt-1.5 flex min-h-[46px] items-center rounded-xl border border-[#E6E0D7] bg-[#F7F4EE] px-4 py-2.5 text-sm text-[#6E6A65] font-body">
+                                Studio (Open-plan)
+                              </div>
+                            ) : (
+                              <select
+                                id="wizard-bedrooms"
+                                value={wizardState.details?.bedroomCount ?? 3}
+                                onChange={(e) => {
+                                  const count = parseFloat(e.target.value);
+                                  setWizardState((prev) => ({
+                                    ...prev,
+                                    details: {
+                                      ...prev.details,
+                                      bedroomCount: Number.isFinite(count) ? count : 3,
+                                    },
+                                  }));
+                                }}
+                                className="mt-1.5 w-full min-h-[46px] rounded-xl border border-[#DDD7CF] bg-white px-3.5 py-2.5 text-base sm:text-sm text-[#1A1918] outline-none focus:border-[#E85D3F]"
+                              >
+                                {CUSTOMER_BHK_OPTIONS.map((n) => (
+                                  <option key={n} value={n}>
+                                    {n} BHK
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="wizard-bathrooms"
+                              className="block font-display text-xs font-bold text-[#1A1918]"
+                            >
+                              Bathrooms *
+                            </label>
+                            <select
+                              id="wizard-bathrooms"
+                              value={wizardState.details?.bathroomCount ?? 2}
+                              onChange={(e) =>
+                                setWizardState((prev) => ({
+                                  ...prev,
+                                  details: {
+                                    ...prev.details,
+                                    bathroomCount: parseInt(e.target.value, 10),
+                                  },
+                                }))
+                              }
+                              className="mt-1.5 w-full min-h-[46px] rounded-xl border border-[#DDD7CF] bg-white px-3.5 py-2.5 text-base sm:text-sm text-[#1A1918] outline-none focus:border-[#E85D3F]"
+                            >
+                              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                                <option key={n} value={n}>
+                                  {n} Bathroom{n > 1 ? 's' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="wizard-carpet-area"
+                              className="block font-display text-xs font-bold text-[#1A1918]"
+                            >
+                              Carpet Area (sq. ft.) *
+                            </label>
+                            <input
+                              id="wizard-carpet-area"
+                              type="number"
+                              min={1}
+                              placeholder="e.g., 1250"
+                              value={wizardState.details?.carpetArea ?? ''}
+                              onChange={(e) =>
+                                setWizardState((prev) => ({
+                                  ...prev,
+                                  details: {
+                                    ...prev.details,
+                                    carpetArea: e.target.value
+                                      ? Number(e.target.value)
+                                      : undefined,
+                                  },
+                                }))
+                              }
+                              className="mt-1.5 w-full min-h-[46px] rounded-xl border border-[#DDD7CF] bg-white px-3.5 py-2.5 text-base sm:text-sm text-[#1A1918] outline-none focus:border-[#E85D3F] tabular-nums"
+                            />
+                          </div>
+                        </div>
 
                       {/* Area Measurements with Live Cross-Field Validation */}
                       {(() => {
@@ -2862,45 +3282,13 @@ export function PostPropertyWizard({
                         const superBuiltUpErr = liveAreaCheck.fieldErrors['details.superBuiltUpArea'];
 
                         return (
-                          <div className="mt-5">
-                            <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
-                              <div>
-                                <label
-                                  htmlFor="wizard-carpet-area"
-                                  className="block font-display text-xs font-bold uppercase tracking-wider text-[#555555]"
-                                >
-                                  Carpet Area (sq. ft.) *
-                                </label>
-                                <input
-                                  id="wizard-carpet-area"
-                                  type="number"
-                                  min={1}
-                                  aria-invalid={Boolean(carpetErr)}
-                                  placeholder="e.g., 1250"
-                                  value={wizardState.details?.carpetArea ?? ''}
-                                  onChange={(e) =>
-                                    setWizardState((prev) => ({
-                                      ...prev,
-                                      details: {
-                                        ...prev.details,
-                                        carpetArea: e.target.value
-                                          ? Number(e.target.value)
-                                          : undefined,
-                                      },
-                                    }))
-                                  }
-                                  className={`mt-2 w-full min-h-[46px] rounded-xl border bg-white px-4 py-2.5 text-base sm:text-sm text-[#111111] outline-none tabular-nums ${
-                                    carpetErr
-                                      ? 'border-[#E85D3F] focus:border-[#E85D3F]'
-                                      : 'border-[#D9D5D0] focus:border-[#E85D3F]'
-                                  }`}
-                                />
-                                {carpetErr && (
-                                  <p className="mt-1.5 text-xs text-[#E85D3F] font-body" role="alert">
-                                    {carpetErr}
-                                  </p>
-                                )}
-                              </div>
+                          <div className="space-y-1.5">
+                            {carpetErr && (
+                              <p className="text-xs text-[#E85D3F] font-body" role="alert">
+                                {carpetErr}
+                              </p>
+                            )}
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 
                               <div>
                                 <label
@@ -2978,7 +3366,7 @@ export function PostPropertyWizard({
                                 )}
                               </div>
                             </div>
-                            <p className="mt-1.5 text-xs text-[#6E6A65] font-body">
+                            <p className="text-xs text-[#6E6A65] font-body">
                               When multiple areas are provided, measurements must follow Carpet &le;
                               Built-Up &le; Super Built-Up.
                             </p>
@@ -2986,15 +3374,83 @@ export function PostPropertyWizard({
                         );
                       })()}
 
+                      {/* Optional Landed Plot Attributes for Villas, Independent Houses, and Villa/Bungalow Duplexes */}
+                      {(() => {
+                        const effectiveTypology =
+                          parseConfigurationTypology(wizardState.details?.typology) ??
+                          mapProjectPropertyTypeToDefaultTypology(wizardState.propertyType);
+                        const allowPlotArea = isPlotAreaAllowedForClassification(
+                          wizardState.propertyType,
+                          effectiveTypology
+                        );
+                        const allowCornerPlot = isCornerPlotEligibleForDb(wizardState.propertyType);
+                        if (!allowPlotArea && !allowCornerPlot) return null;
+                        return (
+                          <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2">
+                            {allowPlotArea && (
+                              <div>
+                                <label
+                                  htmlFor="wizard-house-plot-area"
+                                  className="block font-display text-xs font-bold uppercase tracking-wider text-[#555555]"
+                                >
+                                  Plot / Land Area (sq. ft.)
+                                </label>
+                                <input
+                                  id="wizard-house-plot-area"
+                                  type="number"
+                                  min={1}
+                                  placeholder="Optional, e.g., 2160"
+                                  value={wizardState.details?.plotArea ?? ''}
+                                  onChange={(e) =>
+                                    setWizardState((prev) => ({
+                                      ...prev,
+                                      details: {
+                                        ...prev.details,
+                                        plotArea: e.target.value
+                                          ? Number(e.target.value)
+                                          : undefined,
+                                      },
+                                    }))
+                                  }
+                                  className="mt-2 w-full min-h-[46px] rounded-xl border border-[#D9D5D0] bg-white px-4 py-2.5 text-base sm:text-sm text-[#111111] outline-none focus:border-[#E85D3F] tabular-nums"
+                                />
+                              </div>
+                            )}
+                            {allowCornerPlot && (
+                              <div className="flex items-end pb-1">
+                                <label className="flex min-h-[46px] w-full cursor-pointer items-center gap-3 rounded-xl border border-[#D9D5D0] bg-white px-4 py-2.5 text-sm text-[#111111] font-body">
+                                  <input
+                                    id="wizard-house-corner-plot"
+                                    type="checkbox"
+                                    checked={Boolean(wizardState.details?.isCornerPlot)}
+                                    onChange={(e) =>
+                                      setWizardState((prev) => ({
+                                        ...prev,
+                                        details: {
+                                          ...prev.details,
+                                          isCornerPlot: e.target.checked,
+                                        },
+                                      }))
+                                    }
+                                    className="h-4 w-4 rounded border-[#D9D5D0] text-[#E85D3F] focus:ring-[#E85D3F]"
+                                  />
+                                  <span>Corner Plot Property</span>
+                                </label>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       {/* Floor, Facing & Possession */}
                       <div
                         className={`mt-5 grid grid-cols-1 gap-5 ${
-                          wizardState.propertyType === 'INDEPENDENT_HOUSE'
+                          !isVerticalResidentialType(wizardState.propertyType)
                             ? 'sm:grid-cols-2 lg:grid-cols-4'
                             : 'sm:grid-cols-3'
                         }`}
                       >
-                        {wizardState.propertyType === 'APARTMENT' ? (
+                        {isVerticalResidentialType(wizardState.propertyType) ? (
                           <div>
                             <label
                               htmlFor="wizard-floor-category"
@@ -3259,8 +3715,8 @@ export function PostPropertyWizard({
                     </div>
                   ) : (
                     /* Plot-Specific Specifications */
-                    <div>
-                      <h3 className="font-display text-base font-bold text-[#111111]">
+                    <div className="border-t border-[#F1EDE6] pt-6">
+                      <h3 className="font-display text-base font-bold text-[#1A1918]">
                         Residential Plot Specifications
                       </h3>
                       <p className="mt-1 text-xs text-[#6E6A65] font-body">
@@ -3289,7 +3745,6 @@ export function PostPropertyWizard({
                                 details: {
                                   ...prev.details,
                                   plotArea: e.target.value ? Number(e.target.value) : undefined,
-                                  configuration: 'Residential Plot',
                                 },
                               }))
                             }
@@ -3312,7 +3767,11 @@ export function PostPropertyWizard({
                           </label>
                           <select
                             id="wizard-plot-facing"
-                            value={wizardState.details?.facing || 'EAST'}
+                            value={
+                              wizardState.details?.facing === 'CORNER_PLOT'
+                                ? 'UNKNOWN'
+                                : wizardState.details?.facing || 'EAST'
+                            }
                             onChange={(e) =>
                               setWizardState((prev) => ({
                                 ...prev,
@@ -3325,8 +3784,27 @@ export function PostPropertyWizard({
                             <option value="SOUTH">South</option>
                             <option value="NORTH">North</option>
                             <option value="WEST">West</option>
-                            <option value="CORNER_PLOT">Corner Plot (Dual Road)</option>
+                            <option value="NORTH_EAST">North-East</option>
+                            <option value="NORTH_WEST">North-West</option>
+                            <option value="SOUTH_EAST">South-East</option>
+                            <option value="SOUTH_WEST">South-West</option>
+                            <option value="UNKNOWN">Not Specified</option>
                           </select>
+                          <label className="mt-2.5 inline-flex items-center gap-2 text-xs text-[#555555] font-body cursor-pointer">
+                            <input
+                              id="wizard-plot-corner"
+                              type="checkbox"
+                              checked={Boolean(wizardState.details?.isCornerPlot)}
+                              onChange={(e) =>
+                                setWizardState((prev) => ({
+                                  ...prev,
+                                  details: { ...prev.details, isCornerPlot: e.target.checked },
+                                }))
+                              }
+                              className="h-4 w-4 rounded border-[#D9D5D0] accent-[#E85D3F]"
+                            />
+                            <span>Corner Plot (Dual Road Access)</span>
+                          </label>
                         </div>
 
                         <div>
@@ -3356,12 +3834,17 @@ export function PostPropertyWizard({
                   )}
 
                   {/* Pricing & Conditional Lease / Possession Timeline Section */}
-                  <div className="border-t border-[#F0EDE8] pt-6">
-                    <h3 className="font-display text-base font-bold text-[#111111]">
-                      {wizardState.listingType === 'RESALE'
-                        ? 'Resale Asking Price & Handover Timeline'
-                        : 'Rental Commercial Terms & Lease Schedule'}
-                    </h3>
+                  <div className="border-t border-[#F1EDE6] pt-6">
+                    <div className="flex items-center gap-2.5">
+                      <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#FFF2EE] text-[#E85D3F]">
+                        <IndianRupee className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <h3 className="font-display text-base font-bold text-[#1A1918]">
+                        {wizardState.listingType === 'RESALE'
+                          ? 'Resale Asking Price & Handover'
+                          : 'Rental Commercial Terms & Lease Schedule'}
+                      </h3>
+                    </div>
 
                     {wizardState.listingType === 'RESALE' ? (
                       <div className="mt-4 grid grid-cols-1 gap-5 sm:grid-cols-2">
@@ -3623,63 +4106,111 @@ export function PostPropertyWizard({
                     )}
                   </div>
 
-                  {/* Structured Canonical Amenities Selection */}
-                  <div className="border-t border-[#F0EDE8] pt-6">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="font-display text-base font-bold text-[#111111]">
-                          Residential Amenities
-                        </h3>
-                        <p className="mt-0.5 text-xs text-[#6E6A65] font-body">
-                          Select verified building or layout amenities available with this{' '}
-                          {wizardState.propertyType === 'PLOT' ? 'residential plot' : 'property'}.
-                        </p>
-                      </div>
-                      <span className="text-xs font-semibold text-[#555555] font-display tabular-nums">
-                        {(wizardState.details?.amenities || []).length} selected
-                      </span>
-                    </div>
+                  {/* Furnishing Status & Item-Level Furnishing Inventory (Resale & Rental, non-Plot) */}
+                  {wizardState.propertyType !== 'PLOT' && (
+                    <CustomerFurnishingSection
+                      furnishingStatus={
+                        ((wizardState.details?.furnishing || 'SEMI_FURNISHED') as CanonicalFurnishingStatus)
+                      }
+                      furnishings={wizardState.details?.furnishings || []}
+                      onChange={({ furnishing, furnishings }) =>
+                        setWizardState((prev) => ({
+                          ...prev,
+                          details: {
+                            ...prev.details,
+                            furnishing,
+                            furnishings,
+                          },
+                        }))
+                      }
+                      disabled={!loadedPermissions.canEdit}
+                    />
+                  )}
 
-                    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                      {amenitiesCatalog
-                        .filter((item) =>
-                          item.applicablePropertyTypes.includes(wizardState.propertyType)
-                        )
-                        .map((amenity) => {
-                          const selectedAmenities = wizardState.details?.amenities || [];
-                          const isSelected = selectedAmenities.includes(amenity.slug);
-                          return (
-                            <button
-                              key={amenity.slug}
-                              type="button"
-                              aria-pressed={isSelected}
-                              onClick={() =>
-                                setWizardState((prev) => {
-                                  const current = prev.details?.amenities || [];
-                                  const updated = current.includes(amenity.slug)
-                                    ? current.filter((s) => s !== amenity.slug)
-                                    : [...current, amenity.slug];
-                                  return {
-                                    ...prev,
-                                    details: {
-                                      ...prev.details,
-                                      amenities: updated,
-                                    },
-                                  };
-                                })
-                              }
-                              className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left text-xs sm:text-sm font-body transition cursor-pointer min-h-[44px] ${
-                                isSelected
-                                  ? 'border-[#111111] bg-[#111111] text-white font-medium'
-                                  : 'border-[#D9D5D0] bg-white text-[#111111] hover:border-[#9A9690]'
-                              }`}
+                  {/* Structured Canonical Amenities Selection (Parent Project Inheritance vs Standalone Catalogue) */}
+                  <div className="border-t border-[#F0EDE8] pt-6">
+                    {selectedProjectId ? (
+                      <div className="space-y-5">
+                        {/* A. Inherited Parent Project Amenities (Read-Only Inheritance; Standalone Catalogue Hidden) */}
+                        <div
+                          data-testid="inherited-project-amenities-panel"
+                          className="rounded-xl border border-[#E5E0D8] bg-[#FAF7F2] p-4 sm:p-5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="font-display text-base font-bold text-[#111111]">
+                                {wizardState.location?.projectName
+                                  ? `${wizardState.location.projectName} Amenities`
+                                  : 'Parent Project Amenities'}
+                              </h3>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-[#E85D3F]/30 bg-[#FFF5F2] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[#E85D3F] font-display">
+                                <Building2 className="h-3 w-3" aria-hidden="true" />
+                                Project amenities
+                              </span>
+                            </div>
+                            <span className="text-xs font-semibold text-[#5C554B] font-display tabular-nums">
+                              {loadingProjectAmenities
+                                ? 'Loading...'
+                                : `${inheritedProjectAmenities.length} included`}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-[#6E6A65] font-body">
+                            These amenities are automatically inherited from the selected parent project. Project-linked listings use the verified parent project amenity roster.
+                          </p>
+
+                          {loadingProjectAmenities ? (
+                            <div className="mt-3 flex items-center gap-2 text-xs text-[#6E6A65] font-body">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E85D3F]" />
+                              <span>Loading amenities from parent project...</span>
+                            </div>
+                          ) : inheritedProjectAmenities.length > 0 ? (
+                            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                              {inheritedProjectAmenities.map((projAmenity) => (
+                                <div
+                                  key={projAmenity.id || projAmenity.slug}
+                                  data-project-amenity-slug={projAmenity.slug}
+                                  className="flex min-h-[42px] items-center justify-between gap-2 rounded-xl border border-[#E5E0D8] bg-white px-3.5 py-2 text-xs sm:text-sm font-medium text-[#111111] font-body"
+                                >
+                                  <span className="truncate">{projAmenity.name}</span>
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#218C5A] font-display shrink-0">
+                                    <Check className="h-3.5 w-3.5 text-[#218C5A]" aria-hidden="true" />
+                                    Included
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div
+                              data-testid="empty-project-amenities-state"
+                              className="mt-3 rounded-lg border border-dashed border-[#D9D5D0] bg-white px-4 py-3 text-xs text-[#6E6A65] font-body"
                             >
-                              <span className="truncate">{amenity.name}</span>
-                              {isSelected && <Check className="h-4 w-4 shrink-0 text-[#E85D3F]" />}
-                            </button>
-                          );
-                        })}
-                    </div>
+                              No project amenities are recorded for{' '}
+                              <span className="font-semibold text-[#111111]">
+                                {wizardState.location?.projectName || 'this project'}
+                              </span>
+                              . Project-linked listings inherit amenities directly from the parent project.
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      /* B. Complete Categorized Standalone Property Amenities Selector */
+                      <StandaloneAmenitySelector
+                        amenitiesCatalog={amenitiesCatalog}
+                        propertyType={wizardState.propertyType}
+                        selectedSlugs={wizardState.details?.amenities || []}
+                        onChangeSelectedSlugs={(nextSlugs) =>
+                          setWizardState((prev) => ({
+                            ...prev,
+                            details: {
+                              ...prev.details,
+                              amenities: nextSlugs,
+                            },
+                          }))
+                        }
+                        disabled={!loadedPermissions.canEdit}
+                      />
+                    )}
                   </div>
 
                   {/* Property Description */}
@@ -3759,6 +4290,7 @@ export function PostPropertyWizard({
                   customerName={customer?.name}
                   canEdit={loadedPermissions.canEdit}
                   amenitiesCatalog={amenitiesCatalog}
+                  inheritedProjectAmenities={inheritedProjectAmenities}
                   featuredPhoto={featuredPhoto}
                   loadedActivityTimeline={loadedActivityTimeline}
                   onJumpToStep={handleJumpToStep}
@@ -3766,14 +4298,14 @@ export function PostPropertyWizard({
               )}
 
               {/* Step Action Footer (Back / Save as Draft / Next or Final Submit) */}
-              <div className="mt-8 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 border-t border-[#E5E0D8] pt-6">
+              <div className="mt-8 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 border-t border-[#ECE6DD] pt-6">
                 <div className="flex items-center">
                   {visibleStep > 1 ? (
                     <button
                       type="button"
                       onClick={handlePreviousStep}
                       disabled={isSyncingDraft || isSubmittingFinal}
-                      className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#D9D5D0] bg-white px-5 py-2.5 text-sm font-semibold text-[#111111] transition hover:bg-[#F5F3F0] disabled:opacity-50 font-display cursor-pointer whitespace-nowrap"
+                      className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#DDD7CF] bg-white px-5 py-2.5 text-sm font-semibold text-[#1A1918] transition hover:bg-[#F7F3ED] disabled:opacity-50 font-display cursor-pointer whitespace-nowrap"
                     >
                       <ArrowLeft className="h-4 w-4 shrink-0" />
                       <span>Back</span>
@@ -3786,7 +4318,7 @@ export function PostPropertyWizard({
                 {!loadedPermissions.canEdit ? (
                   <Link
                     href="/my-properties"
-                    className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#111111] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#2A2A2A] font-display whitespace-nowrap"
+                    className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#1A1918] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#2F2E2B] font-display whitespace-nowrap"
                   >
                     <span>Return to My Property Submissions</span>
                     <ArrowRight className="h-4 w-4 shrink-0" />
@@ -3797,12 +4329,12 @@ export function PostPropertyWizard({
                       type="button"
                       onClick={handleSaveDraftOnly}
                       disabled={isSyncingDraft || isSubmittingFinal}
-                      className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#D9D5D0] bg-white px-5 py-2.5 text-sm font-semibold text-[#111111] transition hover:bg-[#F5F3F0] disabled:opacity-50 font-display cursor-pointer whitespace-nowrap"
+                      className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#DDD7CF] bg-white px-5 py-2.5 text-sm font-semibold text-[#1A1918] transition hover:bg-[#F7F3ED] disabled:opacity-50 font-display cursor-pointer whitespace-nowrap"
                     >
                       {isSyncingDraft ? (
                         <Loader2 className="h-4 w-4 animate-spin shrink-0" />
                       ) : (
-                        <FileText className="h-4 w-4 text-[#555555] shrink-0" />
+                        <FileText className="h-4 w-4 text-[#6E6A65] shrink-0" />
                       )}
                       <span>{isSyncingDraft ? 'Saving Draft...' : 'Save as Draft'}</span>
                     </button>
@@ -3817,7 +4349,7 @@ export function PostPropertyWizard({
                           hasActiveUploads ||
                           isMutatingGallery
                         }
-                        className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#D44E32] disabled:opacity-50 font-display cursor-pointer whitespace-nowrap"
+                        className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(232,93,63,0.22)] transition hover:bg-[#D44E32] disabled:opacity-50 font-display cursor-pointer whitespace-nowrap"
                       >
                         {isSyncingDraft || hasActiveUploads ? (
                           <>
@@ -3832,7 +4364,7 @@ export function PostPropertyWizard({
                           <>
                             <span>
                               {nextVisibleMeta
-                                ? `Next: ${nextVisibleMeta.shortTitle}`
+                                ? `Continue to ${nextVisibleMeta.shortTitle}`
                                 : 'Continue'}
                             </span>
                             <ArrowRight className="h-4 w-4 shrink-0" />
@@ -3849,7 +4381,7 @@ export function PostPropertyWizard({
                           hasActiveUploads ||
                           isMutatingGallery
                         }
-                        className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#D44E32] disabled:opacity-50 font-display cursor-pointer whitespace-nowrap"
+                        className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(232,93,63,0.22)] transition hover:bg-[#D44E32] disabled:opacity-50 font-display cursor-pointer whitespace-nowrap"
                       >
                         {isSubmittingFinal ? (
                           <>
@@ -3857,7 +4389,7 @@ export function PostPropertyWizard({
                             <span>
                               {loadedSubmissionStatus === 'CHANGES_REQUESTED'
                                 ? 'Resubmitting Property...'
-                                : 'Submitting for Verification...'}
+                                : 'Submitting Property...'}
                             </span>
                           </>
                         ) : (
@@ -3865,8 +4397,8 @@ export function PostPropertyWizard({
                             <ShieldCheck className="h-4 w-4 shrink-0" />
                             <span>
                               {loadedSubmissionStatus === 'CHANGES_REQUESTED'
-                                ? 'Resubmit Property for Verification'
-                                : 'Submit Property for Verification'}
+                                ? 'Resubmit Property'
+                                : 'Submit Property'}
                             </span>
                           </>
                         )}
@@ -3874,6 +4406,167 @@ export function PostPropertyWizard({
                     )}
                   </div>
                 )}
+              </div>
+              </div>
+
+              {/* Right Sticky Summary Column ("Your Listing" + "Need help?") */}
+              <aside
+                aria-label="Your Listing Summary"
+                className="hidden lg:block lg:col-span-4 lg:sticky lg:top-24 space-y-4"
+              >
+                <div className="rounded-2xl border border-[#E6E0D7] bg-white p-4 shadow-[0_8px_24px_rgba(20,16,12,0.04)]">
+                  <div className="overflow-hidden rounded-xl border border-[#EDE6DC] bg-[#F4EFE7] h-36">
+                    <img
+                      src={featuredPhoto?.url || '/assets/aistudio/kolkata_apartment_preview.jpg'}
+                      alt={
+                        wizardState.location?.projectName ||
+                        `${formatPropertyTypeDisplay(wizardState.propertyType)} preview`
+                      }
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+
+                  <div className="mt-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display text-base font-bold text-[#1A1918]">
+                        Your Listing
+                      </h3>
+                      {!submissionId && !requestedDraftId && (
+                        <Link
+                          href={changeSelectionHref}
+                          className="text-xs font-semibold text-[#E85D3F] hover:underline font-display"
+                        >
+                          Change
+                        </Link>
+                      )}
+                    </div>
+
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs font-semibold text-[#4A4743] font-display">
+                      <span>{wizardState.listingType === 'RENTAL' ? 'Rent' : 'Sell'}</span>
+                      <span aria-hidden="true" className="text-[#C8C2B9]">
+                        |
+                      </span>
+                      <span>{formatPropertyTypeDisplay(wizardState.propertyType)}</span>
+                    </div>
+
+                    <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[#6E6A65] font-body">
+                      <MapPin className="h-3.5 w-3.5 shrink-0 text-[#E85D3F]" aria-hidden="true" />
+                      <span className="truncate">{resolvedLocalityDisplay}</span>
+                    </p>
+                  </div>
+
+                  {/* Vertical 5-Step Progress Checklist */}
+                  <ol className="mt-4 border-t border-[#F0EAE2] pt-3.5 space-y-2.5">
+                    {VISIBLE_WIZARD_STEPS.map((item) => {
+                      const isActive = item.visibleStep === visibleStep;
+                      const isCompleted = item.visibleStep < visibleStep;
+                      const isReachable = item.visibleStep <= highestVisibleStep;
+
+                      return (
+                        <li key={item.visibleStep}>
+                          <button
+                            type="button"
+                            disabled={!isReachable}
+                            onClick={() => handleJumpToStep(item.internalStep)}
+                            className={`flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition ${
+                              isReachable ? 'cursor-pointer hover:bg-[#FAF7F2]' : 'cursor-default'
+                            }`}
+                          >
+                            <span
+                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold font-display ${
+                                isCompleted
+                                  ? 'bg-[#3DA35D] text-white'
+                                  : isActive
+                                  ? 'bg-[#E85D3F] text-white'
+                                  : 'border border-[#D8D1C7] bg-white text-[#8D8881]'
+                              }`}
+                            >
+                              {isCompleted ? (
+                                <Check className="h-3 w-3 stroke-[2.75]" aria-hidden="true" />
+                              ) : (
+                                item.visibleStep
+                              )}
+                            </span>
+                            <span
+                              className={`truncate text-xs font-display ${
+                                isActive
+                                  ? 'font-bold text-[#E85D3F]'
+                                  : isCompleted
+                                  ? 'font-semibold text-[#1A1918]'
+                                  : 'font-medium text-[#6E6A65]'
+                              }`}
+                            >
+                              {item.title}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+
+                {/* Contextual Help Panel ("Need help?") */}
+                <div className="rounded-2xl border border-[#EDE3DA] bg-[#FCF8F3] p-4">
+                  <div className="flex items-start gap-3">
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FFF1EC] text-[#E85D3F]">
+                      <HelpCircle className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <h4 className="font-display text-sm font-bold text-[#1A1918]">Need help?</h4>
+                      <p className="mt-0.5 text-xs leading-relaxed text-[#5C554B] font-body">
+                        Contact our support team for guidance on listing your property.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openEnquiry({
+                            contextType: 'GENERAL',
+                            title: 'Property Listing Assistance',
+                            subtitle:
+                              'Have a question while posting your Kolkata property? Our team will guide you promptly.',
+                            sourcePage: '/post-property/new',
+                          })
+                        }
+                        className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-[#E85D3F] hover:underline font-display cursor-pointer"
+                      >
+                        <span>Contact Support</span>
+                        <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </aside>
+            </div>
+
+            {/* Mobile/Tablet Bottom Help Panel */}
+            <div className="lg:hidden rounded-2xl border border-[#EDE3DA] bg-[#FCF8F3] p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FFF1EC] text-[#E85D3F]">
+                    <HelpCircle className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <h4 className="font-display text-sm font-bold text-[#1A1918]">Need help?</h4>
+                    <p className="text-xs text-[#5C554B] font-body">
+                      Contact our support team for guidance on listing your property.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openEnquiry({
+                      contextType: 'GENERAL',
+                      title: 'Property Listing Assistance',
+                      subtitle:
+                        'Have a question while posting your Kolkata property? Our team will guide you promptly.',
+                      sourcePage: '/post-property/new',
+                    })
+                  }
+                  className="shrink-0 rounded-lg border border-[#E85D3F]/30 bg-white px-3 py-1.5 text-xs font-semibold text-[#E85D3F] font-display cursor-pointer"
+                >
+                  Support
+                </button>
               </div>
             </div>
           </div>

@@ -43,6 +43,9 @@ export function getEligibleResaleListings(
     if (!hasConfig && l.propertyType === 'PLOT' && typeof l.plotArea === 'number' && l.plotArea > 0) {
       hasConfig = true;
     }
+    if (!hasConfig && l.typology === 'STUDIO') {
+      hasConfig = true;
+    }
     if (!hasConfig) continue;
 
     // Check asking price (handles top-level askingPrice or nested pricing.askingPrice)
@@ -100,6 +103,9 @@ export function getEligibleRentalListings(
       hasConfig = true;
     }
     if (!hasConfig && l.propertyType === 'PLOT' && typeof l.plotArea === 'number' && l.plotArea > 0) {
+      hasConfig = true;
+    }
+    if (!hasConfig && l.typology === 'STUDIO') {
       hasConfig = true;
     }
     if (!hasConfig) continue;

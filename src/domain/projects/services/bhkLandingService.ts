@@ -10,11 +10,17 @@ import {
   sanitizeMetaDescription,
   SITE_ORIGIN,
 } from '@/src/domain/seo/metadataBuilder';
+import {
+  resolveLocationHierarchyContext,
+  resolveReraAuthority,
+} from '../reraAuthority';
 
 export interface BhkLandingData {
   bedroomCount: number;
   localitySlug: string;
   localityName: string;
+  cityName: string;
+  reraAuthorityLabel: string;
   isCityLevel: boolean;
   projects: PublicProjectDto[];
   totalProjects: number;
@@ -56,7 +62,6 @@ export class BhkLandingService {
     }
 
     const cleanLocSlug = localitySlug.toLowerCase().trim();
-    const isCityLevel = cleanLocSlug === 'kolkata';
 
     const [allLocations, allPublished] = await Promise.all([
       preloadedLocations ? Promise.resolve(preloadedLocations) : locationRepository.findAll(),
@@ -64,14 +69,39 @@ export class BhkLandingService {
     ]);
     const locMap = new Map(allLocations.map((l) => [l.id, l]));
 
-    let targetLocName = 'Kolkata';
-    if (!isCityLevel) {
-      const found = allLocations.find((l) => l.slug.toLowerCase() === cleanLocSlug);
-      if (!found || found.status !== 'PUBLISHED') {
-        return null;
-      }
-      targetLocName = found.name;
+    const found = allLocations.find((l) => l.slug.toLowerCase() === cleanLocSlug);
+    if (!found && cleanLocSlug !== 'kolkata') {
+      return null;
     }
+    if (found && found.status !== 'PUBLISHED') {
+      return null;
+    }
+
+    const isCityLevel = cleanLocSlug === 'kolkata' || String(found?.type || '').toUpperCase() === 'CITY';
+    const targetLocName = found?.name || 'Kolkata';
+
+    // Build path ancestry for city/state & dynamic RERA resolution
+    const pathNodes: Array<{ name: string; slug: string; type: string }> = [];
+    if (found) {
+      let curNode: any = found;
+      const visitedAnc = new Set<string>();
+      while (curNode && !visitedAnc.has(curNode.id)) {
+        visitedAnc.add(curNode.id);
+        pathNodes.unshift({ name: curNode.name, slug: curNode.slug, type: curNode.type });
+        curNode = curNode.parentId ? locMap.get(curNode.parentId) : undefined;
+      }
+    }
+    const locCtx = resolveLocationHierarchyContext(found ? { ...found, path: pathNodes } : { name: targetLocName, type: 'CITY' });
+    const cityName =
+      locCtx.cityName ||
+      (locCtx.stateName && locCtx.stateName.toLowerCase() !== 'west bengal' ? locCtx.stateName : 'Kolkata');
+    const reraAuthorityLabel =
+      resolveReraAuthority({
+        stateName: locCtx.stateName,
+        districtName: locCtx.districtName,
+        cityName: cityName,
+        locationPath: pathNodes,
+      }) || 'RERA';
 
     const publishedProjects = (allPublished || []).filter(
       (p) => p.lifecycleStatus === 'PUBLISHED' && Boolean(p.slug)
@@ -88,10 +118,6 @@ export class BhkLandingService {
         visited.add(cur.id);
         ancestors.push(cur.slug.toLowerCase());
         cur = cur.parentId ? locMap.get(cur.parentId) : undefined;
-      }
-
-      if (isCityLevel) {
-        return ancestors.includes('kolkata');
       }
 
       return ancestors.includes(cleanLocSlug);
@@ -149,6 +175,8 @@ export class BhkLandingService {
       bedroomCount,
       localitySlug: cleanLocSlug,
       localityName: targetLocName,
+      cityName,
+      reraAuthorityLabel,
       isCityLevel,
       projects: matchingProjects,
       totalProjects: matchingProjects.length,
@@ -383,13 +411,14 @@ export class BhkLandingService {
       bedroomCount,
       localitySlug,
       localityName,
+      cityName,
       totalProjects,
       isIndexable,
       minPrice,
       hasPriceOnRequestOnly,
     } = data;
 
-    const locationWithCity = formatLocationWithCity(localityName, 'Kolkata');
+    const locationWithCity = formatLocationWithCity(localityName, cityName);
     const projectWord = totalProjects === 1 ? 'Project' : 'Projects';
     const priceText =
       !hasPriceOnRequestOnly && minPrice ? ` from ${formatIndianPrice(minPrice)}` : '';
@@ -430,6 +459,8 @@ export class BhkLandingService {
       bedroomCount,
       localitySlug,
       localityName,
+      cityName,
+      reraAuthorityLabel,
       totalProjects,
       verifiedReraCount,
       projects,
@@ -438,7 +469,7 @@ export class BhkLandingService {
     } = data;
 
     const canonicalUrl = `${SITE_ORIGIN}/buy/${bedroomCount}-bhk-flats-in-${localitySlug}`;
-    const locationWithCity = formatLocationWithCity(localityName, 'Kolkata');
+    const locationWithCity = formatLocationWithCity(localityName, cityName);
     const projectWord = totalProjects === 1 ? 'project' : 'projects';
 
     const breadcrumbs = [
@@ -476,8 +507,8 @@ export class BhkLandingService {
 
     const reraAnswer =
       verifiedReraCount > 0
-        ? `${verifiedReraCount} of the ${totalProjects} listed ${bedroomCount} BHK ${projectWord} in ${locationWithCity} carry verified WBRERA registration records published directly on their Great Homes project pages.`
-        : `Great Homes displays official WBRERA registration status and developer disclosures on each individual project page for ${bedroomCount} BHK developments in ${locationWithCity}.`;
+        ? `${verifiedReraCount} of the ${totalProjects} listed ${bedroomCount} BHK ${projectWord} in ${locationWithCity} carry verified ${reraAuthorityLabel} registration records published directly on their Great Homes project pages.`
+        : `Great Homes displays official ${reraAuthorityLabel} registration status and developer disclosures on each individual project page for ${bedroomCount} BHK developments in ${locationWithCity}.`;
 
     const faqs = [
       {

@@ -40,6 +40,13 @@ export interface Project {
   possessionDate?: Date | string | null;
   latitude?: number | null;
   longitude?: number | null;
+  address?: string | null;
+  coordinateSource?: string | null;
+  coordinateVerificationStatus?: string | null;
+  coordinateVerifiedAt?: Date | string | null;
+  coordinateVerifiedBy?: string | null;
+  coordinateNotes?: string | null;
+  coordinateEvidenceUrl?: string | null;
   isPublished?: boolean;
   featured?: boolean;
   reraStatus?: ReraStatus;

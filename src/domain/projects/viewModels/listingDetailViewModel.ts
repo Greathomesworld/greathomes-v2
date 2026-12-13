@@ -1,12 +1,36 @@
 import { PublicResaleListingDto } from '../dto/resaleDto';
 import { PublicRentalListingDto } from '../dto/rentalDto';
+import type { PublicListingFurnishingDto } from '../../furnishings/dto';
 import {
   formatIndianPrice,
   formatArea,
-  formatFurnishing,
-  formatFloorCategory,
   formatPropertyType,
 } from '@/src/components/discovery/formatters';
+import { formatProjectLocationShortLabel } from './projectLocationViewModel';
+import { formatLocationWithCity } from '@/src/domain/seo/metadataBuilder';
+import {
+  ConfigurationTypology,
+  formatTypologyLabel,
+  resolveConfigurationTypology,
+} from '../typology';
+import {
+  formatIndianDateDisplay,
+  formatPossessionOrAvailability,
+  formatPublicFacingLabel,
+  formatPublicFloorBandLabel,
+  formatPublicFurnishingStatusLabel,
+  formatPublicProjectStatusLabel,
+  formatTriStateBoolean,
+  formatZeroAwareIntegerSpec,
+  groupPublicFurnishingsByCategory,
+  resolvePublicListingTitle,
+  resolveSeparateAmenityGroups,
+  sanitizePublicListingFurnishingDto,
+  type GroupedPublicFurnishingCategory,
+} from '../formatters/publicPropertyFormatters';
+import { getEligibleAmenities } from './projectSectionEligibility';
+
+export { resolveSeparateAmenityGroups };
 
 export interface PropertyDetailLocationViewModel {
   id: string;
@@ -40,12 +64,37 @@ export interface PropertyDetailMediaViewModel {
   caption: string | null;
   sortOrder: number;
   isFeatured: boolean;
+  mediaType?: 'IMAGE' | 'VIDEO' | string;
+  category?: string | null;
 }
 
 export interface PropertyDetailAmenityViewModel {
   id: string;
   name: string;
+  slug?: string;
   category: string;
+  icon?: string | null;
+  isFeatured?: boolean;
+  sortOrder?: number;
+}
+
+export interface PropertyStructuralSpecsViewModel {
+  headline: string | null;
+  structuredTitle: string;
+  bathroomCount: number | null;
+  bathroomCountDisplay: string | null;
+  balconyCount: number | null;
+  balconyCountDisplay: string | null;
+  coveredParking: number | null;
+  coveredParkingDisplay: string | null;
+  openParking: number | null;
+  openParkingDisplay: string | null;
+  propertyAgeYears: number | null;
+  propertyAgeDisplay: string | null;
+  totalFloors: number | null;
+  totalFloorsDisplay: string | null;
+  isCornerPlot: boolean | null;
+  isCornerPlotDisplay: 'Yes' | 'No' | null;
 }
 
 /**
@@ -53,9 +102,10 @@ export interface PropertyDetailAmenityViewModel {
  *
  * Dedicated public presentation view model for Resale Listing Detail Pages (/buy/[slug]).
  * Contains strictly verified public facts.
- * NEVER contains private operational fields, phone numbers, emails, CRM notes, or derived price/sq.ft. metrics.
+ * NEVER contains private operational fields, phone numbers, emails, CRM notes,
+ * furnishing internalNotes, or derived price/sq.ft. metrics.
  */
-export interface ResaleListingDetailViewModel {
+export interface ResaleListingDetailViewModel extends PropertyStructuralSpecsViewModel {
   mode: 'RESALE';
   id: string;
   slug: string;
@@ -63,6 +113,9 @@ export interface ResaleListingDetailViewModel {
   title: string;
   propertyType: string;
   propertyTypeDisplay: string;
+  typology?: ConfigurationTypology;
+  typologyDisplay?: string;
+  projectConfigurationId?: string | null;
   configuration: string | null;
   bedroomCount: number | null;
   carpetArea: number | null;
@@ -73,19 +126,20 @@ export interface ResaleListingDetailViewModel {
   superBuiltUpAreaDisplay: string | null;
   plotArea: number | null;
   plotAreaDisplay: string | null;
-  primaryAreaLabel: 'Plot Area' | 'Carpet Area' | 'Built-up Area' | 'Super Built-up Area';
+  primaryAreaLabel: 'Plot Area' | 'Carpet Area' | 'Built-up Area' | 'Super Built-up Area' | null;
   primaryAreaDisplay: string | null;
   askingPrice: number;
   formattedAskingPrice: string;
   furnishing: string | null;
   furnishingDisplay: string | null;
-  facing: string;
-  facingDisplay: string;
+  facing: string | null;
+  facingDisplay: string | null;
   floorCategory: string | null;
   floorCategoryDisplay: string | null;
-  possession: string;
-  possessionDisplay: string;
+  possession: string | null;
+  possessionDisplay: string | null;
   possessionDate: string | null;
+  possessionDateDisplay: string | null;
   description: string | null;
   customLocalityDisplay: string | null;
   customProjectDisplay: string | null;
@@ -97,6 +151,9 @@ export interface ResaleListingDetailViewModel {
   project: PropertyDetailProjectViewModel | null;
   media: PropertyDetailMediaViewModel[];
   amenities: PropertyDetailAmenityViewModel[];
+  projectAmenities: PropertyDetailAmenityViewModel[];
+  furnishings: PublicListingFurnishingDto[];
+  groupedFurnishings: GroupedPublicFurnishingCategory[];
   createdAt: string;
   updatedAt: string;
 }
@@ -106,9 +163,10 @@ export interface ResaleListingDetailViewModel {
  *
  * Dedicated public presentation view model for Rental Listing Detail Pages (/rent/[slug]).
  * Contains strictly verified public facts.
- * NEVER contains private operational fields, phone numbers, emails, CRM notes, or derived rent/sq.ft. metrics.
+ * NEVER contains private operational fields, phone numbers, emails, CRM notes,
+ * furnishing internalNotes, or derived rent/sq.ft. metrics.
  */
-export interface RentalListingDetailViewModel {
+export interface RentalListingDetailViewModel extends PropertyStructuralSpecsViewModel {
   mode: 'RENTAL';
   id: string;
   slug: string;
@@ -116,6 +174,9 @@ export interface RentalListingDetailViewModel {
   title: string;
   propertyType: string;
   propertyTypeDisplay: string;
+  typology?: ConfigurationTypology;
+  typologyDisplay?: string;
+  projectConfigurationId?: string | null;
   configuration: string | null;
   bedroomCount: number | null;
   carpetArea: number | null;
@@ -126,7 +187,7 @@ export interface RentalListingDetailViewModel {
   superBuiltUpAreaDisplay: string | null;
   plotArea: number | null;
   plotAreaDisplay: string | null;
-  primaryAreaLabel: 'Plot Area' | 'Carpet Area' | 'Built-up Area' | 'Super Built-up Area';
+  primaryAreaLabel: 'Plot Area' | 'Carpet Area' | 'Built-up Area' | 'Super Built-up Area' | null;
   primaryAreaDisplay: string | null;
   monthlyRent: number;
   formattedMonthlyRent: string;
@@ -136,13 +197,14 @@ export interface RentalListingDetailViewModel {
   formattedSecurityDeposit: string | null;
   furnishing: string | null;
   furnishingDisplay: string | null;
-  facing: string;
-  facingDisplay: string;
+  facing: string | null;
+  facingDisplay: string | null;
   floorCategory: string | null;
   floorCategoryDisplay: string | null;
-  possession: string;
-  possessionDisplay: string;
+  possession: string | null;
+  possessionDisplay: string | null;
   availabilityDate: string | null;
+  availabilityDateDisplay: string | null;
   leaseDuration: string | null;
   noticePeriod: string | null;
   description: string | null;
@@ -156,6 +218,9 @@ export interface RentalListingDetailViewModel {
   project: PropertyDetailProjectViewModel | null;
   media: PropertyDetailMediaViewModel[];
   amenities: PropertyDetailAmenityViewModel[];
+  projectAmenities: PropertyDetailAmenityViewModel[];
+  furnishings: PublicListingFurnishingDto[];
+  groupedFurnishings: GroupedPublicFurnishingCategory[];
   createdAt: string;
   updatedAt: string;
 }
@@ -164,29 +229,15 @@ export type PropertyDetailViewModel =
   | ResaleListingDetailViewModel
   | RentalListingDetailViewModel;
 
-export function formatFacing(facing?: string | null): string {
-  if (!facing || facing === 'UNKNOWN') return 'Not Specified';
-  return facing
-    .split('_')
-    .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-    .join('-');
+export function formatFacing(facing?: string | null): string | null {
+  return formatPublicFacingLabel(facing);
 }
 
-export function formatPossession(possession?: string | null): string {
-  if (!possession) return 'Ready to Move';
-  if (possession === 'READY') return 'Ready to Move';
-  if (possession === 'UNDER_CONSTRUCTION') return 'Under Construction';
-  if (possession === 'OCCUPIED') return 'Currently Occupied';
-  if (possession === 'AVAILABLE_FROM_DATE') return 'Available Shortly';
-  return possession.replace(/_/g, ' ');
-}
-
-function formatProjectStatus(status?: string | null): string | null {
-  if (!status) return null;
-  if (status === 'READY_TO_MOVE' || status === 'COMPLETED') return 'Ready to Move';
-  if (status === 'UNDER_CONSTRUCTION') return 'Under Construction';
-  if (status === 'NEW_LAUNCH') return 'New Launch';
-  return status.replace(/_/g, ' ');
+export function formatPossession(
+  possession?: string | null,
+  dateInput?: string | Date | null
+): string | null {
+  return formatPossessionOrAvailability(possession, dateInput);
 }
 
 function resolvePrimaryArea(dto: {
@@ -196,7 +247,7 @@ function resolvePrimaryArea(dto: {
   superBuiltUpArea?: number | null;
   plotArea?: number | null;
 }): {
-  primaryAreaLabel: 'Plot Area' | 'Carpet Area' | 'Built-up Area' | 'Super Built-up Area';
+  primaryAreaLabel: 'Plot Area' | 'Carpet Area' | 'Built-up Area' | 'Super Built-up Area' | null;
   primaryAreaDisplay: string | null;
 } {
   if (dto.propertyType === 'PLOT' && dto.plotArea && dto.plotArea > 0) {
@@ -230,46 +281,174 @@ function resolvePrimaryArea(dto: {
     };
   }
   return {
-    primaryAreaLabel: dto.propertyType === 'PLOT' ? 'Plot Area' : 'Carpet Area',
+    primaryAreaLabel: null,
     primaryAreaDisplay: null,
   };
 }
 
-function buildListingDetailTitle(dto: {
-  propertyType: string;
-  bedroomCount?: number | null;
-  configuration?: string | null;
-  plotArea?: number | null;
-  project?: { name: string } | null;
-  customProjectDisplay?: string | null;
-  customLocalityDisplay?: string | null;
-}, resolvedLoc: { name: string } | null): string {
-  const isPlot = dto.propertyType === 'PLOT';
-  const propTypeDisplay = formatPropertyType(dto.propertyType);
-  const hasBeds = typeof dto.bedroomCount === 'number' && Number.isFinite(dto.bedroomCount) && dto.bedroomCount > 0;
-  const plotAreaFormatted = dto.plotArea && dto.plotArea > 0 ? formatArea(dto.plotArea) : null;
+function buildStructuralSpecsViewModel(
+  dto: {
+    propertyType: string;
+    typology?: ConfigurationTypology | string | null;
+    bedroomCount?: number | null;
+    configuration?: string | null;
+    plotArea?: number | null;
+    project?: { name: string } | null;
+    customProjectDisplay?: string | null;
+    customLocalityDisplay?: string | null;
+    headline?: string | null;
+    bathroomCount?: number | null;
+    balconyCount?: number | null;
+    coveredParking?: number | null;
+    openParking?: number | null;
+    propertyAgeYears?: number | null;
+    totalFloors?: number | null;
+    isCornerPlot?: boolean | null;
+  },
+  resolvedLoc: { name: string } | null
+): PropertyStructuralSpecsViewModel & { title: string } {
+  const { title, headline, structuredTitle } = resolvePublicListingTitle(dto, resolvedLoc);
+  const propType = (dto.propertyType || '').toUpperCase();
+  const isPlot = propType === 'PLOT';
+  const supportsCornerPlot =
+    isPlot || propType === 'VILLA' || propType === 'INDEPENDENT_HOUSE' || dto.isCornerPlot != null;
 
-  let subject = propTypeDisplay;
-  if (isPlot) {
-    subject = plotAreaFormatted ? `Residential Plot (${plotAreaFormatted})` : 'Residential Plot';
-  } else if (hasBeds) {
-    subject = `${dto.bedroomCount} BHK ${propTypeDisplay}`;
-  } else if (dto.configuration && dto.configuration.trim().length > 0) {
-    const cfg = dto.configuration.trim();
-    subject = cfg.toLowerCase().includes(propTypeDisplay.toLowerCase()) ? cfg : `${cfg} ${propTypeDisplay}`;
+  const bathroomCount = typeof dto.bathroomCount === 'number' && Number.isFinite(dto.bathroomCount)
+    ? dto.bathroomCount
+    : null;
+  const balconyCount = typeof dto.balconyCount === 'number' && Number.isFinite(dto.balconyCount)
+    ? dto.balconyCount
+    : null;
+  const coveredParking = typeof dto.coveredParking === 'number' && Number.isFinite(dto.coveredParking)
+    ? dto.coveredParking
+    : null;
+  const openParking = typeof dto.openParking === 'number' && Number.isFinite(dto.openParking)
+    ? dto.openParking
+    : null;
+  const propertyAgeYears =
+    typeof dto.propertyAgeYears === 'number' && Number.isFinite(dto.propertyAgeYears)
+      ? dto.propertyAgeYears
+      : null;
+  const totalFloors = typeof dto.totalFloors === 'number' && Number.isFinite(dto.totalFloors)
+    ? dto.totalFloors
+    : null;
+  const isCornerPlot = typeof dto.isCornerPlot === 'boolean' ? dto.isCornerPlot : null;
+
+  return {
+    title,
+    headline,
+    structuredTitle,
+    bathroomCount,
+    bathroomCountDisplay:
+      !isPlot || bathroomCount !== null
+        ? formatZeroAwareIntegerSpec(bathroomCount, {
+            singular: 'Bathroom',
+            plural: 'Bathrooms',
+          }).text
+        : null,
+    balconyCount,
+    balconyCountDisplay:
+      !isPlot || balconyCount !== null
+        ? formatZeroAwareIntegerSpec(balconyCount, {
+            zeroLabel: '0 Balconies',
+            singular: 'Balcony',
+            plural: 'Balconies',
+          }).text
+        : null,
+    coveredParking,
+    coveredParkingDisplay:
+      !isPlot || coveredParking !== null
+        ? formatZeroAwareIntegerSpec(coveredParking, {
+            zeroLabel: '0 Covered',
+            singular: 'Covered Slot',
+            plural: 'Covered Slots',
+          }).text
+        : null,
+    openParking,
+    openParkingDisplay:
+      !isPlot || openParking !== null
+        ? formatZeroAwareIntegerSpec(openParking, {
+            zeroLabel: '0 Open',
+            singular: 'Open Slot',
+            plural: 'Open Slots',
+          }).text
+        : null,
+    propertyAgeYears,
+    propertyAgeDisplay:
+      !isPlot || propertyAgeYears !== null
+        ? formatZeroAwareIntegerSpec(propertyAgeYears, {
+            zeroLabel: '0 Years (New)',
+            singular: 'Year',
+            plural: 'Years',
+          }).text
+        : null,
+    totalFloors,
+    totalFloorsDisplay:
+      !isPlot || totalFloors !== null
+        ? formatZeroAwareIntegerSpec(totalFloors, {
+            singular: 'Floor',
+            plural: 'Floors',
+          }).text
+        : null,
+    isCornerPlot,
+    isCornerPlotDisplay: supportsCornerPlot ? formatTriStateBoolean(isCornerPlot).text : null,
+  };
+}
+
+function buildPublicFurnishingsList(
+  furnishings?: PublicListingFurnishingDto[] | null
+): {
+  furnishings: PublicListingFurnishingDto[];
+  groupedFurnishings: GroupedPublicFurnishingCategory[];
+} {
+  if (!Array.isArray(furnishings) || furnishings.length === 0) {
+    return { furnishings: [], groupedFurnishings: [] };
   }
+  const safeList = furnishings
+    .filter((f): f is PublicListingFurnishingDto => Boolean(f && f.id && f.name))
+    .map(sanitizePublicListingFurnishingDto);
+  return {
+    furnishings: safeList,
+    groupedFurnishings: groupPublicFurnishingsByCategory(safeList),
+  };
+}
 
-  const placeSuffix = dto.project
-    ? ` at ${dto.project.name}`
-    : dto.customProjectDisplay?.trim()
-    ? ` at ${dto.customProjectDisplay.trim()}`
-    : resolvedLoc
-    ? ` in ${resolvedLoc.name}`
-    : dto.customLocalityDisplay?.trim()
-    ? ` in ${dto.customLocalityDisplay.trim()}`
-    : '';
-
-  return `${subject}${placeSuffix}`;
+function buildPublicProjectAmenitiesList(
+  projectAmenities?: ReadonlyArray<{
+    id: string;
+    name: string;
+    slug?: string;
+    category: string;
+    icon?: string | null;
+    isFeatured?: boolean;
+    sortOrder?: number;
+  }> | null
+): PropertyDetailAmenityViewModel[] {
+  if (!Array.isArray(projectAmenities) || projectAmenities.length === 0) {
+    return [];
+  }
+  const eligible = getEligibleAmenities(
+    projectAmenities
+      .filter((a) => Boolean(a && a.id && a.name && a.name.trim()))
+      .map((a, idx) => ({
+        id: a.id,
+        name: a.name,
+        slug: a.slug ?? '',
+        category: a.category || 'GENERAL',
+        icon: a.icon ?? null,
+        isFeatured: Boolean(a.isFeatured),
+        sortOrder: typeof a.sortOrder === 'number' ? a.sortOrder : idx,
+      }))
+  );
+  return eligible.map((a) => ({
+    id: a.id,
+    name: a.name,
+    slug: a.slug || undefined,
+    category: a.category,
+    icon: a.icon ?? null,
+    isFeatured: Boolean(a.isFeatured),
+    sortOrder: a.sortOrder,
+  }));
 }
 
 export function toResaleListingDetailViewModel(
@@ -277,7 +456,7 @@ export function toResaleListingDetailViewModel(
 ): ResaleListingDetailViewModel {
   const slug = dto.slug || dto.id;
   const resolvedLoc = dto.location ?? dto.project?.location ?? null;
-  const title = buildListingDetailTitle(dto, resolvedLoc);
+  const structural = buildStructuralSpecsViewModel(dto, resolvedLoc);
 
   const location: PropertyDetailLocationViewModel | null = resolvedLoc
     ? {
@@ -291,23 +470,28 @@ export function toResaleListingDetailViewModel(
   const customLocalityDisplay = dto.customLocalityDisplay ?? null;
   const customProjectDisplay = dto.customProjectDisplay ?? null;
   const locationDisplay = location
-    ? `${location.name}, Kolkata`
+    ? formatProjectLocationShortLabel(resolvedLoc as any)
     : customLocalityDisplay
-    ? `${customLocalityDisplay}, Kolkata`
-    : 'Kolkata';
+      ? formatLocationWithCity(customLocalityDisplay, 'Kolkata')
+      : 'Kolkata';
   const { primaryAreaLabel, primaryAreaDisplay } = resolvePrimaryArea(dto);
   const isPlot = dto.propertyType === 'PLOT';
+  const typology = resolveConfigurationTypology(dto.typology, dto.propertyType);
+  const { furnishings, groupedFurnishings } = buildPublicFurnishingsList(dto.furnishings);
 
   return {
     mode: 'RESALE',
     id: dto.id,
     slug,
     canonicalUrl: `/buy/${slug}`,
-    title,
+    ...structural,
     propertyType: dto.propertyType,
     propertyTypeDisplay: formatPropertyType(dto.propertyType),
-    configuration: dto.configuration ?? null,
-    bedroomCount: dto.bedroomCount ?? null,
+    typology,
+    typologyDisplay: formatTypologyLabel(typology),
+    projectConfigurationId: dto.projectConfigurationId ?? null,
+    configuration: isPlot ? null : dto.configuration ?? null,
+    bedroomCount: isPlot ? null : dto.bedroomCount ?? null,
     carpetArea: dto.carpetArea ?? null,
     carpetAreaDisplay: formatArea(dto.carpetArea),
     builtUpArea: dto.builtUpArea ?? null,
@@ -321,18 +505,19 @@ export function toResaleListingDetailViewModel(
     askingPrice: dto.askingPrice,
     formattedAskingPrice: formatIndianPrice(dto.askingPrice),
     furnishing: dto.furnishing ?? null,
-    furnishingDisplay: isPlot ? null : dto.furnishing ? formatFurnishing(dto.furnishing) : null,
-    facing: dto.facing,
-    facingDisplay: formatFacing(dto.facing),
+    furnishingDisplay: isPlot ? null : formatPublicFurnishingStatusLabel(dto.furnishing),
+    facing: dto.facing ?? null,
+    facingDisplay: formatPublicFacingLabel(dto.facing),
     floorCategory: dto.floorCategory ?? null,
-    floorCategoryDisplay: isPlot ? null : formatFloorCategory(dto.floorCategory),
-    possession: dto.possession,
-    possessionDisplay: formatPossession(dto.possession),
+    floorCategoryDisplay: isPlot ? null : formatPublicFloorBandLabel(dto.floorCategory),
+    possession: dto.possession ?? null,
+    possessionDisplay: formatPossessionOrAvailability(dto.possession, dto.possessionDate),
     possessionDate: dto.possessionDate ?? null,
+    possessionDateDisplay: formatIndianDateDisplay(dto.possessionDate),
     description: dto.description ?? null,
     customLocalityDisplay,
     customProjectDisplay,
-    listingPartyLabel: dto.listingParty?.label || 'Verified Listing',
+    listingPartyLabel: dto.listingParty?.label || 'Property Listing',
     isVerified: dto.isVerified,
     verifiedAt: dto.verifiedAt ?? null,
     location,
@@ -348,7 +533,7 @@ export function toResaleListingDetailViewModel(
           developerName: dto.project.developerName ?? null,
           developerSlug: dto.project.developerSlug ?? null,
           status: dto.project.status ?? null,
-          statusDisplay: formatProjectStatus(dto.project.status),
+          statusDisplay: formatPublicProjectStatusLabel(dto.project.status),
           shortDescription: dto.project.shortDescription ?? null,
           reraVerified: Boolean(dto.project.reraVerified),
           featuredImageUrl: dto.project.featuredImageUrl ?? null,
@@ -362,19 +547,32 @@ export function toResaleListingDetailViewModel(
             : null,
         }
       : null,
-    media: dto.media.map(m => ({
-      id: m.id,
-      url: m.url,
-      altText: m.altText || `${title} property photo`,
-      caption: m.caption ?? null,
-      sortOrder: m.sortOrder,
-      isFeatured: m.isFeatured,
-    })),
-    amenities: dto.amenities.map(a => ({
+    media: [...dto.media]
+      .sort((a, b) => {
+        if (a.isFeatured && !b.isFeatured) return -1;
+        if (!a.isFeatured && b.isFeatured) return 1;
+        return (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+      })
+      .map((m) => ({
+        id: m.id,
+        url: m.url,
+        altText: m.altText || `${structural.title} property photo`,
+        caption: m.caption ?? null,
+        sortOrder: m.sortOrder,
+        isFeatured: m.isFeatured,
+        mediaType: (m as any).mediaType || 'IMAGE',
+        category: (m as any).category ?? null,
+      })),
+    amenities: dto.amenities.map((a) => ({
       id: a.id,
       name: a.name,
+      slug: a.slug ?? undefined,
       category: a.category,
+      icon: a.icon ?? null,
     })),
+    projectAmenities: buildPublicProjectAmenitiesList(dto.project?.amenities),
+    furnishings,
+    groupedFurnishings,
     createdAt: dto.createdAt,
     updatedAt: dto.updatedAt,
   };
@@ -385,7 +583,7 @@ export function toRentalListingDetailViewModel(
 ): RentalListingDetailViewModel {
   const slug = dto.slug || dto.id;
   const resolvedLoc = dto.location ?? dto.project?.location ?? null;
-  const title = buildListingDetailTitle(dto, resolvedLoc);
+  const structural = buildStructuralSpecsViewModel(dto, resolvedLoc);
 
   const location: PropertyDetailLocationViewModel | null = resolvedLoc
     ? {
@@ -399,23 +597,28 @@ export function toRentalListingDetailViewModel(
   const customLocalityDisplay = dto.customLocalityDisplay ?? null;
   const customProjectDisplay = dto.customProjectDisplay ?? null;
   const locationDisplay = location
-    ? `${location.name}, Kolkata`
+    ? formatProjectLocationShortLabel(resolvedLoc as any)
     : customLocalityDisplay
-    ? `${customLocalityDisplay}, Kolkata`
-    : 'Kolkata';
+      ? formatLocationWithCity(customLocalityDisplay, 'Kolkata')
+      : 'Kolkata';
   const { primaryAreaLabel, primaryAreaDisplay } = resolvePrimaryArea(dto);
   const isPlot = dto.propertyType === 'PLOT';
+  const typology = resolveConfigurationTypology(dto.typology, dto.propertyType);
+  const { furnishings, groupedFurnishings } = buildPublicFurnishingsList(dto.furnishings);
 
   return {
     mode: 'RENTAL',
     id: dto.id,
     slug,
     canonicalUrl: `/rent/${slug}`,
-    title,
+    ...structural,
     propertyType: dto.propertyType,
     propertyTypeDisplay: formatPropertyType(dto.propertyType),
-    configuration: dto.configuration ?? null,
-    bedroomCount: dto.bedroomCount ?? null,
+    typology,
+    typologyDisplay: formatTypologyLabel(typology),
+    projectConfigurationId: dto.projectConfigurationId ?? null,
+    configuration: isPlot ? null : dto.configuration ?? null,
+    bedroomCount: isPlot ? null : dto.bedroomCount ?? null,
     carpetArea: dto.carpetArea ?? null,
     carpetAreaDisplay: formatArea(dto.carpetArea),
     builtUpArea: dto.builtUpArea ?? null,
@@ -428,31 +631,46 @@ export function toRentalListingDetailViewModel(
     primaryAreaDisplay,
     monthlyRent: dto.monthlyRent,
     formattedMonthlyRent: `${formatIndianPrice(dto.monthlyRent)} / month`,
-    maintenance: dto.maintenance ?? null,
-    formattedMaintenance:
-      dto.maintenance && dto.maintenance > 0
-        ? `${formatIndianPrice(dto.maintenance)} / month`
+    maintenance:
+      typeof dto.maintenance === 'number' && Number.isFinite(dto.maintenance)
+        ? dto.maintenance
         : null,
-    securityDeposit: dto.securityDeposit ?? null,
+    formattedMaintenance:
+      typeof dto.maintenance === 'number' &&
+      Number.isFinite(dto.maintenance) &&
+      dto.maintenance >= 0
+        ? dto.maintenance === 0
+          ? '₹0 / month'
+          : `${formatIndianPrice(dto.maintenance)} / month`
+        : null,
+    securityDeposit:
+      typeof dto.securityDeposit === 'number' && Number.isFinite(dto.securityDeposit)
+        ? dto.securityDeposit
+        : null,
     formattedSecurityDeposit:
-      dto.securityDeposit && dto.securityDeposit > 0
-        ? formatIndianPrice(dto.securityDeposit)
+      typeof dto.securityDeposit === 'number' &&
+      Number.isFinite(dto.securityDeposit) &&
+      dto.securityDeposit >= 0
+        ? dto.securityDeposit === 0
+          ? '₹0'
+          : formatIndianPrice(dto.securityDeposit)
         : null,
     furnishing: dto.furnishing ?? null,
-    furnishingDisplay: isPlot ? null : dto.furnishing ? formatFurnishing(dto.furnishing) : null,
-    facing: dto.facing,
-    facingDisplay: formatFacing(dto.facing),
+    furnishingDisplay: isPlot ? null : formatPublicFurnishingStatusLabel(dto.furnishing),
+    facing: dto.facing ?? null,
+    facingDisplay: formatPublicFacingLabel(dto.facing),
     floorCategory: dto.floorCategory ?? null,
-    floorCategoryDisplay: isPlot ? null : formatFloorCategory(dto.floorCategory),
-    possession: dto.possession,
-    possessionDisplay: formatPossession(dto.possession),
+    floorCategoryDisplay: isPlot ? null : formatPublicFloorBandLabel(dto.floorCategory),
+    possession: dto.possession ?? null,
+    possessionDisplay: formatPossessionOrAvailability(dto.possession, dto.availabilityDate),
     availabilityDate: dto.availabilityDate ?? null,
+    availabilityDateDisplay: formatIndianDateDisplay(dto.availabilityDate),
     leaseDuration: dto.leaseDuration ?? null,
     noticePeriod: dto.noticePeriod ?? null,
     description: dto.description ?? null,
     customLocalityDisplay,
     customProjectDisplay,
-    listingPartyLabel: dto.listingParty?.label || 'Verified Listing',
+    listingPartyLabel: dto.listingParty?.label || 'Property Listing',
     isVerified: dto.isVerified,
     verifiedAt: dto.verifiedAt ?? null,
     location,
@@ -468,7 +686,7 @@ export function toRentalListingDetailViewModel(
           developerName: dto.project.developerName ?? null,
           developerSlug: dto.project.developerSlug ?? null,
           status: dto.project.status ?? null,
-          statusDisplay: formatProjectStatus(dto.project.status),
+          statusDisplay: formatPublicProjectStatusLabel(dto.project.status),
           shortDescription: dto.project.shortDescription ?? null,
           reraVerified: Boolean(dto.project.reraVerified),
           featuredImageUrl: dto.project.featuredImageUrl ?? null,
@@ -482,19 +700,32 @@ export function toRentalListingDetailViewModel(
             : null,
         }
       : null,
-    media: dto.media.map(m => ({
-      id: m.id,
-      url: m.url,
-      altText: m.altText || `${title} rental property photo`,
-      caption: m.caption ?? null,
-      sortOrder: m.sortOrder,
-      isFeatured: m.isFeatured,
-    })),
-    amenities: dto.amenities.map(a => ({
+    media: [...dto.media]
+      .sort((a, b) => {
+        if (a.isFeatured && !b.isFeatured) return -1;
+        if (!a.isFeatured && b.isFeatured) return 1;
+        return (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+      })
+      .map((m) => ({
+        id: m.id,
+        url: m.url,
+        altText: m.altText || `${structural.title} rental property photo`,
+        caption: m.caption ?? null,
+        sortOrder: m.sortOrder,
+        isFeatured: m.isFeatured,
+        mediaType: (m as any).mediaType || 'IMAGE',
+        category: (m as any).category ?? null,
+      })),
+    amenities: dto.amenities.map((a) => ({
       id: a.id,
       name: a.name,
+      slug: a.slug ?? undefined,
       category: a.category,
+      icon: a.icon ?? null,
     })),
+    projectAmenities: buildPublicProjectAmenitiesList(dto.project?.amenities),
+    furnishings,
+    groupedFurnishings,
     createdAt: dto.createdAt,
     updatedAt: dto.updatedAt,
   };

@@ -1,14 +1,46 @@
 'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { MapPin, MapPinOff, Plus, Minus, RotateCcw, ShieldCheck, AlertCircle } from 'lucide-react';
-import { MapCoordinates, MapInstance, MapMarker } from '@/src/domain/locations/map/types';
+import {
+  MapPin,
+  MapPinOff,
+  Plus,
+  Minus,
+  RotateCcw,
+  Maximize2,
+  ShieldCheck,
+  AlertCircle,
+  Route,
+  ExternalLink,
+  X,
+} from 'lucide-react';
+import {
+  MapCoordinates,
+  MapInstance,
+  MapMarker,
+  MapRouteGeometry,
+} from '@/src/domain/locations/map/types';
 import { cartoMapProvider } from '@/src/infrastructure/maps/carto/cartoProvider';
 import {
   isValidCoordinate,
   CoordinateSource,
   ProjectLocationStatus,
 } from '@/src/domain/projects/viewModels/projectLocationViewModel';
+import { PlaceCoordinatePrecisionStatus } from '@/src/domain/places/entities';
+import { getPlaceCoordinatePrecisionMeta } from '@/src/domain/places/poiGovernance';
+
+export interface ActiveMapRouteSummary {
+  placeId: string;
+  destinationName: string;
+  distanceLabel?: string | null;
+  durationLabel?: string | null;
+  externalDirectionsUrl?: string | null;
+  isRoadGeometry: boolean;
+  disclosureMessage?: string | null;
+  destinationCoordinatePrecisionStatus?: PlaceCoordinatePrecisionStatus;
+  isExactEntranceToEntrance?: boolean;
+  directionsLabel?: string | null;
+}
 
 export interface ProjectLocationMapProps {
   coordinates: MapCoordinates | null;
@@ -17,12 +49,18 @@ export interface ProjectLocationMapProps {
   locationStatus?: ProjectLocationStatus;
   coordinateSource?: CoordinateSource;
   nearbyMarkers?: MapMarker[];
+  selectedMarkerId?: string | null;
+  onMarkerClick?: (marker: MapMarker) => void;
+  routeGeometry?: MapRouteGeometry | null;
+  activeRouteSummary?: ActiveMapRouteSummary | null;
+  onClearRoute?: () => void;
+  autoFitMarkers?: boolean;
   className?: string;
 }
 
 /**
  * Formats decimal coordinates into standard geographic display (e.g. "22.5958° N, 88.4632° E").
- * Returns empty string if coordinates are missing or invalid.
+ * Returns null if coordinates are missing or invalid.
  */
 export function formatCoordinates(lat?: number | null, lng?: number | null): string | null {
   if (
@@ -46,6 +84,12 @@ export function ProjectLocationMap({
   locationStatus,
   coordinateSource,
   nearbyMarkers,
+  selectedMarkerId = null,
+  onMarkerClick,
+  routeGeometry = null,
+  activeRouteSummary = null,
+  onClearRoute,
+  autoFitMarkers = false,
   className = '',
 }: ProjectLocationMapProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -56,39 +100,52 @@ export function ProjectLocationMap({
   const isLocalityReference =
     coordinateSource === 'LOCATION' && locationStatus !== 'APPROXIMATE_LOCATION';
   const isApproximateProject = locationStatus === 'APPROXIMATE_LOCATION';
+  const isUnverifiedProject = locationStatus === 'UNVERIFIED_COORDINATES';
   const isApproximate = isApproximateProject || isLocalityReference;
-  const defaultZoom = isApproximate ? 13 : 15;
+  const defaultZoom = isApproximate ? 13 : isUnverifiedProject ? 14 : 15;
   const markerTitle = isLocalityReference
     ? locationName
     : isApproximateProject
       ? `${locationName} (Approximate Locality)`
-      : projectName;
+      : isUnverifiedProject
+        ? `${projectName} (Unverified Coordinates)`
+        : projectName;
 
   const lat = coordinates?.latitude ?? null;
   const lng = coordinates?.longitude ?? null;
-  const hasValidCoords =
-    lat !== null &&
-    lng !== null &&
-    isValidCoordinate(lat, lng);
+  const hasValidCoords = lat !== null && lng !== null && isValidCoordinate(lat, lng);
 
   const nearbyMarkersRef = useRef<MapMarker[] | undefined>(nearbyMarkers);
   nearbyMarkersRef.current = nearbyMarkers;
 
-  const nearbyMarkersKey = JSON.stringify(
-    (nearbyMarkers || []).map((m) => [
-      m.id,
-      m.coordinates?.latitude ?? null,
-      m.coordinates?.longitude ?? null,
-      m.title ?? '',
-    ])
-  );
+  const onMarkerClickRef = useRef<((marker: MapMarker) => void) | undefined>(onMarkerClick);
+  onMarkerClickRef.current = onMarkerClick;
+
+  const selectedMarkerIdRef = useRef<string | null>(selectedMarkerId);
+  selectedMarkerIdRef.current = selectedMarkerId;
+
+  const routeGeometryRef = useRef<MapRouteGeometry | null>(routeGeometry);
+  routeGeometryRef.current = routeGeometry;
 
   const handleRecenter = useCallback(() => {
     if (mapInstanceRef.current && hasValidCoords && lat !== null && lng !== null) {
-      mapInstanceRef.current.setCenter({ latitude: lat, longitude: lng }, 15);
-      setCurrentZoom(15);
+      mapInstanceRef.current.setCenter({ latitude: lat, longitude: lng }, defaultZoom);
+      setCurrentZoom(defaultZoom);
     }
-  }, [lat, lng, hasValidCoords]);
+  }, [lat, lng, hasValidCoords, defaultZoom]);
+
+  const handleFitAll = useCallback(() => {
+    if (!mapInstanceRef.current || !hasValidCoords || lat === null || lng === null) return;
+    const pts: MapCoordinates[] = [{ latitude: lat, longitude: lng }];
+    for (const m of nearbyMarkersRef.current || []) {
+      if (m.coordinates) pts.push(m.coordinates);
+    }
+    if (pts.length > 1) {
+      mapInstanceRef.current.fitBounds(pts, 48);
+    } else {
+      handleRecenter();
+    }
+  }, [lat, lng, hasValidCoords, handleRecenter]);
 
   const handleZoomIn = useCallback(() => {
     if (mapInstanceRef.current) {
@@ -100,70 +157,27 @@ export function ProjectLocationMap({
 
   const handleZoomOut = useCallback(() => {
     if (mapInstanceRef.current) {
-      const nextZoom = Math.max(11, currentZoom - 1);
+      const nextZoom = Math.max(10, currentZoom - 1);
       mapInstanceRef.current.setZoom(nextZoom);
       setCurrentZoom(nextZoom);
     }
   }, [currentZoom]);
 
-  const handleRetry = useCallback(() => {
-    setMapStatus('loading');
-    if (mapContainerRef.current && hasValidCoords && lat !== null && lng !== null) {
+  const mountMapInstance = useCallback(
+    (isMountedCheck: () => boolean) => {
+      if (!mapContainerRef.current || !hasValidCoords || lat === null || lng === null) {
+        return;
+      }
       if (mapInstanceRef.current) {
         mapInstanceRef.current.destroy();
         mapInstanceRef.current = null;
       }
-      try {
-        const centerCoords = { latitude: lat, longitude: lng };
-        const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
-        const instance = cartoMapProvider.createInteractiveMap({
-          container: mapContainerRef.current,
-          initialViewport: {
-            center: centerCoords,
-            zoom: defaultZoom,
-          },
-          marker: {
-            id: `project-${lat}-${lng}`,
-            coordinates: centerCoords,
-            title: markerTitle,
-            category: 'PROJECT',
-          },
-          nearbyMarkers: nearbyMarkersRef.current,
-          theme: isDark ? 'dark' : 'light',
-          onLoad: () => {
-            setMapStatus('ready');
-          },
-          onError: () => {
-            setMapStatus('error');
-          },
-          onViewportChange: (vp) => {
-            setCurrentZoom(vp.zoom);
-          },
-        });
-        mapInstanceRef.current = instance;
-      } catch {
-        setMapStatus('error');
-      }
-    }
-  }, [lat, lng, hasValidCoords, markerTitle, defaultZoom]);
 
-  useEffect(() => {
-    if (!hasValidCoords || lat === null || lng === null || !mapContainerRef.current) {
-      return;
-    }
-
-    let isMounted = true;
-    setMapStatus('loading');
-
-    // Clean up any stale map instance
-    if (mapInstanceRef.current) {
-      mapInstanceRef.current.destroy();
-      mapInstanceRef.current = null;
-    }
-
-    try {
       const centerCoords = { latitude: lat, longitude: lng };
-      const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+      const isDark =
+        typeof document !== 'undefined' &&
+        document.documentElement.classList.contains('dark');
+
       const instance = cartoMapProvider.createInteractiveMap({
         container: mapContainerRef.current,
         initialViewport: {
@@ -177,19 +191,49 @@ export function ProjectLocationMap({
           category: 'PROJECT',
         },
         nearbyMarkers: nearbyMarkersRef.current,
+        selectedMarkerId: selectedMarkerIdRef.current,
+        routeGeometry: routeGeometryRef.current,
+        autoFitMarkers,
         theme: isDark ? 'dark' : 'light',
+        onMarkerClick: (marker) => {
+          onMarkerClickRef.current?.(marker);
+        },
         onLoad: () => {
-          if (isMounted) setMapStatus('ready');
+          if (isMountedCheck()) setMapStatus('ready');
         },
         onError: () => {
-          if (isMounted) setMapStatus('error');
+          if (isMountedCheck()) setMapStatus('error');
         },
         onViewportChange: (vp) => {
-          if (isMounted) setCurrentZoom(vp.zoom);
+          if (isMountedCheck()) setCurrentZoom(vp.zoom);
         },
       });
 
       mapInstanceRef.current = instance;
+    },
+    [lat, lng, hasValidCoords, markerTitle, defaultZoom, autoFitMarkers]
+  );
+
+  const handleRetry = useCallback(() => {
+    setMapStatus('loading');
+    try {
+      mountMapInstance(() => true);
+    } catch {
+      setMapStatus('error');
+    }
+  }, [mountMapInstance]);
+
+  // Mount map once per origin coordinate / title change
+  useEffect(() => {
+    if (!hasValidCoords || lat === null || lng === null || !mapContainerRef.current) {
+      return;
+    }
+
+    let isMounted = true;
+    setMapStatus('loading');
+
+    try {
+      mountMapInstance(() => isMounted);
     } catch {
       if (isMounted) setMapStatus('error');
     }
@@ -201,7 +245,46 @@ export function ProjectLocationMap({
         mapInstanceRef.current = null;
       }
     };
-  }, [lat, lng, hasValidCoords, markerTitle, defaultZoom, nearbyMarkersKey]);
+  }, [hasValidCoords, lat, lng, mountMapInstance]);
+
+  // Dynamically update nearby markers without recreating map
+  useEffect(() => {
+    if (mapInstanceRef.current && nearbyMarkers) {
+      mapInstanceRef.current.setNearbyMarkers(nearbyMarkers);
+    }
+  }, [nearbyMarkers]);
+
+  // Dynamically synchronize selected marker highlight & center pan
+  useEffect(() => {
+    if (!mapInstanceRef.current) return;
+    mapInstanceRef.current.setSelectedMarker(selectedMarkerId ?? null);
+
+    if (selectedMarkerId && nearbyMarkers && !routeGeometry) {
+      const target = nearbyMarkers.find((m) => m.id === selectedMarkerId);
+      if (target?.coordinates && lat !== null && lng !== null) {
+        mapInstanceRef.current.fitBounds(
+          [
+            { latitude: lat, longitude: lng },
+            target.coordinates,
+          ],
+          56
+        );
+      }
+    }
+  }, [selectedMarkerId, nearbyMarkers, routeGeometry, lat, lng]);
+
+  // Dynamically draw/clear driving route polyline and auto-fit route bounds
+  useEffect(() => {
+    if (!mapInstanceRef.current) return;
+    mapInstanceRef.current.setRouteGeometry(routeGeometry ?? null);
+    if (routeGeometry && routeGeometry.coordinates.length >= 2) {
+      const points: MapCoordinates[] = routeGeometry.coordinates.map(([ptLng, ptLat]) => ({
+        latitude: ptLat,
+        longitude: ptLng,
+      }));
+      mapInstanceRef.current.fitBounds(points, 54);
+    }
+  }, [routeGeometry]);
 
   // Case B: Null / Missing / Invalid coordinates
   if (!hasValidCoords || !coordinates) {
@@ -276,7 +359,7 @@ export function ProjectLocationMap({
 
       {/* Loading Overlay */}
       {mapStatus === 'loading' && (
-        <div 
+        <div
           aria-hidden="true"
           className="absolute inset-0 bg-[#FAFAF8]/85 backdrop-blur-xs flex flex-col items-center justify-center z-20 transition-opacity duration-300"
         >
@@ -287,7 +370,7 @@ export function ProjectLocationMap({
         </div>
       )}
 
-      {/* Top Floating Badge: Location & Coordinates (Safe area bounded on mobile) */}
+      {/* Top Floating Badge: Location & Coordinates */}
       <div className="absolute top-2.5 sm:top-3 left-2.5 sm:left-3 z-10 flex flex-wrap items-center gap-1.5 sm:gap-2 pointer-events-none max-w-[calc(100%-100px)]">
         <div className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-white/95 backdrop-blur-sm border border-[var(--color-border)] shadow-xs pointer-events-auto min-w-0">
           <MapPin className="w-3.5 h-3.5 text-[#E85D3F] shrink-0" aria-hidden="true" />
@@ -301,8 +384,8 @@ export function ProjectLocationMap({
         </div>
       </div>
 
-      {/* Top Right Floating Controls: Zoom & Recenter with 40-44px touch targets on mobile */}
-      <div 
+      {/* Top Right Floating Controls: Zoom, Recenter & Fit Bounds */}
+      <div
         aria-label="Map Controls"
         className="absolute top-2.5 sm:top-3 right-2.5 sm:right-3 z-10 flex flex-col gap-1.5 pointer-events-auto"
       >
@@ -334,7 +417,113 @@ export function ProjectLocationMap({
         >
           <RotateCcw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
         </button>
+
+        {nearbyMarkers && nearbyMarkers.length > 0 && (
+          <button
+            type="button"
+            onClick={handleFitAll}
+            aria-label="Fit project and nearby markers in view"
+            title="Fit all markers"
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-white/95 backdrop-blur-sm border border-[var(--color-border)] shadow-xs flex items-center justify-center text-[var(--color-foreground)]/80 hover:text-[#E85D3F] hover:bg-[var(--color-foreground)]/[0.06] active:bg-[var(--color-foreground)]/[0.1] transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[#E85D3F]"
+          >
+            <Maximize2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+          </button>
+        )}
       </div>
+
+      {/* Bottom Left Active Route Overlay Bar */}
+      {activeRouteSummary && (() => {
+        const routePrecisionMeta = activeRouteSummary.destinationCoordinatePrecisionStatus
+          ? getPlaceCoordinatePrecisionMeta(activeRouteSummary.destinationCoordinatePrecisionStatus)
+          : null;
+        const routeDisclosure =
+          activeRouteSummary.disclosureMessage ||
+          routePrecisionMeta?.routeDisclosure ||
+          null;
+        const badgeToneClass =
+          routePrecisionMeta?.status === 'VERIFIED_ENTRANCE'
+            ? 'bg-[#218C5A]/10 text-[#218C5A] border-[#218C5A]/20'
+            : routePrecisionMeta?.status === 'VERIFIED_FACILITY_OR_CAMPUS_REFERENCE'
+              ? 'bg-sky-50 text-sky-800 border-sky-200/80'
+              : routePrecisionMeta?.status === 'CANDIDATE_COORDINATE_REQUIRES_ADMIN_REVIEW'
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-stone-100 text-stone-700 border-stone-200/80';
+
+        return (
+          <div
+            data-active-route-bar="true"
+            data-destination-precision={routePrecisionMeta?.status ?? undefined}
+            className="absolute bottom-2.5 sm:bottom-3 left-2.5 sm:left-3 z-20 max-w-[calc(100%-20px)] sm:max-w-[calc(100%-240px)] rounded-lg bg-white/95 backdrop-blur-sm border border-[var(--color-border)] shadow-sm px-3 py-2 flex items-center gap-2.5 pointer-events-auto"
+          >
+            <div className="w-7 h-7 rounded-md bg-[#E85D3F]/10 text-[#E85D3F] flex items-center justify-center shrink-0">
+              <Route className="w-3.5 h-3.5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-display font-semibold text-[#111111] truncate">
+                  {activeRouteSummary.destinationName}
+                </span>
+                {routePrecisionMeta && (
+                  <span
+                    data-route-precision-badge={routePrecisionMeta.status}
+                    className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[9px] font-display font-semibold uppercase tracking-wide whitespace-nowrap ${badgeToneClass}`}
+                  >
+                    {routePrecisionMeta.badgeLabel}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] font-mono text-[var(--color-foreground)]/70 flex flex-wrap items-center gap-1.5">
+                {activeRouteSummary.distanceLabel && (
+                  <span>{activeRouteSummary.distanceLabel}</span>
+                )}
+                {activeRouteSummary.durationLabel && (
+                  <span>· ~{activeRouteSummary.durationLabel} drive</span>
+                )}
+              </div>
+              {routeDisclosure && (
+                <p
+                  data-route-precision-disclosure="true"
+                  className="font-body text-[10px] text-amber-800 leading-snug mt-0.5"
+                >
+                  {routeDisclosure}
+                </p>
+              )}
+            </div>
+            {activeRouteSummary.externalDirectionsUrl &&
+              (routePrecisionMeta ? routePrecisionMeta.allowExternalDirections : true) && (
+                <a
+                  href={activeRouteSummary.externalDirectionsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={routePrecisionMeta?.directionsTooltip || 'Open driving directions'}
+                  aria-label={
+                    routePrecisionMeta
+                      ? `${routePrecisionMeta.directionsTooltip}: ${activeRouteSummary.destinationName}`
+                      : `Open driving directions to ${activeRouteSummary.destinationName}`
+                  }
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#111111] text-white text-[11px] font-display font-medium hover:bg-[#111111]/85 transition-colors"
+                >
+                  <span>
+                    {activeRouteSummary.directionsLabel ||
+                      routePrecisionMeta?.directionsLabel ||
+                      'Directions'}
+                  </span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              )}
+            {onClearRoute && (
+              <button
+                type="button"
+                onClick={onClearRoute}
+                aria-label="Clear active route"
+                className="shrink-0 w-7 h-7 rounded-md border border-[var(--color-border)] text-[var(--color-foreground)]/60 hover:text-[#111111] hover:bg-[var(--color-foreground)]/[0.05] flex items-center justify-center transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Bottom Floating Badge: Coordinate Precision Status */}
       <div className="absolute bottom-2.5 sm:bottom-3 right-2.5 sm:right-3 z-10 pointer-events-none hidden sm:block">
@@ -353,6 +542,14 @@ export function ProjectLocationMap({
           >
             <AlertCircle className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
             <span>Approximate Locality Map ({locationName}) — Exact Site Pending</span>
+          </div>
+        ) : isUnverifiedProject ? (
+          <div
+            data-location-status="UNVERIFIED_COORDINATES"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/95 backdrop-blur-sm border border-indigo-300/80 text-[11px] font-medium text-indigo-800 shadow-xs"
+          >
+            <AlertCircle className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+            <span>Site Coordinates Unverified — Verification Pending</span>
           </div>
         ) : (
           <div

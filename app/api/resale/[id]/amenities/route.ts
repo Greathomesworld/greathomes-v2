@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resaleListingService } from '@/src/domain/projects/services/resaleService';
-import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
+import { requireAnyCapability } from '@/src/domain/auth/capabilities';
 import { ensureSeedData } from '@/src/infrastructure/seed';
 import { revalidateResalePaths } from '@/src/lib/revalidateListingPaths';
 import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
+import { normalizeAmenityBatchIds } from '@/src/domain/amenities/amenityAssociationBatch';
+
+export const dynamic = 'force-dynamic';
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' };
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -14,96 +18,163 @@ export async function GET(req: NextRequest, context: RouteContext) {
     await ensureSeedData();
     const { id } = await context.params;
     const amenities = await resaleListingService.findAmenitiesByListingId(id);
-    return NextResponse.json({ success: true, data: amenities });
-  } catch (error: any) {
+    return NextResponse.json({ success: true, data: amenities }, { headers: NO_STORE_HEADERS });
+  } catch (error: unknown) {
     if (isPersistenceUnavailableError(error)) {
       return NextResponse.json(
-        { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: error.message },
-        { status: 503 }
+        { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: (error as Error).message },
+        { status: 503, headers: NO_STORE_HEADERS }
       );
     }
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    const message = error instanceof Error ? error.message : 'Failed to load resale amenities';
+    return NextResponse.json({ success: false, error: message }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
 
 export async function POST(req: NextRequest, context: RouteContext) {
   try {
     await ensureSeedData();
-    const auth = await verifyStaffCapability(req, 'listing.manageAmenities');
-    const authManage = await verifyStaffCapability(req, 'MANAGE_RESALE');
-    if (!auth.authorized && !authManage.authorized) {
-      return NextResponse.json({ success: false, error: 'Unauthorized to manage amenities' }, { status: 403 });
+    const auth = await requireAnyCapability(req, [
+      'resale.manageAmenities',
+      'MANAGE_RESALE',
+    ]);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized to manage resale amenities' },
+        { status: auth.status || 401, headers: NO_STORE_HEADERS }
+      );
     }
 
     const { id } = await context.params;
-    const body = await req.json();
-
-    if (!body.amenityId) {
-      return NextResponse.json({ success: false, error: 'amenityId is required' }, { status: 400 });
-    }
-
-    await resaleListingService.associateAmenity(id, body.amenityId);
     const listing = await resaleListingService.getAdminListingById(id);
-    revalidateResalePaths({
-      id,
-      slug: listing?.slug,
-      projectSlug: listing?.project?.slug,
-      locationSlug: listing?.location?.slug ?? listing?.project?.location?.slug,
-    });
-    return NextResponse.json({ success: true, message: 'Amenity associated successfully' }, { status: 201 });
-  } catch (error: any) {
-    if (isPersistenceUnavailableError(error)) {
+    if (!listing) {
       return NextResponse.json(
-        { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: error.message },
-        { status: 503 }
+        { success: false, error: 'Resale listing not found' },
+        { status: 404, headers: NO_STORE_HEADERS }
       );
     }
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+
+    const body = await req.json().catch(() => null);
+    const normalized = normalizeAmenityBatchIds(body);
+    if (normalized.error) {
+      return NextResponse.json(
+        { success: false, error: normalized.error },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const batchResult = await resaleListingService.associateAmenitiesBatch(
+      id,
+      normalized.amenityIds
+    );
+
+    if (batchResult.failedCount > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Batch rejected: ${batchResult.failedCount} invalid master amenity ID(s).`,
+          ...batchResult,
+        },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const updatedAmenities = await resaleListingService.findAmenitiesByListingId(id);
+    revalidateResalePaths({
+      id,
+      slug: listing.slug,
+      projectSlug: listing.project?.slug,
+      locationSlug: listing.location?.slug ?? listing.project?.location?.slug,
+    });
+
+    return NextResponse.json(
+      {
+        success: true,
+        ...batchResult,
+        data: updatedAmenities,
+        message:
+          batchResult.skippedCount > 0
+            ? `Attached ${batchResult.attachedCount} amenity association(s); skipped ${batchResult.skippedCount} already attached.`
+            : `Attached ${batchResult.attachedCount} amenity association(s).`,
+      },
+      { status: 201, headers: NO_STORE_HEADERS }
+    );
+  } catch (error: unknown) {
+    if (isPersistenceUnavailableError(error)) {
+      return NextResponse.json(
+        { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: (error as Error).message },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+    const message = error instanceof Error ? error.message : 'Failed to associate amenities';
+    return NextResponse.json({ success: false, error: message }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
 
 export async function DELETE(req: NextRequest, context: RouteContext) {
   try {
     await ensureSeedData();
-    const auth = await verifyStaffCapability(req, 'listing.manageAmenities');
-    const authManage = await verifyStaffCapability(req, 'MANAGE_RESALE');
-    if (!auth.authorized && !authManage.authorized) {
-      return NextResponse.json({ success: false, error: 'Unauthorized to manage amenities' }, { status: 403 });
+    const auth = await requireAnyCapability(req, [
+      'resale.manageAmenities',
+      'MANAGE_RESALE',
+    ]);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Unauthorized to manage resale amenities' },
+        { status: auth.status || 401, headers: NO_STORE_HEADERS }
+      );
     }
 
     const { id } = await context.params;
+    const listing = await resaleListingService.getAdminListingById(id);
+    if (!listing) {
+      return NextResponse.json(
+        { success: false, error: 'Resale listing not found' },
+        { status: 404, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const { searchParams } = new URL(req.url);
     let amenityId = searchParams.get('amenityId');
 
     if (!amenityId) {
-      try {
-        const body = await req.json();
+      const body = await req.json().catch(() => null);
+      if (body && typeof body.amenityId === 'string') {
         amenityId = body.amenityId;
-      } catch (e) {
-        // no body
       }
     }
 
-    if (!amenityId) {
-      return NextResponse.json({ success: false, error: 'amenityId is required' }, { status: 400 });
-    }
-
-    await resaleListingService.removeAmenity(id, amenityId);
-    const listing = await resaleListingService.getAdminListingById(id);
-    revalidateResalePaths({
-      id,
-      slug: listing?.slug,
-      projectSlug: listing?.project?.slug,
-      locationSlug: listing?.location?.slug ?? listing?.project?.location?.slug,
-    });
-    return NextResponse.json({ success: true, message: 'Amenity disassociated successfully' });
-  } catch (error: any) {
-    if (isPersistenceUnavailableError(error)) {
+    if (!amenityId || !amenityId.trim()) {
       return NextResponse.json(
-        { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: error.message },
-        { status: 503 }
+        { success: false, error: 'amenityId is required' },
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+
+    await resaleListingService.removeAmenity(id, amenityId.trim());
+    const updatedAmenities = await resaleListingService.findAmenitiesByListingId(id);
+    revalidateResalePaths({
+      id,
+      slug: listing.slug,
+      projectSlug: listing.project?.slug,
+      locationSlug: listing.location?.slug ?? listing.project?.location?.slug,
+    });
+    return NextResponse.json(
+      {
+        success: true,
+        data: updatedAmenities,
+        message: 'Amenity disassociated successfully',
+      },
+      { headers: NO_STORE_HEADERS }
+    );
+  } catch (error: unknown) {
+    if (isPersistenceUnavailableError(error)) {
+      return NextResponse.json(
+        { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: (error as Error).message },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+    const message = error instanceof Error ? error.message : 'Failed to disassociate amenity';
+    return NextResponse.json({ success: false, error: message }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }

@@ -1,3 +1,9 @@
+import {
+  formatPossessionOrAvailability,
+  formatPublicFloorBandLabel,
+  formatPublicProjectStatusLabel,
+} from '@/src/domain/projects/formatters/publicPropertyFormatters';
+
 /**
  * Discovery formatters for Great Homes V2
  * Pure formatting utilities for Indian real estate display
@@ -34,7 +40,7 @@ export function formatFurnishing(furnishing?: string | null): string {
     case 'FULLY_FURNISHED':
       return 'Fully Furnished';
     case 'SEMI_FURNISHED':
-      return 'Semi Furnished';
+      return 'Semi-Furnished';
     case 'UNFURNISHED':
       return 'Unfurnished';
     default:
@@ -43,23 +49,7 @@ export function formatFurnishing(furnishing?: string | null): string {
 }
 
 export function formatFloorCategory(floor?: string | null): string | null {
-  if (!floor) return null;
-  switch (floor.toUpperCase()) {
-    case 'GROUND_FLOOR':
-      return 'Ground Floor';
-    case 'LOWER_FLOOR':
-    case 'LOW_FLOOR':
-      return 'Lower Floor';
-    case 'MID_FLOOR':
-      return 'Mid Floor';
-    case 'HIGH_FLOOR':
-    case 'HIGHER_FLOOR':
-      return 'Higher Floor';
-    case 'TOP_FLOOR':
-      return 'Top Floor';
-    default:
-      return floor.replace(/_/g, ' ');
-  }
+  return formatPublicFloorBandLabel(floor);
 }
 
 export function formatPropertyType(type?: string | null): string {
@@ -89,55 +79,11 @@ export function formatPropertyType(type?: string | null): string {
 }
 
 export function formatProjectStatus(status?: string | null): string {
-  if (!status) return 'Project';
-  switch (status.toUpperCase()) {
-    case 'UPCOMING':
-      return 'Upcoming';
-    case 'NEW_LAUNCH':
-      return 'New Launch';
-    case 'UNDER_CONSTRUCTION':
-      return 'Under Construction';
-    case 'READY_TO_MOVE':
-      return 'Ready to Move';
-    case 'COMPLETED':
-      return 'Completed';
-    case 'SOLD_OUT':
-      return 'Sold Out';
-    default:
-      return status.replace(/_/g, ' ');
-  }
+  return formatPublicProjectStatusLabel(status) || 'Project';
 }
 
-export function formatPossession(possession?: string | null, dateStr?: string | null): string {
-  if (!possession) return 'Ready to Move';
-  switch (possession.toUpperCase()) {
-    case 'READY':
-    case 'READY_TO_MOVE':
-      return 'Ready to Move';
-    case 'UNDER_CONSTRUCTION':
-      return 'Under Construction';
-    case 'OCCUPIED':
-      return 'Occupied';
-    case 'AVAILABLE_FROM_DATE': {
-      if (dateStr) {
-        const parsed = new Date(dateStr);
-        if (!isNaN(parsed.getTime())) {
-          return `From ${parsed.toLocaleDateString('en-IN', {
-            day: 'numeric',
-            month: 'short',
-            year: 'numeric',
-            timeZone: 'Asia/Kolkata',
-          })}`;
-        }
-      }
-      return 'Available from Date';
-    }
-    default:
-      return possession
-        .replace(/_/g, ' ')
-        .toLowerCase()
-        .replace(/\b\w/g, c => c.toUpperCase());
-  }
+export function formatPossession(possession?: string | null, dateStr?: string | null): string | null {
+  return formatPossessionOrAvailability(possession, dateStr);
 }
 
 export interface FormattedAreaDetails {

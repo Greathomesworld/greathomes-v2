@@ -31,12 +31,36 @@ function validBootstrapToken(supplied: unknown): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-function signedInResponse(staff: StaffUserRecord, requestId?: string) {
+function buildStaffCookieOptions(req: NextRequest, maxAge: number) {
+  const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  const host = (req.headers.get('x-forwarded-host') || req.headers.get('host') || '').toLowerCase();
+  const isHttps = forwardedProto === 'https' || req.nextUrl.protocol === 'https:';
+  const isCrossSiteIframePreview =
+    !isProductionDeployment() &&
+    isHttps &&
+    (host.endsWith('.run.app') ||
+      req.headers.get('sec-fetch-dest') === 'iframe' ||
+      req.headers.get('sec-fetch-site') === 'cross-site');
+
+  return {
+    httpOnly: true,
+    secure: isCrossSiteIframePreview || isHttps || process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge,
+    ...(maxAge === 0 ? { expires: new Date(0) } : {}),
+    sameSite: (isCrossSiteIframePreview ? 'none' : 'lax') as 'none' | 'lax',
+    ...(isCrossSiteIframePreview ? { partitioned: true } : {}),
+  };
+}
+
+function signedInResponse(req: NextRequest, staff: StaffUserRecord, requestId?: string) {
   const token = createStaffSessionToken(staff.id, staff.sessionVersion ?? 0);
-  const context = { ...buildStaffContext(staff.role), displayName: staff.name || buildStaffContext(staff.role).displayName };
+  const context = buildStaffContext(staff.role, staff.name, staff.id);
   const response = NextResponse.json({ success: true, authenticated: true, role: staff.role, context }, { headers: NO_STORE });
-  response.cookies.set(STAFF_SESSION_COOKIE, token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 8 * 60 * 60, sameSite: 'lax' });
-  for (const oldCookie of ['gh_staff_role', 'gh_staff_token']) response.cookies.set(oldCookie, '', { httpOnly: true, secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 0, expires: new Date(0), sameSite: 'lax' });
+  response.cookies.set(STAFF_SESSION_COOKIE, token, buildStaffCookieOptions(req, 8 * 60 * 60));
+  for (const oldCookie of ['gh_staff_role', 'gh_staff_token']) {
+    response.cookies.set(oldCookie, '', buildStaffCookieOptions(req, 0));
+  }
   return requestId ? withCorrelationHeaders(response, requestId) : response;
 }
 
@@ -45,7 +69,7 @@ export async function GET(req: NextRequest) {
   if (!auth.authorized || !auth.role || !auth.staff) {
     return NextResponse.json({ authenticated: false, error: auth.error || 'Unauthorized' }, { status: auth.statusCode || 401, headers: NO_STORE });
   }
-  const context = { ...buildStaffContext(auth.role), displayName: auth.staff.name || buildStaffContext(auth.role).displayName };
+  const context = buildStaffContext(auth.role, auth.staff.name, auth.staff.id);
   return NextResponse.json({ authenticated: true, context }, { headers: NO_STORE });
 }
 
@@ -309,6 +333,7 @@ export async function POST(req: NextRequest) {
       success: true,
     });
     return signedInResponse(
+      req,
       { id: staff.id, email: staff.email, name: staff.name, role: staff.role, enabled: staff.enabled, sessionVersion: staff.sessionVersion ?? 0 },
       requestId
     );
@@ -344,6 +369,8 @@ export async function DELETE(req: NextRequest) {
     revocationFailed = true;
   }
   const response = NextResponse.json({ success: !revocationFailed, authenticated: false, ...(revocationFailed ? { error: 'Local logout completed, but server-side session revocation could not be confirmed.' } : {}) }, { status: revocationFailed ? 503 : 200, headers: NO_STORE });
-  for (const name of [STAFF_SESSION_COOKIE, 'gh_staff_role', 'gh_staff_token']) response.cookies.set(name, '', { httpOnly: true, secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 0, expires: new Date(0), sameSite: 'lax' });
+  for (const name of [STAFF_SESSION_COOKIE, 'gh_staff_role', 'gh_staff_token']) {
+    response.cookies.set(name, '', buildStaffCookieOptions(req, 0));
+  }
   return response;
 }

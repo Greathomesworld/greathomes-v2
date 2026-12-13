@@ -1,14 +1,17 @@
 'use client';
 
 import React from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, MapPin, Pencil, ShieldCheck } from 'lucide-react';
 import {
   CANONICAL_ATTESTATION_VERSION,
   MAX_SUBMISSION_PHOTOS,
   MIN_SUBMISSION_PHOTOS,
   type PropertySubmissionPayload,
-  type SubmissionPropertyType,
 } from '@/src/domain/propertySubmission/validation';
+import {
+  formatCanonicalPropertyTypeLabel,
+  formatCanonicalTypologyLabel,
+} from '@/src/domain/properties/canonicalContract';
 import type { InternalWizardStepNumber } from '../wizardStepMapping';
 
 export interface ReviewStepActivityItem {
@@ -30,6 +33,7 @@ export interface ReviewSubmitStepProps {
   customerName?: string | null;
   canEdit: boolean;
   amenitiesCatalog: ReviewStepAmenityItem[];
+  inheritedProjectAmenities?: ReviewStepAmenityItem[];
   featuredPhoto: NonNullable<PropertySubmissionPayload['photos']>[number] | null;
   loadedActivityTimeline: ReviewStepActivityItem[];
   onJumpToStep: (step: InternalWizardStepNumber) => void;
@@ -46,17 +50,16 @@ function formatIndianCurrency(value?: number | null): string {
   return `₹${value.toLocaleString('en-IN')}`;
 }
 
-function formatPropertyTypeDisplay(propertyType: SubmissionPropertyType): string {
-  switch (propertyType) {
-    case 'APARTMENT':
-      return 'Apartment';
-    case 'INDEPENDENT_HOUSE':
-      return 'Independent House';
-    case 'PLOT':
-      return 'Residential Plot';
-    default:
-      return 'Property';
-  }
+function formatPropertyTypeDisplay(propertyType: string): string {
+  return formatCanonicalPropertyTypeLabel(propertyType);
+}
+
+function formatFurnishingStatusLabel(status?: string | null): string {
+  const normalized = String(status || '').trim().toUpperCase();
+  if (normalized === 'UNFURNISHED') return 'Unfurnished';
+  if (normalized === 'FULLY_FURNISHED' || normalized === 'FURNISHED') return 'Fully Furnished';
+  if (normalized === 'SEMI_FURNISHED') return 'Semi-Furnished';
+  return '—';
 }
 
 export const ReviewSubmitStep = React.memo(function ReviewSubmitStep({
@@ -64,249 +67,276 @@ export const ReviewSubmitStep = React.memo(function ReviewSubmitStep({
   customerName,
   canEdit,
   amenitiesCatalog,
+  inheritedProjectAmenities = [],
   featuredPhoto,
   loadedActivityTimeline,
   onJumpToStep,
 }: ReviewSubmitStepProps) {
+  const propertyLabel = formatPropertyTypeDisplay(wizardState.propertyType);
+  const bhkHeadline =
+    wizardState.propertyType === 'PLOT'
+      ? wizardState.details?.plotArea
+        ? `${wizardState.details.plotArea} sq. ft. Plot`
+        : 'Residential Plot'
+      : wizardState.details?.typology === 'STUDIO'
+        ? 'Studio'
+        : wizardState.details?.bedroomCount
+          ? `${wizardState.details.bedroomCount} BHK`
+          : null;
+
+  const spotlightHeadline = bhkHeadline ? `${propertyLabel} · ${bhkHeadline}` : propertyLabel;
+  const localityDisplay = `${wizardState.location?.locality || 'Kolkata'}, ${
+    wizardState.location?.city || 'Kolkata'
+  }`;
+
+  const consentConfirmed =
+    (wizardState.listingSource === 'OWNER' &&
+      wizardState.consent?.ownerDeclarationAccepted) ||
+    (wizardState.listingSource === 'PARTNER' &&
+      wizardState.consent?.partnerAttestationAccepted);
+
   return (
-    <div className="mt-6 space-y-6">
-      {/* Read-Only Overview: Listing Basics (carried from Page 1 & account) */}
-      <div className="rounded-xl border border-[#E5E0D8] bg-[#FAFAF8] p-5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-display text-sm font-bold text-[#111111]">Listing Overview</h3>
-          <span className="text-xs text-[#6E6A65] font-body">Account-verified selection</span>
+    <div className="mt-5 space-y-5">
+      {/* Top Spotlight Header Card matching Reference Bottom #5 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#ECE4D8] bg-[#FCFAF7] p-3.5 sm:p-4">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <img
+            src={featuredPhoto?.url || '/assets/aistudio/kolkata_apartment_preview.jpg'}
+            alt={featuredPhoto?.caption || spotlightHeadline}
+            referrerPolicy="no-referrer"
+            className="h-14 w-20 rounded-lg object-cover border border-[#E6E0D7] shrink-0"
+          />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="truncate font-display text-sm sm:text-base font-bold text-[#1A1918]">
+                {spotlightHeadline}
+              </p>
+              <span className="rounded-full bg-[#FFF0EB] px-2.5 py-0.5 text-[11px] font-semibold text-[#C84B31] font-display">
+                {wizardState.listingType === 'RENTAL' ? 'Rent' : 'Sell'}
+              </span>
+            </div>
+            <p className="mt-0.5 flex items-center gap-1 text-xs text-[#6E6A65] font-body truncate">
+              <MapPin className="h-3.5 w-3.5 text-[#E85D3F] shrink-0" aria-hidden="true" />
+              <span className="truncate">{localityDisplay}</span>
+            </p>
+          </div>
         </div>
-        <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs sm:text-sm font-body">
-          <div>
-            <dt className="text-[#6E6A65]">Listing Purpose</dt>
-            <dd className="mt-0.5 font-semibold text-[#111111]">
-              {wizardState.listingType === 'RENTAL' ? 'Rent' : 'Sell'} ({wizardState.listingType})
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[#6E6A65]">Property Type</dt>
-            <dd className="mt-0.5 font-semibold text-[#111111]">
-              {formatPropertyTypeDisplay(wizardState.propertyType)}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[#6E6A65]">Submission Source</dt>
-            <dd className="mt-0.5 font-semibold text-[#111111]">
-              {wizardState.listingSource === 'PARTNER'
-                ? 'Approved Listing Partner'
-                : 'Property Owner'}
-            </dd>
-          </div>
-        </dl>
+
+        <span className="rounded-lg border border-[#E6E0D7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#5C554B] font-display">
+          {wizardState.listingSource === 'PARTNER'
+            ? 'Approved Listing Partner'
+            : 'Property Owner'}
+        </span>
       </div>
 
-      {/* Summary Card 1: Location & Project */}
-      <div className="rounded-xl border border-[#E5E0D8] bg-[#FAFAF8] p-5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-display text-sm font-bold text-[#111111]">
-            01. Location &amp; Project
-          </h3>
-          {canEdit && (
-            <button
-              type="button"
-              onClick={() => onJumpToStep(2)}
-              className="min-h-[36px] text-xs font-semibold text-[#E85D3F] hover:underline font-display cursor-pointer"
-            >
-              Edit Step 1
-            </button>
-          )}
+      {/* Main Clean Divider Summary Card matching Reference Bottom #5 */}
+      <div className="rounded-xl border border-[#E6E0D7] bg-white divide-y divide-[#EEEAE2]">
+        {/* Key Price & Area Facts */}
+        <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm font-body">
+          <span className="text-[#6E6A65]">
+            {wizardState.listingType === 'RESALE' ? 'Price' : 'Monthly Rent'}
+          </span>
+          <span className="font-display font-bold text-[#E85D3F] tabular-nums">
+            {wizardState.listingType === 'RESALE'
+              ? formatIndianCurrency(wizardState.details?.askingPrice)
+              : `${formatIndianCurrency(wizardState.details?.monthlyRent)} / month`}
+          </span>
         </div>
-        <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs sm:text-sm font-body">
-          <div>
-            <dt className="text-[#6E6A65]">City &amp; Locality</dt>
-            <dd className="mt-0.5 font-semibold text-[#111111]">
-              {wizardState.location?.locality || '—'}, {wizardState.location?.city || 'Kolkata'}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[#6E6A65]">Mapped Project / Building</dt>
-            <dd className="mt-0.5 font-semibold text-[#111111]">
-              {wizardState.location?.projectName || 'Standalone Residential Property'}
-            </dd>
-          </div>
-          <div className="sm:col-span-2">
-            <dt className="text-[#6E6A65]">Verification Address</dt>
-            <dd className="mt-0.5 font-medium text-[#111111]">
-              {wizardState.location?.address || '—'}
-            </dd>
-          </div>
-        </dl>
-      </div>
 
-      {/* Summary Card 2: Details & Pricing */}
-      <div className="rounded-xl border border-[#E5E0D8] bg-[#FAFAF8] p-5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-display text-sm font-bold text-[#111111]">
-            02. Details &amp; Pricing
-          </h3>
-          {canEdit && (
-            <button
-              type="button"
-              onClick={() => onJumpToStep(3)}
-              className="min-h-[36px] text-xs font-semibold text-[#E85D3F] hover:underline font-display cursor-pointer"
-            >
-              Edit Step 2
-            </button>
-          )}
+        <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm font-body">
+          <span className="text-[#6E6A65]">
+            {wizardState.propertyType === 'PLOT' ? 'Plot Area' : 'Carpet Area'}
+          </span>
+          <span className="font-semibold text-[#1A1918] tabular-nums">
+            {wizardState.propertyType === 'PLOT'
+              ? wizardState.details?.plotArea
+                ? `${wizardState.details.plotArea} sq. ft.`
+                : '—'
+              : wizardState.details?.carpetArea
+                ? `${wizardState.details.carpetArea} sq. ft.`
+                : '—'}
+          </span>
         </div>
-        <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs sm:text-sm font-body tabular-nums">
-          {wizardState.propertyType !== 'PLOT' ? (
-            <>
-              <div>
-                <dt className="text-[#6E6A65]">Configuration</dt>
-                <dd className="mt-0.5 font-semibold text-[#111111]">
-                  {wizardState.details?.bedroomCount} BHK · {wizardState.details?.bathroomCount}{' '}
-                  Bath
-                  {typeof wizardState.details?.balconies === 'number'
-                    ? ` · ${wizardState.details.balconies} Balc`
-                    : ''}
-                </dd>
+
+        {wizardState.propertyType !== 'PLOT' && (
+          <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm font-body">
+            <span className="text-[#6E6A65]">Configuration &amp; Parking</span>
+            <span className="font-semibold text-[#1A1918] text-right tabular-nums">
+              {wizardState.details?.typology === 'STUDIO'
+                ? 'Studio'
+                : wizardState.details?.bedroomCount
+                  ? `${wizardState.details.bedroomCount} BHK`
+                  : '—'}
+              {wizardState.details?.typology && wizardState.details.typology !== 'STUDIO'
+                ? ` · ${formatCanonicalTypologyLabel(wizardState.details.typology)}`
+                : ''}
+              {wizardState.details?.bathroomCount
+                ? ` · ${wizardState.details.bathroomCount} Bath`
+                : ''}
+              {typeof wizardState.details?.balconies === 'number'
+                ? ` · ${wizardState.details.balconies} Balc`
+                : ''}
+              {typeof wizardState.details?.coveredParking === 'number' ||
+              typeof wizardState.details?.openParking === 'number'
+                ? ` · ${wizardState.details?.coveredParking ?? 0} Cov / ${
+                    wizardState.details?.openParking ?? 0
+                  } Open`
+                : ''}
+            </span>
+          </div>
+        )}
+
+        {wizardState.propertyType !== 'PLOT' && (
+          <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm font-body">
+            <span className="text-[#6E6A65]">Furnishing</span>
+            <span className="font-semibold text-[#1A1918] text-right tabular-nums">
+              {formatFurnishingStatusLabel(wizardState.details?.furnishing)}
+              {wizardState.details?.furnishing !== 'UNFURNISHED' &&
+              Array.isArray(wizardState.details?.furnishings) &&
+              wizardState.details.furnishings.length > 0
+                ? ` (${wizardState.details.furnishings.length} items)`
+                : ''}
+            </span>
+          </div>
+        )}
+
+        {wizardState.propertyType !== 'PLOT' &&
+          wizardState.details?.furnishing !== 'UNFURNISHED' &&
+          Array.isArray(wizardState.details?.furnishings) &&
+          wizardState.details.furnishings.length > 0 && (
+            <div className="px-4 py-3 text-xs sm:text-sm font-body">
+              <div className="text-[#6E6A65]">
+                In-Unit Furnishing Inventory ({wizardState.details.furnishings.length})
               </div>
-              <div>
-                <dt className="text-[#6E6A65]">Areas (sq. ft.)</dt>
-                <dd className="mt-0.5 font-semibold text-[#111111]">
-                  {wizardState.details?.carpetArea
-                    ? `Carpet ${wizardState.details.carpetArea}`
-                    : 'Carpet —'}
-                  {wizardState.details?.builtUpArea
-                    ? ` · Built-up ${wizardState.details.builtUpArea}`
-                    : ''}
-                  {wizardState.details?.superBuiltUpArea
-                    ? ` · Super ${wizardState.details.superBuiltUpArea}`
-                    : ''}
-                </dd>
+              <div className="mt-1 font-medium text-[#1A1918]">
+                {wizardState.details.furnishings
+                  .map((item) => {
+                    const label = item.name || item.slug || 'Furnishing item';
+                    const qty = item.quantity && item.quantity > 1 ? ` × ${item.quantity}` : '';
+                    const spec = item.specification ? ` (${item.specification})` : '';
+                    return `${label}${qty}${spec}`;
+                  })
+                  .join(', ')}
               </div>
-              <div>
-                <dt className="text-[#6E6A65]">Parking &amp; Building Age</dt>
-                <dd className="mt-0.5 font-semibold text-[#111111]">
-                  {typeof wizardState.details?.coveredParking === 'number' ||
-                  typeof wizardState.details?.openParking === 'number'
-                    ? `${wizardState.details?.coveredParking ?? 0} Covered · ${
-                        wizardState.details?.openParking ?? 0
-                      } Open`
-                    : 'Parking —'}
-                  {typeof wizardState.details?.propertyAgeYears === 'number'
-                    ? ` · ${wizardState.details.propertyAgeYears} yr${
-                        wizardState.details.propertyAgeYears === 1 ? '' : 's'
-                      } old`
-                    : ''}
-                </dd>
-              </div>
-            </>
-          ) : (
-            <div>
-              <dt className="text-[#6E6A65]">Plot Area</dt>
-              <dd className="mt-0.5 font-semibold text-[#111111]">
-                {wizardState.details?.plotArea ? `${wizardState.details.plotArea} sq. ft.` : '—'}
-              </dd>
             </div>
           )}
 
-          <div>
-            <dt className="text-[#6E6A65]">
-              {wizardState.listingType === 'RESALE' ? 'Asking Price' : 'Monthly Rent'}
-            </dt>
-            <dd className="mt-0.5 font-semibold text-[#E85D3F]">
-              {wizardState.listingType === 'RESALE'
-                ? formatIndianCurrency(wizardState.details?.askingPrice)
-                : `${formatIndianCurrency(wizardState.details?.monthlyRent)} / month`}
-            </dd>
+        {wizardState.listingType === 'RESALE' && wizardState.details?.possessionDate && (
+          <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm font-body">
+            <span className="text-[#6E6A65]">Possession Date</span>
+            <span className="font-semibold text-[#1A1918] tabular-nums">
+              {wizardState.details.possessionDate}
+            </span>
           </div>
+        )}
 
-          {wizardState.listingType === 'RESALE' && wizardState.details?.possessionDate && (
-            <div>
-              <dt className="text-[#6E6A65]">Possession Date</dt>
-              <dd className="mt-0.5 font-semibold text-[#111111]">
-                {wizardState.details.possessionDate}
-              </dd>
+        {wizardState.listingType === 'RENTAL' &&
+          (wizardState.details?.leaseDuration ||
+            wizardState.details?.noticePeriod ||
+            wizardState.details?.availabilityDate) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs sm:text-sm font-body">
+              <span className="text-[#6E6A65]">Lease Terms &amp; Availability</span>
+              <span className="font-semibold text-[#1A1918] text-right">
+                {[
+                  wizardState.details?.leaseDuration
+                    ? `Lease: ${wizardState.details.leaseDuration}`
+                    : null,
+                  wizardState.details?.noticePeriod
+                    ? `Notice: ${wizardState.details.noticePeriod}`
+                    : null,
+                  wizardState.details?.availabilityDate
+                    ? `Available: ${wizardState.details.availabilityDate}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
             </div>
           )}
 
-          {wizardState.listingType === 'RENTAL' &&
-            (wizardState.details?.leaseDuration ||
-              wizardState.details?.noticePeriod ||
-              wizardState.details?.availabilityDate) && (
-              <div className="sm:col-span-2">
-                <dt className="text-[#6E6A65]">Lease Terms &amp; Availability</dt>
-                <dd className="mt-0.5 font-semibold text-[#111111]">
-                  {[
-                    wizardState.details?.leaseDuration
-                      ? `Lease: ${wizardState.details.leaseDuration}`
-                      : null,
-                    wizardState.details?.noticePeriod
-                      ? `Notice: ${wizardState.details.noticePeriod}`
-                      : null,
-                    wizardState.details?.availabilityDate
-                      ? `Available: ${wizardState.details.availabilityDate}`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </dd>
+        {/* Strict Project-Inherited vs Standalone Amenities Branch */}
+        {wizardState.location?.projectId && inheritedProjectAmenities.length > 0 && (
+          <div className="px-4 py-3 text-xs sm:text-sm font-body">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#6E6A65]">
+                Project Amenities (Inherited from {wizardState.location?.projectName || 'Project'})
+              </span>
+              <span className="font-semibold text-[#1A1918] tabular-nums">
+                {inheritedProjectAmenities.length} included
+              </span>
+            </div>
+            <p className="mt-1 text-xs font-medium text-[#1A1918]">
+              {inheritedProjectAmenities.map((a) => a.name).join(', ')}
+            </p>
+          </div>
+        )}
+
+        {!wizardState.location?.projectId &&
+          Array.isArray(wizardState.details?.amenities) &&
+          wizardState.details.amenities.length > 0 && (
+            <div className="px-4 py-3 text-xs sm:text-sm font-body">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#6E6A65]">
+                  Selected Amenities ({wizardState.details.amenities.length})
+                </span>
+                <span className="font-semibold text-[#1A1918] tabular-nums">
+                  {wizardState.details.amenities.length} selected
+                </span>
               </div>
+              <p className="mt-1 text-xs font-medium text-[#1A1918]">
+                {wizardState.details.amenities
+                  .map((slug) => amenitiesCatalog.find((a) => a.slug === slug)?.name || slug)
+                  .join(', ')}
+              </p>
+            </div>
+          )}
+
+        {/* Location & Address Row */}
+        <div className="px-4 py-3 text-xs sm:text-sm font-body">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#6E6A65]">Location &amp; Project</span>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => onJumpToStep(2)}
+                className="text-xs font-semibold text-[#E85D3F] hover:underline font-display cursor-pointer"
+              >
+                Edit Step 1
+              </button>
             )}
-
-          {Array.isArray(wizardState.details?.amenities) &&
-            wizardState.details.amenities.length > 0 && (
-              <div className="sm:col-span-3">
-                <dt className="text-[#6E6A65]">Selected Amenities</dt>
-                <dd className="mt-0.5 font-medium text-[#111111]">
-                  {wizardState.details.amenities
-                    .map((slug) => amenitiesCatalog.find((a) => a.slug === slug)?.name || slug)
-                    .join(', ')}
-                </dd>
-              </div>
-            )}
-        </dl>
-      </div>
-
-      {/* Summary Card 3: Property Photographs */}
-      <div className="rounded-xl border border-[#E5E0D8] bg-[#FAFAF8] p-5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-display text-sm font-bold text-[#111111] tabular-nums">
-            03. Property Photographs ({wizardState.photos?.length || 0} of {MAX_SUBMISSION_PHOTOS}{' '}
-            Uploaded)
-          </h3>
-          {canEdit && (
-            <button
-              type="button"
-              onClick={() => onJumpToStep(4)}
-              className="min-h-[36px] text-xs font-semibold text-[#E85D3F] hover:underline font-display cursor-pointer"
-            >
-              Edit Step 3
-            </button>
-          )}
+          </div>
+          <p className="mt-1 font-semibold text-[#1A1918]">
+            {wizardState.location?.projectName || 'Standalone Residential Property'} ·{' '}
+            {localityDisplay}
+          </p>
+          <p className="mt-0.5 text-xs text-[#555555]">
+            Address: {wizardState.location?.address || '—'}
+          </p>
         </div>
-        {featuredPhoto ? (
-          <div className="mt-3 space-y-3">
-            <div className="flex items-center gap-4">
-              <img
-                src={featuredPhoto.url}
-                alt={featuredPhoto.caption || 'Featured cover'}
-                referrerPolicy="no-referrer"
-                className="h-16 w-24 rounded-lg object-cover border border-[#D9D5D0]"
-              />
-              <div className="text-xs font-body">
-                <p className="font-semibold text-[#111111]">
-                  Featured Cover: {featuredPhoto.caption || featuredPhoto.category}
-                </p>
-                <p className="mt-0.5 text-[#6E6A65] tabular-nums">
-                  {wizardState.photos.length} watermarked photograph(s) ordered for moderation
-                  review
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
+
+        {/* Photographs Row */}
+        <div className="px-4 py-3 text-xs sm:text-sm font-body">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#6E6A65]">
+              Photos ({wizardState.photos?.length || 0} of {MAX_SUBMISSION_PHOTOS} uploaded)
+            </span>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => onJumpToStep(4)}
+                className="text-xs font-semibold text-[#E85D3F] hover:underline font-display cursor-pointer"
+              >
+                Edit Step 3
+              </button>
+            )}
+          </div>
+          {featuredPhoto ? (
+            <div className="mt-2.5 flex flex-wrap gap-2">
               {wizardState.photos.map((photo, idx) => (
                 <div
                   key={photo.id}
                   className={`relative h-12 w-16 overflow-hidden rounded-lg border ${
-                    photo.isFeatured ? 'border-[#E85D3F]' : 'border-[#D9D5D0]'
+                    photo.isFeatured ? 'border-[#E85D3F] ring-1 ring-[#E85D3F]/30' : 'border-[#DDD7CF]'
                   }`}
                 >
                   <img
@@ -321,76 +351,87 @@ export const ReviewSubmitStep = React.memo(function ReviewSubmitStep({
                 </div>
               ))}
             </div>
-          </div>
-        ) : (
-          <p className="mt-2 text-xs text-[#E85D3F] font-body">
-            Minimum {MIN_SUBMISSION_PHOTOS} photographs are required before submission.
-          </p>
-        )}
-      </div>
-
-      {/* Summary Card 4: Authority & Consent */}
-      <div className="rounded-xl border border-[#E5E0D8] bg-[#FAFAF8] p-5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-display text-sm font-bold text-[#111111]">
-            04.{' '}
-            {wizardState.listingSource === 'OWNER'
-              ? 'Owner Authority Declaration'
-              : 'Partner Consent Attestation'}
-          </h3>
-          {canEdit && (
-            <button
-              type="button"
-              onClick={() => onJumpToStep(5)}
-              className="min-h-[36px] text-xs font-semibold text-[#E85D3F] hover:underline font-display cursor-pointer"
-            >
-              Edit Step 4
-            </button>
+          ) : (
+            <p className="mt-1 text-xs text-[#E85D3F] font-body">
+              Minimum {MIN_SUBMISSION_PHOTOS} photographs are required before submission.
+            </p>
           )}
         </div>
-        <p className="mt-2 text-xs sm:text-sm text-[#333333] font-body">
-          {(wizardState.listingSource === 'OWNER' &&
-            wizardState.consent?.ownerDeclarationAccepted) ||
-          (wizardState.listingSource === 'PARTNER' &&
-            wizardState.consent?.partnerAttestationAccepted) ? (
-            <span className="inline-flex items-center gap-1.5 text-[#218C5A] font-medium">
-              <CheckCircle2 className="h-4 w-4" />
-              Confirmed by {customerName} (Version {CANONICAL_ATTESTATION_VERSION})
+
+        {/* Authority & Consent Row */}
+        <div className="px-4 py-3 text-xs sm:text-sm font-body">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#6E6A65]">
+              {wizardState.listingSource === 'OWNER'
+                ? 'Owner Authority Declaration'
+                : 'Partner Consent Attestation'}
             </span>
-          ) : (
-            <span className="text-[#E85D3F] font-medium">
-              Declaration confirmation required in Step 4.
-            </span>
-          )}
-        </p>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => onJumpToStep(5)}
+                className="text-xs font-semibold text-[#E85D3F] hover:underline font-display cursor-pointer"
+              >
+                Edit Step 4
+              </button>
+            )}
+          </div>
+          <p className="mt-1">
+            {consentConfirmed ? (
+              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-[#218C5A] font-medium">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                Confirmed by {customerName} (Version {CANONICAL_ATTESTATION_VERSION})
+              </span>
+            ) : (
+              <span className="text-xs sm:text-sm text-[#E85D3F] font-medium">
+                Declaration confirmation required in Step 4.
+              </span>
+            )}
+          </p>
+        </div>
       </div>
 
+      {/* Edit Details CTA Button matching Reference Bottom #5 */}
+      {canEdit && (
+        <button
+          type="button"
+          onClick={() => onJumpToStep(3)}
+          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#DDD7CF] bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#1A1918] hover:bg-[#FAF7F2] font-display transition cursor-pointer"
+        >
+          <Pencil className="h-3.5 w-3.5 text-[#555555]" aria-hidden="true" />
+          <span>Edit Details</span>
+        </button>
+      )}
+
       {/* Verification & Publication Governance Notice */}
-      <div className="rounded-xl border border-[#E5E0D8] bg-white p-4 text-xs text-[#555555] font-body">
-        <p className="font-display font-bold text-[#111111]">
-          Verification &amp; Publication Governance
-        </p>
-        <p className="mt-1 leading-relaxed">
-          Submitting this property places it in the Great Homes verification queue (Status:{' '}
-          <span className="font-semibold text-[#111111]">SUBMITTED</span>). It will not become
-          publicly visible until our property moderation team verifies and publishes the listing.
-        </p>
+      <div className="flex items-start gap-3 rounded-xl border border-[#ECE4D8] bg-[#FCF8F3] p-4 text-xs text-[#5C554B] font-body">
+        <ShieldCheck className="mt-0.5 h-4.5 w-4.5 shrink-0 text-[#E85D3F]" aria-hidden="true" />
+        <div>
+          <p className="font-display font-bold text-[#1A1918]">
+            Verification &amp; Publication Governance
+          </p>
+          <p className="mt-0.5 leading-relaxed">
+            Submitting this property places it in the Great Homes verification queue (Status:{' '}
+            <span className="font-semibold text-[#1A1918]">SUBMITTED</span>). It will not become
+            publicly visible until our property moderation team verifies and publishes the listing.
+          </p>
+        </div>
       </div>
 
       {/* Submission Activity & Verification History */}
       {loadedActivityTimeline.length > 0 && (
-        <div className="rounded-xl border border-[#E5E0D8] bg-[#FAFAF8] p-5">
-          <h3 className="font-display text-sm font-bold text-[#111111]">
+        <div className="rounded-xl border border-[#E6E0D7] bg-[#FCFAF7] p-4 sm:p-5">
+          <h3 className="font-display text-sm font-bold text-[#1A1918]">
             Submission Activity &amp; Verification History
           </h3>
           <ol className="mt-3 space-y-2.5">
             {loadedActivityTimeline.map((act) => (
               <li
                 key={act.id}
-                className="rounded-lg border border-[#E5E0D8] bg-white p-3 text-xs"
+                className="rounded-lg border border-[#E6E0D7] bg-white p-3 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-display font-bold text-[#111111]">{act.label}</span>
+                  <span className="font-display font-bold text-[#1A1918]">{act.label}</span>
                   <span className="text-[#6E6A65] font-body tabular-nums">
                     {new Date(act.timestamp).toLocaleString('en-IN', {
                       day: 'numeric',

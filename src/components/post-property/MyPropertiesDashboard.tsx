@@ -24,12 +24,14 @@ import {
   ShieldCheck,
   Lock,
   ExternalLink,
+  Trash2,
 } from 'lucide-react';
 import { useCustomerAuth } from '@/src/components/customer/CustomerAuthContext';
 import type {
   CustomerSubmissionSummary,
   SubmissionActivityItem,
 } from '@/src/domain/propertySubmission/repository';
+import { formatCanonicalPropertyTypeLabel } from '@/src/domain/properties/canonicalContract';
 
 type StatusTabKey =
   | 'ALL'
@@ -113,16 +115,8 @@ function formatDateTimeDisplay(iso: string | null | undefined): string {
 }
 
 function formatPropertyTypeName(type: string | null): string {
-  switch (type) {
-    case 'APARTMENT':
-      return 'Apartment';
-    case 'INDEPENDENT_HOUSE':
-      return 'Independent House';
-    case 'PLOT':
-      return 'Residential Plot';
-    default:
-      return 'Property Category Unspecified';
-  }
+  if (!type) return 'Property Category Unspecified';
+  return formatCanonicalPropertyTypeLabel(type);
 }
 
 function getStatusAccentClass(status: string): string {
@@ -185,6 +179,9 @@ export function MyPropertiesDashboard() {
   const [loadingTimelineIds, setLoadingTimelineIds] = useState<Record<string, boolean>>({});
   const [confirmWithdrawId, setConfirmWithdrawId] = useState<string | null>(null);
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
+  const [confirmDeleteDraftItem, setConfirmDeleteDraftItem] =
+    useState<CustomerSubmissionSummary | null>(null);
+  const [deletingDraftId, setDeletingDraftId] = useState<string | null>(null);
   const [changeRequestDraft, setChangeRequestDraft] = useState<{
     submissionId: string;
     requestType: 'CORRECTION' | 'REMOVAL';
@@ -341,6 +338,46 @@ export function MyPropertiesDashboard() {
       });
     } finally {
       setWithdrawingId(null);
+    }
+  };
+
+  const handleDeleteDraftConfirmed = async (submissionId: string) => {
+    if (deletingDraftId) return;
+    setDeletingDraftId(submissionId);
+    setActionBanner(null);
+
+    try {
+      const res = await fetch(`/api/customer/submissions/${encodeURIComponent(submissionId)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data.success) {
+        setActionBanner({
+          type: 'error',
+          message:
+            data.error ||
+            'Could not delete this draft. It may have already been submitted or updated — please refresh and try again.',
+        });
+        setConfirmDeleteDraftItem(null);
+        await fetchSubmissions(activeTab, page);
+        return;
+      }
+
+      setActionBanner({
+        type: 'success',
+        message: data.message || 'Draft permanently deleted.',
+      });
+      setConfirmDeleteDraftItem(null);
+      await fetchSubmissions(activeTab, page);
+    } catch {
+      setActionBanner({
+        type: 'error',
+        message: 'Network error while deleting draft. Please try again.',
+      });
+    } finally {
+      setDeletingDraftId(null);
     }
   };
 
@@ -636,6 +673,11 @@ export function MyPropertiesDashboard() {
               const isTimelineOpen = Boolean(expandedTimelineIds[item.id]);
               const isConfirmingWithdraw = confirmWithdrawId === item.id;
               const isWithdrawing = withdrawingId === item.id;
+              const isDeletingThisDraft = deletingDraftId === item.id;
+              const isListingPubliclyLive =
+                item.submissionStatus === 'PUBLISHED' &&
+                (!item.linkedListingStatus ||
+                  item.linkedListingStatus.lifecycleStatus === 'PUBLISHED');
 
               const renderPhotoMediaBlock = (isMobileSlot: boolean) => (
                 <div className={isMobileSlot ? 'mt-3.5 lg:hidden' : 'hidden lg:block lg:col-span-4'}>
@@ -849,7 +891,7 @@ export function MyPropertiesDashboard() {
                               </Link>
                             )}
 
-                            {item.submissionStatus === 'PUBLISHED' &&
+                            {isListingPubliclyLive &&
                               item.listingType !== 'RENTAL' &&
                               (item.publishedListingSlug || item.resaleListingId) && (
                                 <Link
@@ -863,7 +905,7 @@ export function MyPropertiesDashboard() {
                                 </Link>
                               )}
 
-                            {item.submissionStatus === 'PUBLISHED' &&
+                            {isListingPubliclyLive &&
                               item.listingType === 'RENTAL' &&
                               (item.publishedListingSlug || item.rentalListingId) && (
                                 <Link
@@ -923,6 +965,26 @@ export function MyPropertiesDashboard() {
                                   <span>Request Removal</span>
                                 </button>
                               )}
+
+                              {item.permissions.canDeleteDraft &&
+                                item.submissionStatus === 'DRAFT' && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(deletingDraftId)}
+                                    onClick={() => {
+                                      setConfirmWithdrawId(null);
+                                      setConfirmDeleteDraftItem(item);
+                                    }}
+                                    className="inline-flex min-h-[42px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-[#E5E0D8] bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#B43822] transition hover:border-[#C84B31] hover:bg-[#FFF5F2] disabled:opacity-50 font-display cursor-pointer whitespace-nowrap"
+                                  >
+                                    {isDeletingThisDraft ? (
+                                      <Loader2 className="h-4 w-4 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="h-4 w-4" />
+                                    )}
+                                    <span>Delete Draft</span>
+                                  </button>
+                                )}
 
                               {item.permissions.canWithdraw && !isConfirmingWithdraw && (
                                 <button
@@ -1196,6 +1258,69 @@ export function MyPropertiesDashboard() {
           </div>
         )}
       </div>
+
+      {/* Permanent Delete Draft Confirmation Dialog */}
+      {confirmDeleteDraftItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-draft-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#E5E0D8] bg-white p-6 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FFF1EE] text-[#C84B31]">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2
+                  id="delete-draft-dialog-title"
+                  className="font-display text-lg font-bold text-[#111111]"
+                >
+                  Permanently Delete Draft?
+                </h2>
+                <p className="mt-1 text-xs font-mono text-[#6E6A65]">
+                  {confirmDeleteDraftItem.referenceId} · {confirmDeleteDraftItem.title}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-[#F3D1C9] bg-[#FFF8F6] p-3.5 text-xs sm:text-sm text-[#4A4743] font-body leading-relaxed">
+              This action is <strong className="font-semibold text-[#111111]">permanent and cannot be undone</strong>.
+              Your saved draft details and draft-only photographs will be permanently removed and cannot be recovered.
+            </div>
+
+            <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={Boolean(deletingDraftId)}
+                onClick={() => setConfirmDeleteDraftItem(null)}
+                className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-[#D9D5D0] bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-[#111111] hover:bg-[#F5F3F0] disabled:opacity-50 font-display cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingDraftId)}
+                onClick={() => handleDeleteDraftConfirmed(confirmDeleteDraftItem.id)}
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#C84B31] px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#AD3D25] disabled:opacity-60 font-display cursor-pointer"
+              >
+                {deletingDraftId === confirmDeleteDraftItem.id ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Deleting Draft...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-4 w-4" />
+                    <span>Delete Draft Permanently</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

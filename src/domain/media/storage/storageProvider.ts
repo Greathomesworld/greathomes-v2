@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { Readable } from 'node:stream';
 import {
   S3Client,
   PutObjectCommand,
@@ -24,6 +25,12 @@ export interface StoragePutResult {
   sizeBytes: number;
 }
 
+export interface StorageReadStreamResult {
+  stream: ReadableStream<Uint8Array>;
+  contentLength?: number;
+  contentType?: string;
+}
+
 export interface StorageProvider {
   readonly name: 'local' | 's3';
   put(key: string, buffer: Buffer, options: StoragePutOptions): Promise<StoragePutResult>;
@@ -32,6 +39,7 @@ export interface StorageProvider {
   delete(key: string): Promise<boolean>;
   exists(key: string): Promise<boolean>;
   read(key: string): Promise<Buffer | null>;
+  readStream?(key: string): Promise<StorageReadStreamResult | null>;
   getPublicUrl(key: string): string;
   getSignedUrl(key: string, expiresInSeconds?: number): Promise<string>;
 }
@@ -121,6 +129,24 @@ export class LocalStorageProvider implements StorageProvider {
         return await fs.promises.readFile(filePath);
       }
       return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async readStream(key: string): Promise<StorageReadStreamResult | null> {
+    try {
+      const filePath = this.resolveSafePath(key);
+      const stat = await fs.promises.stat(filePath);
+      if (!stat.isFile()) {
+        return null;
+      }
+      const nodeStream = fs.createReadStream(filePath);
+      const webStream = Readable.toWeb(nodeStream) as unknown as ReadableStream<Uint8Array>;
+      return {
+        stream: webStream,
+        contentLength: stat.size,
+      };
     } catch {
       return null;
     }
@@ -290,6 +316,42 @@ export class S3StorageProvider implements StorageProvider {
       if (!res.Body) return null;
       const bytes = await res.Body.transformToByteArray();
       return Buffer.from(bytes);
+    } catch {
+      return null;
+    }
+  }
+
+  async readStream(key: string): Promise<StorageReadStreamResult | null> {
+    try {
+      const normalizedKey = this.validateStorageKey(key);
+      const res = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: normalizedKey,
+        })
+      );
+      if (!res.Body) return null;
+
+      let webStream: ReadableStream<Uint8Array>;
+      if (typeof (res.Body as { transformToWebStream?: () => unknown }).transformToWebStream === 'function') {
+        webStream = (res.Body as { transformToWebStream: () => ReadableStream<Uint8Array> }).transformToWebStream();
+      } else if (res.Body instanceof Readable) {
+        webStream = Readable.toWeb(res.Body) as unknown as ReadableStream<Uint8Array>;
+      } else {
+        const bytes = await res.Body.transformToByteArray();
+        webStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(bytes));
+            controller.close();
+          },
+        });
+      }
+
+      return {
+        stream: webStream,
+        contentLength: typeof res.ContentLength === 'number' ? res.ContentLength : undefined,
+        contentType: res.ContentType,
+      };
     } catch {
       return null;
     }

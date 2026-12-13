@@ -319,16 +319,16 @@ export function AccountEligibilityPanel({
     return (
       <section
         aria-label="Checking account eligibility"
-        className="rounded-2xl border border-[#E5E0D8] bg-white p-6 shadow-2xs"
+        className="rounded-2xl border border-[#E6E0D7] bg-white p-6 shadow-[0_6px_22px_rgba(20,16,12,0.03)]"
       >
         <div className="flex items-center gap-3">
-          <div className="h-11 w-11 rounded-xl bg-[#F4F1EA] animate-pulse shrink-0" />
+          <div className="h-11 w-11 rounded-xl bg-[#F4EFE7] animate-pulse shrink-0" />
           <div className="space-y-2 flex-1">
-            <div className="h-3.5 w-32 rounded bg-[#F4F1EA] animate-pulse" />
-            <div className="h-5 w-64 max-w-full rounded bg-[#F4F1EA] animate-pulse" />
+            <div className="h-3.5 w-32 rounded bg-[#F4EFE7] animate-pulse" />
+            <div className="h-5 w-64 max-w-full rounded bg-[#F4EFE7] animate-pulse" />
           </div>
         </div>
-        <div className="mt-4 h-4 w-80 max-w-full rounded bg-[#F4F1EA] animate-pulse" />
+        <div className="mt-4 h-4 w-80 max-w-full rounded bg-[#F4EFE7] animate-pulse" />
       </section>
     );
   }
@@ -338,7 +338,7 @@ export function AccountEligibilityPanel({
     return (
       <section
         aria-labelledby="before-you-start-heading"
-        className="rounded-2xl border border-[#F0D9D1] bg-[#FFF8F5] p-6 sm:p-8 shadow-2xs"
+        className="rounded-2xl border border-[#F0D9D1] bg-[#FFF8F5] p-6 sm:p-8 shadow-[0_8px_24px_rgba(20,16,12,0.04)]"
       >
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
           <div className="max-w-xl">
@@ -352,7 +352,7 @@ export function AccountEligibilityPanel({
                 </p>
                 <h2
                   id="before-you-start-heading"
-                  className="font-display text-xl sm:text-2xl font-bold text-[#111111]"
+                  className="font-display text-xl sm:text-2xl font-bold text-[#1A1918]"
                 >
                   Sign in with your mobile number to continue
                 </h2>
@@ -366,14 +366,14 @@ export function AccountEligibilityPanel({
               <button
                 type="button"
                 onClick={() => openAuthModal('login')}
-                className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#D44E32] font-display cursor-pointer whitespace-nowrap"
+                className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white shadow-[0_4px_14px_rgba(232,93,63,0.22)] transition hover:bg-[#D44E32] font-display cursor-pointer whitespace-nowrap"
               >
                 <span>Sign In with Mobile OTP</span>
                 <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
               </button>
               <Link
                 href="/post-property"
-                className="min-h-[46px] inline-flex items-center justify-center rounded-xl border border-[#D9D5D0] bg-white px-5 py-3 text-sm font-semibold text-[#111111] transition hover:bg-[#F5F3F0] font-display whitespace-nowrap"
+                className="min-h-[46px] inline-flex items-center justify-center rounded-xl border border-[#DDD7CF] bg-white px-5 py-3 text-sm font-semibold text-[#1A1918] transition hover:bg-[#F7F3ED] font-display whitespace-nowrap"
               >
                 Back to Post Property Hub
               </Link>
@@ -390,7 +390,7 @@ export function AccountEligibilityPanel({
     return (
       <section
         aria-label="Verifying Listing Partner eligibility"
-        className="rounded-2xl border border-[#E5E0D8] bg-white p-6 sm:p-7 shadow-2xs"
+        className="rounded-2xl border border-[#E6E0D7] bg-white p-6 sm:p-7 shadow-[0_6px_22px_rgba(20,16,12,0.03)]"
       >
         <div className="flex items-center gap-3">
           <div className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#FFF3EE] text-[#E85D3F]">
@@ -400,7 +400,7 @@ export function AccountEligibilityPanel({
             <p className="font-display text-xs font-bold uppercase tracking-wider text-[#E85D3F]">
               Before You Start
             </p>
-            <h2 className="font-display text-lg sm:text-xl font-bold text-[#111111]">
+            <h2 className="font-display text-lg sm:text-xl font-bold text-[#1A1918]">
               Checking your agency account eligibility...
             </h2>
             <p className="mt-1 text-xs sm:text-sm text-[#6E6A65] font-body">
@@ -423,40 +423,35 @@ export function AccountEligibilityPanel({
     return (
       <section
         aria-label="Verified account summary"
-        className="rounded-2xl border border-[#F0D9D1] bg-[#FFF8F5] px-4 py-3.5 sm:px-6 sm:py-4 shadow-2xs"
+        className="rounded-2xl border border-[#EDE3DA] bg-[#FCF8F3] px-4 py-3 sm:px-5 sm:py-3.5"
       >
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-3">
-              <div className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#FDE7DF] text-[#E85D3F]">
-                {isPartner ? (
-                  <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-                ) : (
-                  <UserCheck className="h-5 w-5" aria-hidden="true" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                  <span className="font-display text-[11px] font-bold uppercase tracking-wider text-[#E85D3F]">
-                    Before You Start
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#218C5A] font-display">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>{isPartner ? 'Agency approved' : 'Account verified'}</span>
-                  </span>
-                </div>
-                <p className="mt-0.5 font-display text-sm sm:text-base font-bold text-[#111111] truncate">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EBF7F0] text-[#218C5A]">
+              {isPartner ? (
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <UserCheck className="h-4 w-4" aria-hidden="true" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                <span className="font-display text-xs sm:text-sm font-bold text-[#1A1918] truncate">
                   {isPartner
                     ? `Approved Listing Partner${agencyLabel ? ` · ${agencyLabel}` : ''}`
-                    : `You're ready to list your property`}
-                </p>
+                    : `Property Owner Account`}
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#218C5A] font-display">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{isPartner ? 'Agency approved' : 'Account verified | Ready to submit'}</span>
+                </span>
               </div>
+              <p className="text-[11px] sm:text-xs text-[#6E6A65] font-body">
+                {isPartner
+                  ? 'You can submit properties on behalf of owners. Owner-authority confirmation is recorded in Step 4.'
+                  : 'Your Property Owner account is verified for residential submissions.'}
+              </p>
             </div>
-            <p className="mt-2 text-xs text-[#555555] font-body">
-              {isPartner
-                ? 'You can submit properties on behalf of owners. Owner-authority confirmation is recorded in Step 4.'
-                : 'Your Property Owner account is verified. You can submit your own residential property in Kolkata.'}
-            </p>
           </div>
           {isDraftResume && (
             <span className="text-xs font-medium text-[#6E6A65] font-body shrink-0">
@@ -473,7 +468,7 @@ export function AccountEligibilityPanel({
     return (
       <section
         aria-labelledby="before-you-start-heading"
-        className="rounded-2xl border border-[#F0D9D1] bg-[#FFF8F5] p-5 sm:p-7 shadow-2xs"
+        className="rounded-2xl border border-[#EFE2D8] bg-[#FFF8F5] p-5 sm:p-7 shadow-[0_8px_24px_rgba(20,16,12,0.03)]"
       >
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
           <div className="flex-1 min-w-0">
@@ -487,7 +482,7 @@ export function AccountEligibilityPanel({
                 </p>
                 <h2
                   id="before-you-start-heading"
-                  className="mt-0.5 font-display text-lg sm:text-2xl font-bold text-[#111111] leading-snug"
+                  className="mt-0.5 font-display text-lg sm:text-2xl font-bold text-[#1A1918] leading-snug"
                 >
                   You&apos;re ready to list your property.
                 </h2>
@@ -496,7 +491,7 @@ export function AccountEligibilityPanel({
 
             <p className="mt-3 text-sm leading-relaxed text-[#4A4743] font-body max-w-xl">
               Your Property Owner account is verified. You can submit your own residential property
-              in Kolkata.
+              on Great Homes.
             </p>
 
             <div className="mt-3.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm font-medium text-[#218C5A] font-display">
@@ -514,7 +509,7 @@ export function AccountEligibilityPanel({
               <button
                 type="button"
                 onClick={onContinue}
-                className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#D44E32] font-display cursor-pointer whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white shadow-[0_4px_14px_rgba(232,93,63,0.22)] transition hover:bg-[#D44E32] font-display cursor-pointer whitespace-nowrap"
               >
                 <span>Continue to Location &amp; Project</span>
                 <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -534,7 +529,7 @@ export function AccountEligibilityPanel({
     return (
       <section
         aria-labelledby="before-you-start-heading"
-        className="rounded-2xl border border-[#F0D9D1] bg-[#FFF8F5] p-5 sm:p-7 shadow-2xs"
+        className="rounded-2xl border border-[#EFE2D8] bg-[#FFF8F5] p-5 sm:p-7 shadow-[0_8px_24px_rgba(20,16,12,0.03)]"
       >
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
           <div className="flex-1 min-w-0">
@@ -548,7 +543,7 @@ export function AccountEligibilityPanel({
                 </p>
                 <h2
                   id="before-you-start-heading"
-                  className="mt-0.5 font-display text-lg sm:text-2xl font-bold text-[#111111] leading-snug"
+                  className="mt-0.5 font-display text-lg sm:text-2xl font-bold text-[#1A1918] leading-snug"
                 >
                   Your agency account is approved
                 </h2>
@@ -558,7 +553,7 @@ export function AccountEligibilityPanel({
             <p className="mt-3 text-sm leading-relaxed text-[#4A4743] font-body max-w-xl">
               {agencyNameVal ? (
                 <>
-                  <span className="font-semibold text-[#111111]">{agencyNameVal}</span> is an
+                  <span className="font-semibold text-[#1A1918]">{agencyNameVal}</span> is an
                   approved Great Homes Listing Partner. You can submit properties on behalf of
                   owners and confirm the owner-authority declaration in Step 4.
                 </>
@@ -582,7 +577,7 @@ export function AccountEligibilityPanel({
               <button
                 type="button"
                 onClick={onContinue}
-                className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#D44E32] font-display cursor-pointer whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E85D3F] px-6 py-3 text-sm font-semibold text-white shadow-[0_4px_14px_rgba(232,93,63,0.22)] transition hover:bg-[#D44E32] font-display cursor-pointer whitespace-nowrap"
               >
                 <span>Continue to Location &amp; Project</span>
                 <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />

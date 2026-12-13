@@ -48,6 +48,7 @@ import {
   calculateEffectivePricePerSqft,
   ValidationError,
 } from "../dto/projectDto";
+import { resolveReraAuthority } from "../reraAuthority";
 import { normalizeMediaPublicUrl } from "@/src/lib/mediaUtils";
 import {
   parseIndianCurrencyPrice,
@@ -114,8 +115,12 @@ export interface CreateProjectInput {
   possessionDate?: Date | string | null;
   featured?: boolean;
   isPublished?: boolean;
+  address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  coordinateSource?: Project['coordinateSource'];
+  coordinateVerificationStatus?: Project['coordinateVerificationStatus'];
+  coordinateNotes?: string | null;
   reraStatus?: ReraStatus;
   reraRegistrationNumber?: string;
   reraAuthority?: string;
@@ -141,10 +146,15 @@ export interface UpdateProjectInput {
   possessionDate?: Date | string | null;
   featured?: boolean;
   isPublished?: boolean;
+  address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  coordinateSource?: Project['coordinateSource'];
+  coordinateVerificationStatus?: Project['coordinateVerificationStatus'];
+  coordinateNotes?: string | null;
   reraStatus?: ReraStatus;
   reraRegistrationNumber?: string;
+  reraAuthority?: string;
 }
 
 export interface CreateConfigurationInput {
@@ -425,20 +435,30 @@ export class ProjectIntelligenceService {
       floors: data.floors ?? null,
       possession: data.possession ?? null,
       possessionDate: data.possessionDate ?? null,
+      address: data.address ?? null,
       latitude: data.latitude !== undefined && data.latitude !== null ? Number(data.latitude) : null,
       longitude: data.longitude !== undefined && data.longitude !== null ? Number(data.longitude) : null,
+      coordinateSource: data.coordinateSource ?? null,
+      coordinateVerificationStatus: data.coordinateVerificationStatus ?? null,
+      coordinateNotes: data.coordinateNotes ?? null,
       isPublished: lifecycleStatus === 'PUBLISHED',
       featured: data.featured ?? false,
       reraStatus: data.reraStatus ?? 'NOT_PROVIDED',
       reraRegistrationNumber: data.reraRegistrationNumber,
     });
 
-    // If RERA information provided, store in RERA repository
-    if (data.reraStatus || data.reraRegistrationNumber) {
+    // If RERA information provided, store in RERA repository with dynamic authority resolution
+    if (data.reraStatus || data.reraRegistrationNumber || data.reraAuthority) {
+      const locationPath = data.locationId ? await this.resolveLocationPath(data.locationId).catch(() => []) : [];
+      const resolvedAuthority = resolveReraAuthority({
+        explicitAuthority: data.reraAuthority,
+        registrationNumber: data.reraRegistrationNumber,
+        locationPath,
+      });
       await this.reraRepository.upsert({
         projectId: project.id,
         status: data.reraStatus ?? 'NOT_PROVIDED',
-        authority: data.reraAuthority ?? (data.reraRegistrationNumber ? 'WBRERA' : null),
+        authority: resolvedAuthority,
         registrationNumber: data.reraRegistrationNumber ?? null,
         verifiedAt: data.reraStatus === 'VERIFIED' ? new Date() : null,
       });
@@ -478,13 +498,21 @@ export class ProjectIntelligenceService {
     }
 
     // Update RERA if provided
-    if (data.reraStatus !== undefined || data.reraRegistrationNumber !== undefined) {
+    if (data.reraStatus !== undefined || data.reraRegistrationNumber !== undefined || data.reraAuthority !== undefined) {
       const existingRera = await this.reraRepository.findByProjectId(id);
+      const effectiveLocId = data.locationId ?? existing.locationId;
+      const locationPath = effectiveLocId ? await this.resolveLocationPath(effectiveLocId).catch(() => []) : [];
+      const effectiveRegNumber = data.reraRegistrationNumber ?? existingRera?.registrationNumber ?? null;
+      const resolvedAuthority = resolveReraAuthority({
+        explicitAuthority: data.reraAuthority ?? existingRera?.authority,
+        registrationNumber: effectiveRegNumber,
+        locationPath,
+      });
       await this.reraRepository.upsert({
         projectId: id,
         status: data.reraStatus ?? existingRera?.status ?? 'NOT_PROVIDED',
-        authority: existingRera?.authority ?? 'WBRERA',
-        registrationNumber: data.reraRegistrationNumber ?? existingRera?.registrationNumber ?? null,
+        authority: resolvedAuthority,
+        registrationNumber: effectiveRegNumber,
         verifiedAt: data.reraStatus === 'VERIFIED' ? new Date() : existingRera?.verifiedAt ?? null,
       });
     }
@@ -659,6 +687,173 @@ export class ProjectIntelligenceService {
     }
 
     return this.buildPublicProjectDto(project, isInternalStaff);
+  }
+
+  /**
+   * Batched public project hydration tailored for Portfolio preview & snapshot resolution.
+   * Preserves all fields needed by PortfolioInventoryService while omitting unused FAQs and
+   * developerMedia lookups and replacing the full locations table scan with targeted ancestor lookups.
+   */
+  async getPublishedProjectsByIdsForPortfolioPreview(
+    ids: string[]
+  ): Promise<Map<string, PublicProjectDto>> {
+    const result = new Map<string, PublicProjectDto>();
+    const uniqueIds = Array.from(
+      new Set(ids.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) {
+      return result;
+    }
+
+    const projects =
+      typeof this.projectRepository.findByIds === 'function'
+        ? await this.projectRepository.findByIds(uniqueIds)
+        : (
+            await Promise.all(uniqueIds.map((id) => this.projectRepository.findById(id)))
+          ).filter((p): p is Project => Boolean(p));
+
+    const publishedProjects = projects.filter((project) =>
+      project.lifecycleStatus ? project.lifecycleStatus === 'PUBLISHED' : project.isPublished !== false
+    );
+    if (publishedProjects.length === 0) {
+      return result;
+    }
+
+    const projectIds = publishedProjects.map((p) => p.id);
+    const developerIds = Array.from(new Set(publishedProjects.map((p) => p.developerId).filter(Boolean)));
+    const locationIds = Array.from(new Set(publishedProjects.map((p) => p.locationId).filter(Boolean)));
+
+    const [
+      developersList,
+      initialLocations,
+      configsList,
+      mediaList,
+      reraList,
+      amenitiesMap,
+      considerationsList,
+      availabilitiesList,
+    ] = await Promise.all([
+      typeof this.developerRepository.findByIds === 'function'
+        ? this.developerRepository.findByIds(developerIds)
+        : (
+            await Promise.all(developerIds.map((id) => this.developerRepository.findById(id)))
+          ).filter((d): d is NonNullable<typeof d> => Boolean(d)),
+      typeof this.locationRepository.findByIds === 'function'
+        ? this.locationRepository.findByIds(locationIds)
+        : (
+            await Promise.all(locationIds.map((id) => this.locationRepository.findById(id)))
+          ).filter((l): l is Location => Boolean(l)),
+      this.configurationRepository.findByProjectIds(projectIds),
+      this.mediaRepository.findByProjectIds(projectIds),
+      this.reraRepository.findByProjectIds(projectIds),
+      this.amenityRepository.findByProjectIds
+        ? this.amenityRepository.findByProjectIds(projectIds)
+        : Promise.all(
+            projectIds.map(async (id) => [id, await this.amenityRepository.findByProjectId(id)] as const)
+          ).then((pairs) => new Map(pairs)),
+      this.considerationRepository.findByProjectIds
+        ? this.considerationRepository.findByProjectIds(projectIds)
+        : Promise.all(projectIds.map((id) => this.considerationRepository.findByProjectId(id))).then((lists) =>
+            lists.flat()
+          ),
+      this.availabilityRepository
+        ? this.availabilityRepository.findByProjectIds(projectIds)
+        : Promise.resolve([]),
+    ]);
+
+    const developerById = new Map(developersList.map((d) => [d.id, d]));
+    const locationMap = new Map<string, Location>(initialLocations.map((l) => [l.id, l]));
+
+    // Targeted ancestor resolution loop (typically 1-2 hops, zero full-table scan)
+    const missingChecked = new Set<string>();
+    for (let depth = 0; depth < 6; depth++) {
+      const missingParentIds: string[] = [];
+      for (const loc of locationMap.values()) {
+        if (loc.parentId && !locationMap.has(loc.parentId) && !missingChecked.has(loc.parentId)) {
+          missingParentIds.push(loc.parentId);
+          missingChecked.add(loc.parentId);
+        }
+      }
+      if (missingParentIds.length === 0) break;
+      const parents =
+        typeof this.locationRepository.findByIds === 'function'
+          ? await this.locationRepository.findByIds(missingParentIds)
+          : (
+              await Promise.all(missingParentIds.map((id) => this.locationRepository.findById(id)))
+            ).filter((l): l is Location => Boolean(l));
+      if (parents.length === 0) break;
+      for (const p of parents) {
+        locationMap.set(p.id, p);
+      }
+    }
+
+    const configsByProjectId = new Map<string, ProjectConfiguration[]>();
+    for (const cfg of configsList) {
+      const list = configsByProjectId.get(cfg.projectId) || [];
+      list.push(cfg);
+      configsByProjectId.set(cfg.projectId, list);
+    }
+
+    const mediaByProjectId = new Map<string, ProjectMedia[]>();
+    for (const m of mediaList) {
+      const list = mediaByProjectId.get(m.projectId) || [];
+      list.push(m);
+      mediaByProjectId.set(m.projectId, list);
+    }
+
+    const reraByProjectId = new Map<string, ProjectRera>();
+    for (const r of reraList) {
+      if (!reraByProjectId.has(r.projectId)) {
+        reraByProjectId.set(r.projectId, r);
+      }
+    }
+
+    const considerationsByProjectId = new Map<string, ProjectConsideration[]>();
+    for (const c of considerationsList) {
+      const list = considerationsByProjectId.get(c.projectId) || [];
+      list.push(c);
+      considerationsByProjectId.set(c.projectId, list);
+    }
+
+    const availabilityByConfigId = new Map<string, ProjectConfigurationAvailability>();
+    for (const av of availabilitiesList) {
+      availabilityByConfigId.set(av.configurationId, av);
+    }
+
+    for (const project of publishedProjects) {
+      const developer = developerById.get(project.developerId);
+      if (!developer || developer.status !== 'PUBLISHED') {
+        continue;
+      }
+      const location = locationMap.get(project.locationId);
+      if (!location) {
+        continue;
+      }
+      const locationPath = this.resolveLocationPathFromMap(location.id, locationMap);
+      const dto = toPublicProjectDto(
+        project,
+        {
+          id: developer.id,
+          name: developer.name,
+          slug: developer.slug,
+          logoUrl: null,
+          shortDescription: developer.shortDescription ?? null,
+          description: developer.description ?? null,
+        },
+        location,
+        locationPath,
+        configsByProjectId.get(project.id) || [],
+        mediaByProjectId.get(project.id) || [],
+        amenitiesMap.get(project.id) || [],
+        [],
+        reraByProjectId.get(project.id) || null,
+        considerationsByProjectId.get(project.id) || [],
+        { includeInternalPricing: false, availabilityByConfigId }
+      );
+      result.set(project.id, dto);
+    }
+
+    return result;
   }
 
   /**
@@ -2330,11 +2525,19 @@ export class ProjectIntelligenceService {
       throw new ValidationError("Unauthorized verification: Only authorized internal staff may mark RERA verified.");
     }
 
+    const locationPath = project.locationId ? await this.resolveLocationPath(project.locationId).catch(() => []) : [];
+    const effectiveRegNumber = data.registrationNumber ?? existingRera?.registrationNumber ?? null;
+    const resolvedAuthority = resolveReraAuthority({
+      explicitAuthority: data.authority ?? existingRera?.authority,
+      registrationNumber: effectiveRegNumber,
+      locationPath,
+    });
+
     return await this.reraRepository.upsert({
       projectId,
       status,
-      authority: data.authority ?? existingRera?.authority ?? 'WBRERA',
-      registrationNumber: data.registrationNumber ?? existingRera?.registrationNumber ?? null,
+      authority: resolvedAuthority,
+      registrationNumber: effectiveRegNumber,
       verifiedAt: status === 'VERIFIED' ? (existingRera?.verifiedAt || new Date()) : null,
       verifiedBy: status === 'VERIFIED' ? (data.verifiedBy ?? existingRera?.verifiedBy ?? 'staff') : null,
       internalNotes: data.internalNotes !== undefined ? data.internalNotes : existingRera?.internalNotes ?? null,
@@ -2361,7 +2564,86 @@ export class ProjectIntelligenceService {
     const project = await this.projectRepository.findById(projectId);
     if (!project) throw new NotFoundError(`Project with id '${projectId}' not found`);
 
+    const masterAmenity = await this.amenityRepository.findById(amenityId);
+    if (!masterAmenity) {
+      throw new ValidationError(`Master amenity with id '${amenityId}' does not exist`);
+    }
+
     await this.amenityRepository.associateWithProject(projectId, amenityId, isFeatured, sortOrder);
+  }
+
+  async attachAmenitiesBatch(
+    projectId: string,
+    items: Array<{ amenityId: string; isFeatured?: boolean; sortOrder?: number }>,
+    _isInternalStaff = false
+  ): Promise<import('@/src/domain/amenities/amenityAssociationBatch').AmenityBatchAttachResult> {
+    const project = await this.projectRepository.findById(projectId);
+    if (!project) throw new NotFoundError(`Project with id '${projectId}' not found`);
+
+    if (typeof this.amenityRepository.associateManyWithProject === 'function') {
+      return await this.amenityRepository.associateManyWithProject(projectId, items);
+    }
+
+    // Fallback for custom repository mocks
+    const attachedIds: string[] = [];
+    const results: import('@/src/domain/amenities/amenityAssociationBatch').AmenityBatchItemResult[] = [];
+    for (const item of items) {
+      await this.amenityRepository.associateWithProject(
+        projectId,
+        item.amenityId,
+        Boolean(item.isFeatured),
+        item.sortOrder ?? 0
+      );
+      attachedIds.push(item.amenityId);
+      results.push({ amenityId: item.amenityId, status: 'ATTACHED' });
+    }
+    return {
+      attachedCount: attachedIds.length,
+      skippedCount: 0,
+      failedCount: 0,
+      attachedIds,
+      skippedIds: [],
+      invalidIds: [],
+      results,
+    };
+  }
+
+  async updateProjectAmenity(
+    projectId: string,
+    amenityId: string,
+    data: { isFeatured?: boolean; sortOrder?: number },
+    _isInternalStaff = false
+  ): Promise<{ amenityId: string; isFeatured: boolean; sortOrder: number }> {
+    const project = await this.projectRepository.findById(projectId);
+    if (!project) throw new NotFoundError(`Project with id '${projectId}' not found`);
+
+    if (typeof this.amenityRepository.updateProjectAmenity === 'function') {
+      const updated = await this.amenityRepository.updateProjectAmenity(projectId, amenityId, data);
+      if (!updated) {
+        throw new NotFoundError(`Amenity '${amenityId}' is not attached to project '${projectId}'`);
+      }
+      return updated;
+    }
+
+    const existingList = await this.amenityRepository.findByProjectId(projectId);
+    const existing = existingList.find((entry) => entry.amenity.id === amenityId);
+    if (!existing) {
+      throw new NotFoundError(`Amenity '${amenityId}' is not attached to project '${projectId}'`);
+    }
+    const nextIsFeatured =
+      typeof data.isFeatured === 'boolean' ? data.isFeatured : existing.isFeatured;
+    const nextSortOrder =
+      typeof data.sortOrder === 'number' && Number.isFinite(data.sortOrder)
+        ? Math.max(0, Math.floor(data.sortOrder))
+        : existing.sortOrder;
+
+    await this.amenityRepository.associateWithProject(
+      projectId,
+      amenityId,
+      nextIsFeatured,
+      nextSortOrder
+    );
+    return { amenityId, isFeatured: nextIsFeatured, sortOrder: nextSortOrder };
   }
 
   async removeAmenity(projectId: string, amenityId: string, isInternalStaff = false): Promise<boolean> {

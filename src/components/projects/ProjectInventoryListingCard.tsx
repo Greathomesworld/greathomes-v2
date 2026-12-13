@@ -233,7 +233,7 @@ export function ProjectInventoryListingCard({
                 {isResale ? 'Possession' : 'Availability'}
               </span>
               <span className="font-medium text-[var(--color-foreground)] block truncate mt-0.5">
-                {possessionLabel}
+                {possessionLabel || 'Not specified'}
               </span>
               {!isResale && rentalListing?.securityDeposit && rentalListing.securityDeposit > 0 ? (
                 <span className="text-[10px] text-[var(--color-foreground)]/55 block truncate">
