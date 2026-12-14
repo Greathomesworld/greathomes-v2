@@ -864,6 +864,105 @@ async function main() {
     assert.notEqual(asconTypology, 'STUDIO');
   });
 
+  // =========================================================================
+  // 5. Production Maintenance Individual & Group Approval Gate Tests (0015..0025)
+  // =========================================================================
+  console.log('\n5. Production Maintenance Individual & Group Approval Gate Tests');
+
+  const maintenanceMigrationIndices = [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25];
+
+  for (const idx of maintenanceMigrationIndices) {
+    const mig = realMigrations.find((m) => m.idx === idx)!;
+    await test(`Migration ${String(idx).padStart(4, '0')} (${mig.tag}) independently requires explicit approval`, () => {
+      const partialLedger = realMigrations.slice(0, idx).map((m, i) => ({
+        id: i + 1,
+        hash: m.hash,
+        created_at: m.when,
+      }));
+      const audit = reconcileLedgerWithJournal(realMigrations, partialLedger, true);
+
+      const approvals: Record<string, boolean> = {
+        approve0014: true,
+        approve0015: true,
+        approve0016: true,
+        approve0017: true,
+        approve0018: true,
+        approve0019: true,
+        approve0020: true,
+        approve0021: true,
+        approve0022: true,
+        approve0023: true,
+        approve0024: true,
+        approve0025: true,
+      };
+      approvals[`approve${String(idx).padStart(4, '0')}`] = false;
+
+      const sel = selectMigrationsForExecution(realMigrations, audit, {
+        only: mig.tag,
+        ...approvals,
+      });
+      assert.ok(sel.blockedReason?.includes('APPROVAL REQUIRED'), `Expected approval block for ${mig.tag}`);
+
+      approvals[`approve${String(idx).padStart(4, '0')}`] = true;
+      const selApproved = selectMigrationsForExecution(realMigrations, audit, {
+        only: mig.tag,
+        ...approvals,
+      });
+      assert.equal(selApproved.blockedReason, undefined);
+      assert.equal(selApproved.selected.length, 1);
+      assert.equal(selApproved.selected[0].idx, idx);
+    });
+  }
+
+  await test('Providing all required maintenance approvals succeeds for full pending run up to 0025', () => {
+    const baseLedger = realMigrations.slice(0, 14).map((m, i) => ({
+      id: i + 1,
+      hash: m.hash,
+      created_at: m.when,
+    }));
+    const audit = reconcileLedgerWithJournal(realMigrations, baseLedger, true);
+
+    const selSuccess = selectMigrationsForExecution(realMigrations, audit, {
+      to: '0025',
+      approve0014: true,
+      approve0015: true,
+      approve0016: true,
+      approve0017: true,
+      approve0018: true,
+      approve0019: true,
+      approve0020: true,
+      approve0021: true,
+      approve0022: true,
+      approve0023: true,
+      approve0024: true,
+      approve0025: true,
+    });
+    assert.equal(selSuccess.blockedReason, undefined);
+    assert.ok(selSuccess.selected.length > 0);
+  });
+
+  await test('Non-APPLY modes (PREFLIGHT / PLAN) do not accidentally require APPLY approval flags', async () => {
+    const state = buildSimulatedTestDbState(realMigrations);
+    const { client } = createMockMigrationClient(state);
+
+    const targetRes = resolveAndClassifyMigrationTarget({
+      target: 'preview',
+      mode: 'PREFLIGHT',
+      env: { PREVIEW_DATABASE_URL: PREVIEW_URL },
+      dbMetadata: { currentDatabase: 'greathomes-production' },
+    });
+
+    const report = await runReadOnlyPreflightReport({
+      client,
+      target: targetRes.classification,
+      drizzleDir,
+      mode: 'PREFLIGHT',
+    });
+    assert.equal(report.readiness, 'READY_WITH_WARNINGS');
+    const plan0014 = report.plan.find((p) => p.idx === 14);
+    assert.equal(plan0014?.gateStatus, 'BLOCKED');
+  });
+
   console.log(`\n=== MIGRATION SYSTEM SUMMARY: ${passed} passed, ${failed} failed ===\n`);
   if (failed > 0) {
     process.exit(1);

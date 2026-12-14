@@ -1118,7 +1118,82 @@ export interface TargetSelectionOptions {
   to?: string;
   only?: string;
   approve0014?: boolean;
+  approve0015?: boolean;
+  approve0016?: boolean;
+  approve0017?: boolean;
+  approve0018?: boolean;
+  approve0019?: boolean;
+  approve0020?: boolean;
+  approve0021?: boolean;
+  approve0022?: boolean;
+  approve0023?: boolean;
+  approve0024?: boolean;
+  approve0025?: boolean;
+  prodMaintApprove0015?: boolean;
+  prodMaintApprove0016?: boolean;
+  prodMaintApprove0017?: boolean;
+  prodMaintApprove0018?: boolean;
+  prodMaintApprove0019?: boolean;
+  prodMaintApprove0020?: boolean;
+  prodMaintApprove0025?: boolean;
+  isProductionTarget?: boolean;
   hasLedgerIntegrityErrors?: boolean;
+}
+
+export function validateIndividualMigrationApproval(
+  selected: LoadedMigration[],
+  options: TargetSelectionOptions
+): { blockedReason?: string } {
+  const individualApprovals: Array<{ idx: number; approved: boolean; tag: string }> = [
+    { idx: 14, approved: Boolean(options.approve0014), tag: '0014_structured_typology_architecture' },
+    { idx: 15, approved: Boolean(options.approve0015), tag: '0015_visitor_location_intelligence' },
+    { idx: 16, approved: Boolean(options.approve0016), tag: '0016_customer_interests_and_perf_indexes' },
+    { idx: 17, approved: Boolean(options.approve0017), tag: '0017_location_connectivity_governance' },
+    { idx: 18, approved: Boolean(options.approve0018), tag: '0018_poi_coordinate_precision_governance' },
+    { idx: 19, approved: Boolean(options.approve0019), tag: '0019_resale_rental_classification_and_config_linkage' },
+    { idx: 20, approved: Boolean(options.approve0020), tag: '0020_furnishings_catalogue_and_listing_inventory' },
+    { idx: 21, approved: Boolean(options.approve0021), tag: '0021_resale_rental_structural_property_specs' },
+    { idx: 22, approved: Boolean(options.approve0022), tag: '0022_property_portfolio_engine' },
+    { idx: 23, approved: Boolean(options.approve0023), tag: '0023_portfolio_recommendation_tier' },
+    { idx: 24, approved: Boolean(options.approve0024), tag: '0024_portfolio_version_lifecycle' },
+    { idx: 25, approved: Boolean(options.approve0025), tag: '0025_portfolio_perf_indexes' },
+  ];
+
+  for (const mGate of individualApprovals) {
+    if (selected.some((m) => m.idx === mGate.idx) && !mGate.approved) {
+      return {
+        blockedReason: `MIGRATION ${String(mGate.idx).padStart(4, '0')} APPROVAL REQUIRED: Pending execution includes ${mGate.tag}, which requires explicit human approval (--approve-${String(mGate.idx).padStart(4, '0')} / APPROVE_MIGRATION_${mGate.idx}=true).`,
+      };
+    }
+  }
+  return {};
+}
+
+export function validateProductionMaintenanceApproval(
+  selected: LoadedMigration[],
+  options: TargetSelectionOptions
+): { blockedReason?: string } {
+  if (!options.isProductionTarget) {
+    return {};
+  }
+  const productionMaintenanceApprovals: Array<{ idx: number; approved: boolean; tag: string }> = [
+    { idx: 15, approved: Boolean(options.prodMaintApprove0015), tag: '0015_visitor_location_intelligence' },
+    { idx: 16, approved: Boolean(options.prodMaintApprove0016), tag: '0016_customer_interests_and_perf_indexes' },
+    { idx: 17, approved: Boolean(options.prodMaintApprove0017), tag: '0017_location_connectivity_governance' },
+    { idx: 18, approved: Boolean(options.prodMaintApprove0018), tag: '0018_poi_coordinate_precision_governance' },
+    { idx: 19, approved: Boolean(options.prodMaintApprove0019), tag: '0019_resale_rental_classification_and_config_linkage' },
+    { idx: 20, approved: Boolean(options.prodMaintApprove0020), tag: '0020_furnishings_catalogue_and_listing_inventory' },
+    { idx: 25, approved: Boolean(options.prodMaintApprove0025), tag: '0025_portfolio_perf_indexes' },
+  ];
+
+  for (const mGate of productionMaintenanceApprovals) {
+    if (selected.some((m) => m.idx === mGate.idx) && !mGate.approved) {
+      return {
+        blockedReason: `PRODUCTION MAINTENANCE APPROVAL REQUIRED: Pending production execution includes ${mGate.tag} (idx ${mGate.idx}), which requires explicit Production maintenance approval (--prod-maint-approve-${String(mGate.idx).padStart(4, '0')} / PROD_MAINT_APPROVE_${mGate.idx}=true).`,
+      };
+    }
+  }
+  return {};
 }
 
 export function selectMigrationsForExecution(
@@ -1198,15 +1273,14 @@ export function selectMigrationsForExecution(
     }
   }
 
-  // Hard gate for Migration 0014: never execute 0014 without explicit approval
-  const includes0014 = selected.some((m) => m.idx === 14);
-  if (includes0014 && !options.approve0014) {
-    return {
-      selected: [],
-      blockedReason:
-        'MIGRATION 0014 APPROVAL REQUIRED: Pending execution includes 0014_structured_typology_architecture, which requires explicit human approval (--approve-0014 / APPROVE_MIGRATION_0014=true) and prior reconciliation of 0008..0013. Use --to=0013 to stop before 0014.',
-      warnings,
-    };
+  const indRes = validateIndividualMigrationApproval(selected, options);
+  if (indRes.blockedReason) {
+    return { selected: [], blockedReason: indRes.blockedReason, warnings };
+  }
+
+  const maintRes = validateProductionMaintenanceApproval(selected, options);
+  if (maintRes.blockedReason) {
+    return { selected: [], blockedReason: maintRes.blockedReason, warnings };
   }
 
   return { selected, warnings };
@@ -1340,6 +1414,24 @@ export async function runReadOnlyPreflightReport(params: {
   to?: string;
   only?: string;
   approve0014?: boolean;
+  approve0015?: boolean;
+  approve0016?: boolean;
+  approve0017?: boolean;
+  approve0018?: boolean;
+  approve0019?: boolean;
+  approve0020?: boolean;
+  approve0021?: boolean;
+  approve0022?: boolean;
+  approve0023?: boolean;
+  approve0024?: boolean;
+  approve0025?: boolean;
+  prodMaintApprove0015?: boolean;
+  prodMaintApprove0016?: boolean;
+  prodMaintApprove0017?: boolean;
+  prodMaintApprove0018?: boolean;
+  prodMaintApprove0019?: boolean;
+  prodMaintApprove0020?: boolean;
+  prodMaintApprove0025?: boolean;
 }): Promise<PreflightReport> {
   const { client, target, drizzleDir, mode } = params;
   const migrations = loadAndValidateJournal(drizzleDir);
@@ -1748,9 +1840,35 @@ export async function runReadOnlyPreflightReport(params: {
     to: params.to,
     only: params.only,
     approve0014: params.approve0014,
+    approve0015: params.approve0015,
+    approve0016: params.approve0016,
+    approve0017: params.approve0017,
+    approve0018: params.approve0018,
+    approve0019: params.approve0019,
+    approve0020: params.approve0020,
+    approve0021: params.approve0021,
+    approve0022: params.approve0022,
+    approve0023: params.approve0023,
+    approve0024: params.approve0024,
+    approve0025: params.approve0025,
   });
   const selectedSet = new Set(selectionPreview.selected.map((m) => m.idx));
   const firstPendingIdx = ledger.pendingMigrations[0]?.idx ?? Infinity;
+
+  const maintenanceApprovalsMap: Record<number, { approved: boolean; tag: string }> = {
+    14: { approved: Boolean(params.approve0014), tag: '0014_structured_typology_architecture' },
+    15: { approved: Boolean(params.approve0015), tag: '0015_visitor_location_intelligence' },
+    16: { approved: Boolean(params.approve0016), tag: '0016_customer_interests_and_perf_indexes' },
+    17: { approved: Boolean(params.approve0017), tag: '0017_location_connectivity_governance' },
+    18: { approved: Boolean(params.approve0018), tag: '0018_poi_coordinate_precision_governance' },
+    19: { approved: Boolean(params.approve0019), tag: '0019_resale_rental_classification_and_config_linkage' },
+    20: { approved: Boolean(params.approve0020), tag: '0020_furnishings_catalogue_and_listing_inventory' },
+    21: { approved: Boolean(params.approve0021), tag: '0021_resale_rental_structural_property_specs' },
+    22: { approved: Boolean(params.approve0022), tag: '0022_property_portfolio_engine' },
+    23: { approved: Boolean(params.approve0023), tag: '0023_portfolio_recommendation_tier' },
+    24: { approved: Boolean(params.approve0024), tag: '0024_portfolio_version_lifecycle' },
+    25: { approved: Boolean(params.approve0025), tag: '0025_portfolio_perf_indexes' },
+  };
 
   const plan: PlannedMigrationStep[] = ledger.pendingMigrations.map((m) => {
     const analysis = analyzeMigrationSql(m.sql, m.idx);
@@ -1759,9 +1877,10 @@ export async function runReadOnlyPreflightReport(params: {
     let gateStatus: 'ALLOWED' | 'BLOCKED' = 'ALLOWED';
     let gateReason: string | undefined;
 
-    if (m.idx === 14 && !params.approve0014) {
+    const approvalGate = maintenanceApprovalsMap[m.idx];
+    if (approvalGate && !approvalGate.approved) {
       gateStatus = 'BLOCKED';
-      gateReason = 'Requires explicit 0014 approval and prior 0008..0013 reconciliation.';
+      gateReason = `Requires explicit approval for ${approvalGate.tag}.`;
     } else if (m.idx === 14 && ledger.pendingMigrations.some((p) => p.idx < 14)) {
       gateStatus = 'BLOCKED';
       gateReason = 'Prerequisite migrations (0008..0013) are not yet reconciled in __drizzle_migrations.';

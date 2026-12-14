@@ -40,6 +40,24 @@ export interface RunMigrationsOptions {
   allowProductionMigrations?: boolean;
   allowProductionRead?: boolean;
   approve0014?: boolean;
+  approve0015?: boolean;
+  approve0016?: boolean;
+  approve0017?: boolean;
+  approve0018?: boolean;
+  approve0019?: boolean;
+  approve0020?: boolean;
+  approve0021?: boolean;
+  approve0022?: boolean;
+  approve0023?: boolean;
+  approve0024?: boolean;
+  approve0025?: boolean;
+  prodMaintApprove0015?: boolean;
+  prodMaintApprove0016?: boolean;
+  prodMaintApprove0017?: boolean;
+  prodMaintApprove0018?: boolean;
+  prodMaintApprove0019?: boolean;
+  prodMaintApprove0020?: boolean;
+  prodMaintApprove0025?: boolean;
   json?: boolean;
   redactConnectionLogs?: boolean;
   drizzleDirOverride?: string;
@@ -578,6 +596,24 @@ export function parseMigrationCliArgs(argv: string[]): RunMigrationsOptions {
     else if (arg === '--verify-only' || arg === '--verify') opts.verifyOnly = true;
     else if (arg === '--allow-production-read') opts.allowProductionRead = true;
     else if (arg === '--approve-0014') opts.approve0014 = true;
+    else if (arg === '--approve-0015') opts.approve0015 = true;
+    else if (arg === '--approve-0016') opts.approve0016 = true;
+    else if (arg === '--approve-0017') opts.approve0017 = true;
+    else if (arg === '--approve-0018') opts.approve0018 = true;
+    else if (arg === '--approve-0019') opts.approve0019 = true;
+    else if (arg === '--approve-0020') opts.approve0020 = true;
+    else if (arg === '--approve-0021') opts.approve0021 = true;
+    else if (arg === '--approve-0022') opts.approve0022 = true;
+    else if (arg === '--approve-0023') opts.approve0023 = true;
+    else if (arg === '--approve-0024') opts.approve0024 = true;
+    else if (arg === '--approve-0025') opts.approve0025 = true;
+    else if (arg === '--prod-maint-approve-0015') opts.prodMaintApprove0015 = true;
+    else if (arg === '--prod-maint-approve-0016') opts.prodMaintApprove0016 = true;
+    else if (arg === '--prod-maint-approve-0017') opts.prodMaintApprove0017 = true;
+    else if (arg === '--prod-maint-approve-0018') opts.prodMaintApprove0018 = true;
+    else if (arg === '--prod-maint-approve-0019') opts.prodMaintApprove0019 = true;
+    else if (arg === '--prod-maint-approve-0020') opts.prodMaintApprove0020 = true;
+    else if (arg === '--prod-maint-approve-0025') opts.prodMaintApprove0025 = true;
     else if (arg === '--json') opts.json = true;
     else if (arg.startsWith('--target=')) {
       const val = arg.slice('--target='.length).trim().toLowerCase();
@@ -685,6 +721,42 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
 
   const approve0014 =
     merged.approve0014 ?? (env.APPROVE_MIGRATION_0014 || '').trim().toLowerCase() === 'true';
+  const approve0015 =
+    merged.approve0015 ?? (env.APPROVE_MIGRATION_0015 || '').trim().toLowerCase() === 'true';
+  const approve0016 =
+    merged.approve0016 ?? (env.APPROVE_MIGRATION_0016 || '').trim().toLowerCase() === 'true';
+  const approve0017 =
+    merged.approve0017 ?? (env.APPROVE_MIGRATION_0017 || '').trim().toLowerCase() === 'true';
+  const approve0018 =
+    merged.approve0018 ?? (env.APPROVE_MIGRATION_0018 || '').trim().toLowerCase() === 'true';
+  const approve0019 =
+    merged.approve0019 ?? (env.APPROVE_MIGRATION_0019 || '').trim().toLowerCase() === 'true';
+  const approve0020 =
+    merged.approve0020 ?? (env.APPROVE_MIGRATION_0020 || '').trim().toLowerCase() === 'true';
+  const approve0021 =
+    merged.approve0021 ?? (env.APPROVE_MIGRATION_0021 || '').trim().toLowerCase() === 'true';
+  const approve0022 =
+    merged.approve0022 ?? (env.APPROVE_MIGRATION_0022 || '').trim().toLowerCase() === 'true';
+  const approve0023 =
+    merged.approve0023 ?? (env.APPROVE_MIGRATION_0023 || '').trim().toLowerCase() === 'true';
+  const approve0024 =
+    merged.approve0024 ?? (env.APPROVE_MIGRATION_0024 || '').trim().toLowerCase() === 'true';
+  const approve0025 =
+    merged.approve0025 ?? (env.APPROVE_MIGRATION_0025 || '').trim().toLowerCase() === 'true';
+  const prodMaintApprove0015 =
+    merged.prodMaintApprove0015 ?? (env.PROD_MAINT_APPROVE_15 || '').trim().toLowerCase() === 'true';
+  const prodMaintApprove0016 =
+    merged.prodMaintApprove0016 ?? (env.PROD_MAINT_APPROVE_16 || '').trim().toLowerCase() === 'true';
+  const prodMaintApprove0017 =
+    merged.prodMaintApprove0017 ?? (env.PROD_MAINT_APPROVE_17 || '').trim().toLowerCase() === 'true';
+  const prodMaintApprove0018 =
+    merged.prodMaintApprove0018 ?? (env.PROD_MAINT_APPROVE_18 || '').trim().toLowerCase() === 'true';
+  const prodMaintApprove0019 =
+    merged.prodMaintApprove0019 ?? (env.PROD_MAINT_APPROVE_19 || '').trim().toLowerCase() === 'true';
+  const prodMaintApprove0020 =
+    merged.prodMaintApprove0020 ?? (env.PROD_MAINT_APPROVE_20 || '').trim().toLowerCase() === 'true';
+  const prodMaintApprove0025 =
+    merged.prodMaintApprove0025 ?? (env.PROD_MAINT_APPROVE_25 || '').trim().toLowerCase() === 'true';
 
   if (mode === 'APPLY' && env.ALLOW_DB_MIGRATIONS !== 'true') {
     throw new Error('MIGRATION ABORTED: ALLOW_DB_MIGRATIONS="true" is strictly required for write execution.');
@@ -796,6 +868,17 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
           to: merged.to,
           only: merged.only,
           approve0014,
+          approve0015,
+          approve0016,
+          approve0017,
+          approve0018,
+          approve0019,
+          approve0020,
+          approve0021,
+          approve0022,
+          approve0023,
+          approve0024,
+          approve0025,
         });
 
         let migration0022Integrity: Migration0022IntegritySummary | undefined;
@@ -823,7 +906,22 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
             outOfOrderTags: report.ledger.outOfOrderTags,
             unknownTimestamps: report.ledger.unknownTimestamps,
           },
-          { to: merged.to, only: merged.only, approve0014 }
+          {
+            to: merged.to,
+            only: merged.only,
+            approve0014,
+            approve0015,
+            approve0016,
+            approve0017,
+            approve0018,
+            approve0019,
+            approve0020,
+            approve0021,
+            approve0022,
+            approve0023,
+            approve0024,
+            approve0025,
+          }
         );
 
         if (selection.blockedReason && mode === 'DRY_RUN') {
@@ -879,6 +977,17 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
       to: merged.to,
       only: merged.only,
       approve0014,
+      approve0015,
+      approve0016,
+      approve0017,
+      approve0018,
+      approve0019,
+      approve0020,
+      approve0021,
+      approve0022,
+      approve0023,
+      approve0024,
+      approve0025,
     });
 
     if (selection.blockedReason) {
