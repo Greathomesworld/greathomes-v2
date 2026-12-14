@@ -294,7 +294,7 @@ async function main() {
       if (sampleAvif) {
         inputs.push({ label: 'AVIF', buf: sampleAvif, expectedFmt: 'avif' });
       }
-      assert.equal(avifSupported, true, 'Installed sharp@0.33.5 runtime should support AVIF decoding');
+      assert.equal(avifSupported, true, 'Installed sharp@0.35.5 runtime should support AVIF decoding');
 
       for (const item of inputs) {
         assert.equal(detectSupportedImageFormat(item.buf), item.expectedFmt);

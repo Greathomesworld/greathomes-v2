@@ -1,4 +1,5 @@
 import { getDb, isPostgresPersistenceEnabled, isPreviewOrProdDeployment } from '../db/client.ts';
+import { resolveRuntimeEnvironment } from './runtimeEnv.mjs';
 
 export type DbClient = NonNullable<ReturnType<typeof getDb>>;
 
@@ -67,21 +68,32 @@ export function isPreviewOrProductionEnvironment(): boolean {
   return isPreviewOrProdDeployment();
 }
 
-export function isStrictTestEnvironment(): boolean {
-  if ((process.env.NODE_ENV || '').trim().toLowerCase() !== 'test') {
+export function isStrictTestEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
+  if ((env.NODE_ENV || '').trim().toLowerCase() !== 'test') {
     return false;
   }
-  const vercelEnv = (process.env.VERCEL_ENV || '').trim().toLowerCase();
-  const appEnv = (process.env.APP_ENV || process.env.GH_DEPLOYMENT_ENV || '').trim().toLowerCase();
+
+  const resolved = resolveRuntimeEnvironment(env);
   if (
-    vercelEnv === 'production' ||
-    vercelEnv === 'preview' ||
-    appEnv === 'production' ||
-    appEnv === 'preview' ||
-    appEnv === 'staging'
+    resolved === 'production' ||
+    resolved === 'preview' ||
+    resolved === 'staging' ||
+    resolved === 'development'
   ) {
     return false;
   }
+
+  // Inside AI Studio sandboxes running automated test suites (K_SERVICE=ais-dev-*/ais-pre-* with NODE_ENV=test),
+  // permit isolated test memory mode only if no explicit non-test deployment marker is set.
+  if (resolved === 'ai-studio') {
+    const explicitFlags = [env.VERCEL_ENV, env.APP_ENV, env.GH_DEPLOYMENT_ENV, env.GH_RUNTIME_ENV]
+      .map((val) => (val || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (explicitFlags.some((flag) => flag !== 'test')) {
+      return false;
+    }
+  }
+
   return true;
 }
 

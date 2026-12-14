@@ -51,8 +51,12 @@ async function main() {
       '../src/lib/brochureToken'
     );
     const savedEnv = {
+      K_SERVICE: process.env.K_SERVICE,
+      NODE_ENV: process.env.NODE_ENV,
       VERCEL_ENV: process.env.VERCEL_ENV,
       APP_ENV: process.env.APP_ENV,
+      GH_DEPLOYMENT_ENV: process.env.GH_DEPLOYMENT_ENV,
+      GH_RUNTIME_ENV: process.env.GH_RUNTIME_ENV,
       BROCHURE_TOKEN_SECRET: process.env.BROCHURE_TOKEN_SECRET,
       CUSTOMER_AUTH_SECRET: process.env.CUSTOMER_AUTH_SECRET,
       GH_STAFF_SESSION_SECRET: process.env.GH_STAFF_SESSION_SECRET,
@@ -61,8 +65,11 @@ async function main() {
     };
 
     try {
-      process.env.APP_ENV = 'production';
+      delete process.env.K_SERVICE;
       delete process.env.VERCEL_ENV;
+      delete process.env.GH_DEPLOYMENT_ENV;
+      delete process.env.GH_RUNTIME_ENV;
+      process.env.APP_ENV = 'production';
       delete process.env.BROCHURE_TOKEN_SECRET;
       delete process.env.CUSTOMER_AUTH_SECRET;
       delete process.env.GH_STAFF_SESSION_SECRET;
@@ -173,16 +180,28 @@ async function main() {
     assert.equal(isProductionDeployment({ NODE_ENV: 'production', VERCEL_ENV: 'preview' } as any), false);
     assert.equal(isProductionDeployment({ NODE_ENV: 'test' } as any), false);
 
-    const prevAppEnv = process.env.APP_ENV;
+    const savedSec06Env = {
+      K_SERVICE: process.env.K_SERVICE,
+      VERCEL_ENV: process.env.VERCEL_ENV,
+      APP_ENV: process.env.APP_ENV,
+      GH_DEPLOYMENT_ENV: process.env.GH_DEPLOYMENT_ENV,
+      GH_RUNTIME_ENV: process.env.GH_RUNTIME_ENV,
+    };
     try {
+      delete process.env.K_SERVICE;
+      delete process.env.VERCEL_ENV;
+      delete process.env.GH_DEPLOYMENT_ENV;
+      delete process.env.GH_RUNTIME_ENV;
       process.env.APP_ENV = 'preview';
       assert.equal(isPreviewOrProductionEnvironment(), true);
       assert.equal(isStrictTestEnvironment(), false);
       delete process.env.APP_ENV;
       assert.equal(isStrictTestEnvironment(), true);
     } finally {
-      if (prevAppEnv === undefined) delete process.env.APP_ENV;
-      else process.env.APP_ENV = prevAppEnv;
+      for (const [k, v] of Object.entries(savedSec06Env)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
     }
   });
 
@@ -190,10 +209,20 @@ async function main() {
     const { isTestIsolationActive } = await import('../src/lib/testIsolationContext');
     const { verifyInternalStaff } = await import('../src/domain/auth/authorizationBoundary');
 
-    const prevAppEnv = process.env.APP_ENV;
-    const prevSecret = process.env.GH_STAFF_TEST_SHARED_SECRET;
+    const savedSec07Env = {
+      K_SERVICE: process.env.K_SERVICE,
+      VERCEL_ENV: process.env.VERCEL_ENV,
+      APP_ENV: process.env.APP_ENV,
+      GH_DEPLOYMENT_ENV: process.env.GH_DEPLOYMENT_ENV,
+      GH_RUNTIME_ENV: process.env.GH_RUNTIME_ENV,
+      GH_STAFF_TEST_SHARED_SECRET: process.env.GH_STAFF_TEST_SHARED_SECRET,
+    };
     try {
       const secret = 'a'.repeat(40);
+      delete process.env.K_SERVICE;
+      delete process.env.VERCEL_ENV;
+      delete process.env.GH_DEPLOYMENT_ENV;
+      delete process.env.GH_RUNTIME_ENV;
       process.env.GH_STAFF_TEST_SHARED_SECRET = secret;
       process.env.APP_ENV = 'production';
 
@@ -221,10 +250,10 @@ async function main() {
       const badAuthRes = await verifyInternalStaff(badTokenReq);
       assert.equal(badAuthRes.authorized, false);
     } finally {
-      if (prevAppEnv === undefined) delete process.env.APP_ENV;
-      else process.env.APP_ENV = prevAppEnv;
-      if (prevSecret === undefined) delete process.env.GH_STAFF_TEST_SHARED_SECRET;
-      else process.env.GH_STAFF_TEST_SHARED_SECRET = prevSecret;
+      for (const [k, v] of Object.entries(savedSec07Env)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
     }
   });
 
@@ -619,7 +648,7 @@ async function main() {
     const rules = Array.isArray(config.rules) ? config.rules : [config.rules];
     const disallow = rules[0]?.disallow;
     assert.ok(Array.isArray(disallow));
-    for (const expected of ['/api/', '/admin/', '/account/', '/my-properties', '/post-property', '/compression-gallery', '/compare']) {
+    for (const expected of ['/api/', '/admin/', '/account/', '/my-properties', '/post-property/new', '/compression-gallery', '/compare']) {
       assert.ok(disallow.includes(expected), `robots.ts must disallow ${expected}`);
     }
   });

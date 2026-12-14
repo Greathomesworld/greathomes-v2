@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { isIP } from 'node:net';
 import { enterTestIsolationForRequest } from './testIsolationContext';
 
@@ -114,12 +115,10 @@ function constantTimeSecretEquals(supplied: string | null | undefined, expected:
   if (!supplied || !expected) return false;
   const s = supplied.trim();
   const e = expected.trim();
-  if (e.length < 16 || s.length !== e.length) return false;
-  let diff = 0;
-  for (let i = 0; i < e.length; i++) {
-    diff |= s.charCodeAt(i) ^ e.charCodeAt(i);
-  }
-  return diff === 0;
+  if (e.length < 16 || s.length === 0) return false;
+  const digestS = crypto.createHash('sha256').update(s, 'utf8').digest();
+  const digestE = crypto.createHash('sha256').update(e, 'utf8').digest();
+  return crypto.timingSafeEqual(digestS, digestE);
 }
 
 /**

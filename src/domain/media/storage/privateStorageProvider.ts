@@ -11,6 +11,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { isPreviewRuntime } from '@/src/db/client';
 import { isProductionDeployment } from '@/src/lib/config';
+import { resolveRuntimeEnvironment } from '@/src/lib/runtimeEnv.mjs';
 import {
   TEST_PRIVATE_STORAGE_DIR,
   isTestIsolationActive,
@@ -134,12 +135,8 @@ export function resolvePrivateStorageEnvPrefix(
  * deployment where private R2 storage MUST fail closed instead of falling back to local disk.
  */
 export function isPrivateR2RequiredRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (isProductionDeployment(env)) {
-    return true;
-  }
-  const vercelEnv = (env.VERCEL_ENV || '').trim().toLowerCase();
-  const appEnv = (env.APP_ENV || env.GH_DEPLOYMENT_ENV || '').trim().toLowerCase();
-  return vercelEnv === 'preview' || appEnv === 'preview' || appEnv === 'staging';
+  const resolved = resolveRuntimeEnvironment(env);
+  return resolved === 'production' || resolved === 'preview' || resolved === 'staging';
 }
 
 export function hasAnyPrivateR2EnvVar(env: NodeJS.ProcessEnv = process.env): boolean {

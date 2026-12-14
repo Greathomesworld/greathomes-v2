@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { sql, eq, and, desc } from 'drizzle-orm';
-import { getDb, isPreviewOrProdDeployment } from '../../db/client';
+import { getDb } from '../../db/client';
+import { isStrictTestEnvironment as isCanonicalStrictTestEnvironment } from '../../lib/persistenceGuard';
 import {
   customers,
   customerPartnerProfiles,
@@ -948,15 +949,7 @@ export class PartnerService {
   }
 
   private isStrictTestEnvironment(): boolean {
-    if (process.env.NODE_ENV !== 'test') return false;
-    if (isPreviewOrProdDeployment()) return false;
-    if (
-      process.env.VERCEL_ENV === 'production' ||
-      process.env.VERCEL_ENV === 'preview'
-    ) {
-      return false;
-    }
-    return true;
+    return isCanonicalStrictTestEnvironment();
   }
 
   private isTestMemoryActive(): boolean {

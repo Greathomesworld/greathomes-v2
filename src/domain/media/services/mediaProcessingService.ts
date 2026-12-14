@@ -1,4 +1,5 @@
-import sharp from 'sharp';
+import crypto from 'node:crypto';
+import sharp, { type Metadata } from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { getStorageProvider } from '../storage/storageProvider';
 import {
@@ -23,6 +24,7 @@ export interface MediaVariantSet {
   watermarkedAvif?: string;
   watermarkedJpg?: string;
   publicUrl: string; // Canonical public URL (watermarked WebP for property photos, clean SVG/WebP for logos)
+  checksumSha256?: string; // Authoritative upload-time SHA-256 hex digest for PDF documents (brochures/floor plans)
 }
 
 export type MediaProfile = 'PHOTO' | 'LOGO' | 'FLOOR_PLAN' | 'MASTER_PLAN' | 'DOCUMENT';
@@ -230,6 +232,7 @@ export class MediaProcessingService {
     // 3. PIPELINE A: PDF Documents (Brochures, PDF Floor Plans)
     if (validation.detectedType === 'DOCUMENT' || normalizedMime === 'application/pdf') {
       const origKey = `${baseKey}/original_${sanitizedName}`;
+      const checksumSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
       const origResult = await storage.put(origKey, buffer, {
         contentType: 'application/pdf',
         isImmutableOriginal: true,
@@ -252,6 +255,7 @@ export class MediaProcessingService {
           original: origResult.url,
           thumbnail: origResult.url,
           publicUrl: origResult.url,
+          checksumSha256,
         },
         processingStatus: 'READY',
       };
@@ -303,7 +307,7 @@ export class MediaProcessingService {
       }
 
       // Case B2: Raster Logo / Identity Asset (PNG, WebP, JPEG, AVIF) -> Clean unwatermarked WebP preserving alpha
-      let metadata: sharp.Metadata;
+      let metadata: Metadata;
       try {
         metadata = await sharp(buffer, { failOn: 'error' }).metadata();
       } catch {
@@ -375,7 +379,7 @@ export class MediaProcessingService {
 
     // 5. PIPELINE C: Eligible Property Photographs, Floor Plans, Master Plans, Location Maps, Resale & Rental Photos
     // Server-enforced mandatory watermark + single permanent WebP object (`public_wm.webp`)
-    let metadata: sharp.Metadata;
+    let metadata: Metadata;
     try {
       metadata = await sharp(buffer, { failOn: 'error' }).metadata();
     } catch {

@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import sharp, { type Metadata, type OutputInfo } from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import {
   getStorageProvider,
@@ -257,7 +257,7 @@ export async function processSubmissionImageBuffer(
     }
   }
 
-  let inputMeta: sharp.Metadata;
+  let inputMeta: Metadata;
   try {
     inputMeta = await sharp(buffer, {
       failOn: 'error',
@@ -368,7 +368,7 @@ export async function processSubmissionImageBuffer(
   }
 
   let outputData: Buffer;
-  let outputInfo: sharp.OutputInfo;
+  let outputInfo: OutputInfo;
   try {
     const rendered = await sharp(buffer, {
       failOn: 'error',

@@ -497,8 +497,11 @@ async function runTests() {
     });
 
     // Ledger baseline & dependency graph
+    const lastIdxPadded = String(migrations[migrations.length - 1].idx).padStart(4, '0');
+    assert.equal(migrations.length, 26);
+    assert.equal(lastIdxPadded, '0025');
     assert.equal(plan.ledgerBaseline.appliedRange, '0000–0007');
-    assert.equal(plan.ledgerBaseline.missingRange, '0008–0014');
+    assert.equal(plan.ledgerBaseline.missingRange, `0008–${lastIdxPadded}`);
     assert.equal(plan.dependencyGraph.length, 7);
     const node14 = plan.dependencyGraph.find((d) => d.idx === 14);
     assert.equal(node14?.scopeStatus, 'EXCLUDED_0014');

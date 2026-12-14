@@ -41,6 +41,7 @@ export interface RunMigrationsOptions {
   allowProductionRead?: boolean;
   approve0014?: boolean;
   json?: boolean;
+  redactConnectionLogs?: boolean;
   drizzleDirOverride?: string;
   envOverride?: Partial<NodeJS.ProcessEnv> & Record<string, string | undefined>;
   clientFactory?: (connectionString: string) => MigrationClient;
@@ -53,6 +54,7 @@ export interface RunMigrationsResult {
   pending: string[];
   selected: string[];
   report?: PreflightReport;
+  migration0022Integrity?: Migration0022IntegritySummary;
 }
 
 export async function verifySchemaIntegrity(client: QueryableClient): Promise<void> {
@@ -344,6 +346,229 @@ export async function verifyMigration0018Integrity(
   }
 }
 
+export const MIGRATION_0022_TAG = '0022_property_portfolio_engine';
+export const MIGRATION_0022_WHEN = 1802500000000;
+export const MIGRATION_0022_TABLES = [
+  'portfolio_clients',
+  'property_portfolios',
+  'portfolio_property_items',
+  'portfolio_versions',
+  'portfolio_version_item_snapshots',
+  'portfolio_sharing_events',
+] as const;
+export const MIGRATION_0022_REQUIRED_TRIGGER = 'trg_enforce_portfolio_items_max_limit';
+export const MIGRATION_0022_EXPECTED_FK_COUNT = 25;
+export const MIGRATION_0022_REQUIRED_INDEXES = [
+  'idx_portfolio_clients_assigned_staff',
+  'idx_portfolio_clients_created_by_staff',
+  'idx_portfolio_clients_customer_id',
+  'idx_portfolio_clients_source_enquiry',
+  'idx_portfolio_clients_updated_at',
+  'idx_property_portfolios_client',
+  'idx_property_portfolios_owner_status',
+  'idx_property_portfolios_assigned_status',
+  'idx_property_portfolios_status_updated',
+  'idx_portfolio_items_portfolio_sort',
+  'uq_portfolio_items_portfolio_project',
+  'uq_portfolio_items_portfolio_resale',
+  'uq_portfolio_items_portfolio_rental',
+  'idx_portfolio_versions_portfolio_ver_desc',
+  'idx_portfolio_ver_snapshots_version_sort',
+  'idx_portfolio_sharing_portfolio',
+  'idx_portfolio_sharing_version',
+  'idx_portfolio_sharing_expires',
+] as const;
+
+export interface Migration0022IntegritySummary {
+  tablesVerified: string[];
+  triggerVerified: string;
+  foreignKeyCount: number;
+  validatedForeignKeyCount: number;
+  unvalidatedConstraintCount: number;
+  requiredIndexesVerified: number;
+  totalIndexCount: number;
+  invalidOrUnreadyIndexCount: number;
+  ledgerRowId: number;
+}
+
+/**
+ * Strictly read-only, fully parameterized post-Migration-0022 integrity verification:
+ * 1. Verifies all 6 portfolio tables exist in public schema.
+ * 2. Verifies trg_enforce_portfolio_items_max_limit trigger exists on public.portfolio_property_items.
+ * 3. Verifies exact expected foreign-key count (25) across the 6 portfolio tables and that all FKs are validated.
+ * 4. Verifies zero unvalidated constraints exist on the 6 portfolio tables.
+ * 5. Verifies all 18 required Migration 0022 indexes exist and zero invalid/unready indexes exist on the 6 tables.
+ * 6. Verifies drizzle.__drizzle_migrations records Migration 0022 (when=1802500000000) with matching SHA-256 hash.
+ *
+ * NEVER applies or reruns Migration 0022 and NEVER executes DDL/DML statements.
+ */
+export async function verifyMigration0022Integrity(
+  client: QueryableClient,
+  expectedHash?: string
+): Promise<Migration0022IntegritySummary> {
+  const portfolioTables = [...MIGRATION_0022_TABLES];
+
+  // 1. Verify all 6 portfolio tables exist
+  const tablesRes = await client.query<{ tablename: string }>(
+    `
+    SELECT tablename
+    FROM pg_tables
+    WHERE schemaname = 'public'
+      AND tablename = ANY($1::text[])
+    ORDER BY tablename ASC
+    `,
+    [portfolioTables]
+  );
+  const foundTables = new Set(tablesRes.rows.map((r) => r.tablename));
+  const missingTables = portfolioTables.filter((t) => !foundTables.has(t));
+  if (missingTables.length > 0) {
+    throw new Error(
+      `Post-Migration-0022 verification failed: missing portfolio table(s): ${missingTables.join(', ')}.`
+    );
+  }
+
+  // 2. Verify max-items trigger exists on public.portfolio_property_items
+  const triggerRes = await client.query<{ tgname: string }>(
+    `
+    SELECT t.tgname
+    FROM pg_trigger t
+    JOIN pg_class cls ON cls.oid = t.tgrelid
+    JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+    WHERE NOT t.tgisinternal
+      AND ns.nspname = 'public'
+      AND cls.relname = $1
+      AND t.tgname = $2
+    `,
+    ['portfolio_property_items', MIGRATION_0022_REQUIRED_TRIGGER]
+  );
+  if (triggerRes.rows.length === 0) {
+    throw new Error(
+      `Post-Migration-0022 verification failed: missing trigger ${MIGRATION_0022_REQUIRED_TRIGGER} on public.portfolio_property_items.`
+    );
+  }
+
+  // 3. Verify foreign-key count and validation state across all 6 portfolio tables
+  const fkRes = await client.query<{ fk_count: number; validated_fk_count: number }>(
+    `
+    SELECT
+      count(*)::int AS fk_count,
+      count(*) FILTER (WHERE c.convalidated)::int AS validated_fk_count
+    FROM pg_constraint c
+    JOIN pg_class cls ON cls.oid = c.conrelid
+    JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+    WHERE ns.nspname = 'public'
+      AND cls.relname = ANY($1::text[])
+      AND c.contype = 'f'
+    `,
+    [portfolioTables]
+  );
+  const fkRow = fkRes.rows[0];
+  const fkCount = Number(fkRow?.fk_count ?? 0);
+  const validatedFkCount = Number(fkRow?.validated_fk_count ?? 0);
+  if (fkCount !== MIGRATION_0022_EXPECTED_FK_COUNT) {
+    throw new Error(
+      `Post-Migration-0022 verification failed: expected ${MIGRATION_0022_EXPECTED_FK_COUNT} portfolio foreign keys, found ${fkCount}.`
+    );
+  }
+  if (validatedFkCount !== fkCount) {
+    throw new Error(
+      `Post-Migration-0022 verification failed: found ${fkCount - validatedFkCount} unvalidated portfolio foreign key(s).`
+    );
+  }
+
+  // 4. Verify zero unvalidated constraints of any kind on the 6 portfolio tables
+  const unvalidatedRes = await client.query<{ conname: string }>(
+    `
+    SELECT c.conname
+    FROM pg_constraint c
+    JOIN pg_class cls ON cls.oid = c.conrelid
+    JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+    WHERE ns.nspname = 'public'
+      AND cls.relname = ANY($1::text[])
+      AND NOT c.convalidated
+    ORDER BY c.conname ASC
+    `,
+    [portfolioTables]
+  );
+  if (unvalidatedRes.rows.length > 0) {
+    throw new Error(
+      `Post-Migration-0022 verification failed: unvalidated constraint(s) detected on portfolio tables: ${unvalidatedRes.rows.map((r) => r.conname).join(', ')}.`
+    );
+  }
+
+  // 5. Verify all required 0022 indexes exist and zero invalid/unready indexes exist
+  const indexesRes = await client.query<{ indexname: string }>(
+    `
+    SELECT indexname
+    FROM pg_indexes
+    WHERE schemaname = 'public'
+      AND tablename = ANY($1::text[])
+    ORDER BY indexname ASC
+    `,
+    [portfolioTables]
+  );
+  const foundIndexes = new Set(indexesRes.rows.map((r) => r.indexname));
+  const missingIndexes = MIGRATION_0022_REQUIRED_INDEXES.filter((idx) => !foundIndexes.has(idx));
+  if (missingIndexes.length > 0) {
+    throw new Error(
+      `Post-Migration-0022 verification failed: missing portfolio index(es): ${missingIndexes.join(', ')}.`
+    );
+  }
+
+  const invalidIdxRes = await client.query<{ indexname: string }>(
+    `
+    SELECT idx.relname AS indexname
+    FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_class tbl ON tbl.oid = i.indrelid
+    JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+    WHERE ns.nspname = 'public'
+      AND tbl.relname = ANY($1::text[])
+      AND (NOT i.indisvalid OR NOT i.indisready)
+    ORDER BY idx.relname ASC
+    `,
+    [portfolioTables]
+  );
+  if (invalidIdxRes.rows.length > 0) {
+    throw new Error(
+      `Post-Migration-0022 verification failed: invalid or unready portfolio index(es) detected: ${invalidIdxRes.rows.map((r) => r.indexname).join(', ')}.`
+    );
+  }
+
+  // 6. Verify Drizzle migration ledger record for 0022
+  const ledgerRes = await client.query<{ id: number; hash: string; created_at: string }>(
+    `
+    SELECT id, hash, created_at::text AS created_at
+    FROM "drizzle"."__drizzle_migrations"
+    WHERE created_at = $1
+    `,
+    [MIGRATION_0022_WHEN]
+  );
+  const ledgerRow = ledgerRes.rows[0];
+  if (!ledgerRow) {
+    throw new Error(
+      `Post-Migration-0022 verification failed: Migration 0022 (created_at=${MIGRATION_0022_WHEN}) is missing from drizzle.__drizzle_migrations.`
+    );
+  }
+  if (expectedHash && ledgerRow.hash !== expectedHash) {
+    throw new Error(
+      `Post-Migration-0022 verification failed: Migration 0022 ledger hash mismatch (expected ${expectedHash}, found ${ledgerRow.hash}).`
+    );
+  }
+
+  return {
+    tablesVerified: tablesRes.rows.map((r) => r.tablename),
+    triggerVerified: triggerRes.rows[0].tgname,
+    foreignKeyCount: fkCount,
+    validatedForeignKeyCount: validatedFkCount,
+    unvalidatedConstraintCount: 0,
+    requiredIndexesVerified: MIGRATION_0022_REQUIRED_INDEXES.length,
+    totalIndexCount: indexesRes.rows.length,
+    invalidOrUnreadyIndexCount: 0,
+    ledgerRowId: Number(ledgerRow.id),
+  };
+}
+
 export function parseMigrationCliArgs(argv: string[]): RunMigrationsOptions {
   const opts: RunMigrationsOptions = {};
   for (const arg of argv) {
@@ -535,11 +760,28 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
     }
 
     const tc = verifiedTarget.classification;
+    const redactLogs = merged.redactConnectionLogs === true;
+    const loggedHost = redactLogs ? '[REDACTED_HOST]' : tc.hostname;
+    const loggedUser = redactLogs ? '[REDACTED_USER]' : meta?.db_user || 'unknown';
     console.log(
-      `[db:migrate] Mode: ${mode} | Classification: ${tc.classification} | Host: ${tc.hostname} | DB: ${dbName} | User: ${meta?.db_user || 'unknown'}`
+      `[db:migrate] Mode: ${mode} | Classification: ${tc.classification} | Host: ${loggedHost} | DB: ${dbName} | User: ${loggedUser}`
     );
     for (const w of tc.warnings) {
-      console.log(`[db:migrate] Note: ${w}`);
+      let loggedWarning = w;
+      if (redactLogs) {
+        loggedWarning = redactSecretsInText(loggedWarning);
+        if (tc.hostname) {
+          loggedWarning = loggedWarning.split(tc.hostname).join('[REDACTED_HOST]');
+        }
+        loggedWarning = loggedWarning.replace(
+          /[a-z0-9-]+(?:\.[a-z0-9-]+)*\.neon\.tech/gi,
+          '[REDACTED_HOST]'
+        );
+        if (meta?.db_user && meta.db_user.length >= 3) {
+          loggedWarning = loggedWarning.split(meta.db_user).join('[REDACTED_USER]');
+        }
+      }
+      console.log(`[db:migrate] Note: ${loggedWarning}`);
     }
 
     // Step 4: Strictly read-only execution for PREFLIGHT, DRY_RUN, PLAN, VERIFY
@@ -555,6 +797,13 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
           only: merged.only,
           approve0014,
         });
+
+        let migration0022Integrity: Migration0022IntegritySummary | undefined;
+        if (mode === 'VERIFY' && report.ledger.appliedTags.includes(MIGRATION_0022_TAG)) {
+          const mig0022 = migrations.find((m) => m.idx === 22);
+          migration0022Integrity = await verifyMigration0022Integrity(client, mig0022?.hash);
+        }
+
         await client.query('ROLLBACK');
 
         const selection = selectMigrationsForExecution(
@@ -592,6 +841,7 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
           pending: report.ledger.pendingTags,
           selected: selection.selected.map((m) => m.tag),
           report,
+          ...(migration0022Integrity ? { migration0022Integrity } : {}),
         };
       } catch (err) {
         await client.query('ROLLBACK').catch(() => undefined);
@@ -677,11 +927,16 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
       ...toApply.map((m) => m.idx),
       -1
     );
+    let migration0022Integrity: Migration0022IntegritySummary | undefined;
     if (maxAppliedIdx >= 14) {
       await verifySchemaIntegrity(client);
       if (maxAppliedIdx >= 18) {
         const mig0018 = migrations.find((m) => m.idx === 18);
         await verifyMigration0018Integrity(client, mig0018?.hash);
+      }
+      if (maxAppliedIdx >= 22) {
+        const mig0022 = migrations.find((m) => m.idx === 22);
+        migration0022Integrity = await verifyMigration0022Integrity(client, mig0022?.hash);
       }
       console.log(
         `[db:migrate] All ${appliedCount} selected migration(s) applied and full post-migration verification passed.`
@@ -698,6 +953,7 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
       applied: appliedCount,
       pending: ledgerAudit.pendingMigrations.map((m) => m.tag),
       selected: toApply.map((m) => m.tag),
+      ...(migration0022Integrity ? { migration0022Integrity } : {}),
     };
   } finally {
     if (advisoryLockAcquired) {

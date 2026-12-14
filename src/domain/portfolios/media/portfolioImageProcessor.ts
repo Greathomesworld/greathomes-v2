@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import sharp, { type Metadata, type OutputInfo } from 'sharp';
 import type {
   PortfolioPdfLayoutFormat,
   ResolvedPdfImage,
@@ -189,7 +189,7 @@ async function encodeBaselineJpeg(
   maxWidth: number,
   maxHeight: number,
   quality: number
-): Promise<{ data: Buffer; info: sharp.OutputInfo }> {
+): Promise<{ data: Buffer; info: OutputInfo }> {
   return await sharp(rawBuffer, {
     failOn: 'error',
     limitInputPixels: MAX_INPUT_IMAGE_PIXELS,
@@ -359,7 +359,7 @@ export async function processPortfolioImageForPdf(
       rawWidth = fastDims.width;
       rawHeight = fastDims.height;
     } else {
-      let meta: sharp.Metadata;
+      let meta: Metadata;
       try {
         meta = await sharp(rawBuffer, {
           failOn: 'error',
@@ -435,7 +435,7 @@ export async function processPortfolioImageForPdf(
     const bounds = getDimensionBoundsForSlot(slotRole, targetFormat);
     const primaryQuality = getPrimaryJpegQualityForSlot(slotRole, targetFormat);
 
-    let encoded: { data: Buffer; info: sharp.OutputInfo };
+    let encoded: { data: Buffer; info: OutputInfo };
     let usedRetryQuality = false;
 
     try {

@@ -5,6 +5,7 @@ import { isAiStudioRuntime, isPreviewRuntime } from '../../src/db/client';
 
 export const KNOWN_PRODUCTION_COMPUTE_HOSTS = ['ep-royal-smoke-b3uti4fv'] as const;
 export const ADVISORY_LOCK_KEY = 625629901;
+export const DISPOSABLE_CLONE_URL_ENV = 'CLONE_DIRECT_URL' as const;
 
 export type MigrationTargetKind = 'preview' | 'production';
 export type MigrationMode = 'APPLY' | 'DRY_RUN' | 'PREFLIGHT' | 'PLAN' | 'VERIFY';
@@ -87,6 +88,7 @@ export interface ClassifyTargetParams {
   allowProductionMigrations?: boolean;
   allowProductionRead?: boolean;
   allowDisposableTest?: boolean;
+  requireDirectConnection?: boolean;
 }
 
 export interface MigrationLedgerRow {
@@ -280,6 +282,18 @@ export function isKnownProductionComputeHost(hostnameOrUrl: string): boolean {
   return KNOWN_PRODUCTION_COMPUTE_HOSTS.some((id) => hostname.includes(id.toLowerCase()));
 }
 
+export function isNeonPoolerHostname(hostnameOrUrl: string): boolean {
+  const value = hostnameOrUrl.trim().toLowerCase();
+  if (!value) return false;
+  let hostname = value;
+  if (value.includes('://')) {
+    const info = extractComputeHostAndBase(value);
+    if (!info.valid) return false;
+    hostname = info.hostname;
+  }
+  return /-pooler(?:\.|$)/i.test(hostname);
+}
+
 /**
  * Classifies and enforces fail-closed environment/target safety for migration commands.
  *
@@ -411,14 +425,17 @@ export function resolveAndClassifyMigrationTarget(params: ClassifyTargetParams):
     };
   }
 
-  // Prevent --target=preview from ever reading DATABASE_URL and vice versa
-  if (effectiveTarget === 'preview' && envSource === 'DATABASE_URL') {
+  // Prevent --target=preview from ever reading DATABASE_URL or DIRECT_DATABASE_URL and vice versa
+  if (
+    effectiveTarget === 'preview' &&
+    (envSource === 'DATABASE_URL' || envSource === 'DIRECT_DATABASE_URL')
+  ) {
     return {
       resolvedUrl: null,
       classification: {
         classification: 'BLOCKED_PRODUCTION_TARGET',
         allowedForMode: false,
-        blockReason: 'Target "preview" cannot read from DATABASE_URL. Configure and use PREVIEW_DATABASE_URL explicitly.',
+        blockReason: `Target "preview" cannot read from ${envSource}. Configure and use PREVIEW_DATABASE_URL or CLONE_DIRECT_URL explicitly.`,
         requestedTarget: 'preview',
         envSource,
         redactedUrl: redactDatabaseUrl(rawUrl),
@@ -472,14 +489,19 @@ export function resolveAndClassifyMigrationTarget(params: ClassifyTargetParams):
 
   const isProdHost = isKnownProductionComputeHost(hostInfo.hostname);
   const redactedUrl = redactDatabaseUrl(rawUrl);
+  const isDisposableCloneTarget =
+    envSource === DISPOSABLE_CLONE_URL_ENV || params.requireDirectConnection === true;
 
-  // Check compute endpoint collision against DATABASE_URL when targeting preview/test
+  // Check compute endpoint collision against DATABASE_URL when targeting standard preview/test.
+  // Disposable clone targets (CLONE_DIRECT_URL) must NEVER read DATABASE_URL or DIRECT_DATABASE_URL.
   let matchesDatabaseUrlHost = false;
-  const appDbUrl = sanitizeUrlValue(env.DATABASE_URL);
-  if (appDbUrl && envSource !== 'DATABASE_URL') {
-    const appHost = extractComputeHostAndBase(appDbUrl);
-    if (appHost.valid && appHost.baseComputeId === hostInfo.baseComputeId) {
-      matchesDatabaseUrlHost = true;
+  if (envSource !== 'DATABASE_URL' && envSource !== DISPOSABLE_CLONE_URL_ENV) {
+    const appDbUrl = sanitizeUrlValue(env.DATABASE_URL);
+    if (appDbUrl) {
+      const appHost = extractComputeHostAndBase(appDbUrl);
+      if (appHost.valid && appHost.baseComputeId === hostInfo.baseComputeId) {
+        matchesDatabaseUrlHost = true;
+      }
     }
   }
 
@@ -497,7 +519,9 @@ export function resolveAndClassifyMigrationTarget(params: ClassifyTargetParams):
         classification: {
           classification: 'BLOCKED_PRODUCTION_TARGET',
           allowedForMode: false,
-          blockReason: `FATAL SAFETY BLOCK: Target "preview" resolved to Production Neon compute host "${hostInfo.hostname}" (${redactedUrl}). Production must never be targeted via preview workflows.`,
+          blockReason: isDisposableCloneTarget
+            ? 'FATAL SAFETY BLOCK: Disposable clone target resolved to a known Production compute endpoint. Production must never be targeted via rehearsal workflows.'
+            : `FATAL SAFETY BLOCK: Target "preview" resolved to Production Neon compute host "${hostInfo.hostname}" (${redactedUrl}). Production must never be targeted via preview workflows.`,
           requestedTarget: 'preview',
           envSource,
           redactedUrl,
@@ -535,9 +559,92 @@ export function resolveAndClassifyMigrationTarget(params: ClassifyTargetParams):
       };
     }
 
+    // Disposable clone / direct-connection enforcement (applies to all modes even when target=preview)
+    if (isDisposableCloneTarget) {
+      if (isNeonPoolerHostname(hostInfo.hostname) || hostInfo.hostname.includes('-pooler')) {
+        return {
+          resolvedUrl: rawUrl,
+          classification: {
+            classification: 'AMBIGUOUS_TARGET',
+            allowedForMode: false,
+            blockReason:
+              'MIGRATION ABORTED: Disposable clone target requires a direct, unpooled Neon connection. Pooled (-pooler) hostnames are rejected.',
+            requestedTarget: 'preview',
+            envSource,
+            redactedUrl,
+            hostname: hostInfo.hostname,
+            baseComputeId: hostInfo.baseComputeId,
+            isKnownProductionComputeHost: false,
+            matchesDatabaseUrlHost: false,
+            logicalDatabaseName: dbName || undefined,
+            dbUser: params.dbMetadata?.currentUser,
+            serverVersion: params.dbMetadata?.serverVersion,
+            warnings,
+          },
+        };
+      }
+
+      if (envSource === DISPOSABLE_CLONE_URL_ENV) {
+        const previewUrl = sanitizeUrlValue(env.PREVIEW_DATABASE_URL);
+        if (previewUrl) {
+          const previewHost = extractComputeHostAndBase(previewUrl);
+          if (!previewHost.valid) {
+            return {
+              resolvedUrl: rawUrl,
+              classification: {
+                classification: 'AMBIGUOUS_TARGET',
+                allowedForMode: false,
+                blockReason:
+                  'FATAL SAFETY BLOCK: Active PREVIEW_DATABASE_URL could not be parsed to verify disposable clone endpoint isolation.',
+                requestedTarget: 'preview',
+                envSource,
+                redactedUrl,
+                hostname: hostInfo.hostname,
+                baseComputeId: hostInfo.baseComputeId,
+                isKnownProductionComputeHost: false,
+                matchesDatabaseUrlHost: false,
+                logicalDatabaseName: dbName || undefined,
+                dbUser: params.dbMetadata?.currentUser,
+                serverVersion: params.dbMetadata?.serverVersion,
+                warnings,
+              },
+            };
+          }
+
+          if (
+            previewHost.baseComputeId === hostInfo.baseComputeId ||
+            previewHost.hostname === hostInfo.hostname
+          ) {
+            return {
+              resolvedUrl: rawUrl,
+              classification: {
+                classification: 'AMBIGUOUS_TARGET',
+                allowedForMode: false,
+                blockReason:
+                  'FATAL SAFETY BLOCK: Disposable clone target matches the active Preview database compute endpoint. Refusing to target Preview as a disposable clone.',
+                requestedTarget: 'preview',
+                envSource,
+                redactedUrl,
+                hostname: hostInfo.hostname,
+                baseComputeId: hostInfo.baseComputeId,
+                isKnownProductionComputeHost: false,
+                matchesDatabaseUrlHost: false,
+                logicalDatabaseName: dbName || undefined,
+                dbUser: params.dbMetadata?.currentUser,
+                serverVersion: params.dbMetadata?.serverVersion,
+                warnings,
+              },
+            };
+          }
+        }
+      }
+    }
+
     if (dbNameLooksProduction) {
       warnings.push(
-        `Logical database name is "${dbName}" on isolated Preview compute host "${hostInfo.hostname}" (expected Neon branch inheritance; host isolation verified).`
+        isDisposableCloneTarget
+          ? 'Logical database name indicates a Production branch clone on an isolated direct compute endpoint (host isolation verified).'
+          : `Logical database name is "${dbName}" on isolated Preview compute host "${hostInfo.hostname}" (expected Neon branch inheritance; host isolation verified).`
       );
     }
 
@@ -631,6 +738,28 @@ export function resolveAndClassifyMigrationTarget(params: ClassifyTargetParams):
       };
     }
 
+    if ((params.mode === 'APPLY' || params.mode === 'DRY_RUN') && isNeonPoolerHostname(hostInfo.hostname)) {
+      return {
+        resolvedUrl: rawUrl,
+        classification: {
+          classification: 'PRODUCTION',
+          allowedForMode: false,
+          blockReason: `MIGRATION ABORTED: Production migrations must use a direct, unpooled Neon connection. Pooled endpoint "${hostInfo.hostname}" (-pooler) is rejected because session-level advisory locks and transactional DDL cannot safely execute through PgBouncer transaction pooling.`,
+          requestedTarget: effectiveTarget ?? 'production',
+          envSource,
+          redactedUrl,
+          hostname: hostInfo.hostname,
+          baseComputeId: hostInfo.baseComputeId,
+          isKnownProductionComputeHost: isProdHost,
+          matchesDatabaseUrlHost,
+          logicalDatabaseName: dbName || undefined,
+          dbUser: params.dbMetadata?.currentUser,
+          serverVersion: params.dbMetadata?.serverVersion,
+          warnings,
+        },
+      };
+    }
+
     if (params.mode !== 'APPLY' && isProdHost && !params.allowProductionRead) {
       return {
         resolvedUrl: rawUrl,
@@ -651,6 +780,12 @@ export function resolveAndClassifyMigrationTarget(params: ClassifyTargetParams):
           warnings,
         },
       };
+    }
+
+    if (isNeonPoolerHostname(hostInfo.hostname)) {
+      warnings.push(
+        `Pooled Neon hostname "${hostInfo.hostname}" (-pooler) detected for read-only Production inspection; Production APPLY/DRY_RUN require a direct, unpooled Neon connection string.`
+      );
     }
 
     return {

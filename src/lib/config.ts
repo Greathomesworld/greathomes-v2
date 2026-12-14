@@ -1,7 +1,9 @@
 import {
-  isPostgresPersistenceEnabled,
   isPreviewRuntime,
   isProductionRuntime,
+} from './runtimeEnv.mjs';
+import {
+  isPostgresPersistenceEnabled,
   resolveDatabaseConnection,
 } from '../db/client.ts';
 
@@ -160,21 +162,11 @@ export function isProduction(): boolean {
 /**
  * Multi-platform production deployment guard (Vercel, Cloud Run, Docker, self-hosted Node).
  * Fails closed whenever production indicators are active, unless explicitly running inside
- * a non-production preview/development environment (e.g., VERCEL_ENV=preview or APP_ENV=preview).
+ * a non-production server runtime (e.g., AI Studio, VERCEL_ENV=preview, or APP_ENV=preview).
+ * Never trusts client-prefixed NEXT_PUBLIC_APP_ENV.
  */
 export function isProductionDeployment(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!isProductionRuntime(env)) {
-    return false;
-  }
-  const publicAppEnv = (env.NEXT_PUBLIC_APP_ENV || '').trim().toLowerCase();
-  if (
-    publicAppEnv === 'preview' ||
-    publicAppEnv === 'development' ||
-    publicAppEnv === 'staging'
-  ) {
-    return false;
-  }
-  return true;
+  return isProductionRuntime(env);
 }
 
 export function isPostgresPersistence(): boolean {

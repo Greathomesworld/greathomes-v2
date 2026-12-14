@@ -7,6 +7,7 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { loadAndValidateJournal } from './lib/migration-safety';
 import {
@@ -532,8 +533,13 @@ async function main() {
     assert.equal(report.summary.databaseConnectionStatus, 'CONNECTED_READ_ONLY');
     assert.equal(report.targetIdentity.databaseName, 'greathomes-production');
     assert.equal(report.migrationLedger.recordedCount, 8);
+    const rawJournal = JSON.parse(
+      fs.readFileSync(path.join(drizzleDir, 'meta', '_journal.json'), 'utf8')
+    ) as { entries?: unknown[] };
+    const expectedJournalCount = Array.isArray(rawJournal.entries) ? rawJournal.entries.length : 0;
     assert.equal(report.migrationLedger.journalCount, migrations.length);
-    assert.equal(migrations.length, 17);
+    assert.equal(migrations.length, expectedJournalCount);
+    assert.ok(migrations.length >= 26, `Expected >=26 journal entries, got ${migrations.length}`);
     assert.equal(report.migration0013IndexDetail.exists, false);
     assert.equal(report.dataIntegrity.invalidBhk, 0);
     assert.equal(report.dataIntegrity.nullBhk, 1);

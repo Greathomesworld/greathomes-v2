@@ -451,13 +451,75 @@ async function main() {
     );
   });
 
+  await test('Rejects Neon -pooler hostnames for Production APPLY and DRY_RUN while allowing direct unpooled host', async () => {
+    const blockedPoolerApply = resolveAndClassifyMigrationTarget({
+      target: 'production',
+      mode: 'APPLY',
+      env: {
+        DATABASE_URL: PROD_URL,
+        ALLOW_PRODUCTION_MIGRATIONS: 'true',
+      },
+      allowProductionMigrations: true,
+    });
+    assert.equal(blockedPoolerApply.classification.classification, 'PRODUCTION');
+    assert.equal(blockedPoolerApply.classification.allowedForMode, false);
+    assert.ok(blockedPoolerApply.classification.blockReason?.includes('-pooler'));
+    assert.ok(blockedPoolerApply.classification.blockReason?.includes('direct, unpooled'));
+
+    const blockedPoolerDryRun = resolveAndClassifyMigrationTarget({
+      target: 'production',
+      mode: 'DRY_RUN',
+      env: {
+        DATABASE_URL: PROD_URL,
+        ALLOW_PRODUCTION_MIGRATIONS: 'true',
+      },
+      allowProductionMigrations: true,
+      allowProductionRead: true,
+    });
+    assert.equal(blockedPoolerDryRun.classification.allowedForMode, false);
+    assert.ok(blockedPoolerDryRun.classification.blockReason?.includes('-pooler'));
+
+    const { client } = createMockMigrationClient({});
+    await assert.rejects(
+      () =>
+        runMigrations({
+          target: 'production',
+          envOverride: {
+            DATABASE_URL: PROD_URL,
+            ALLOW_DB_MIGRATIONS: 'true',
+            ALLOW_PRODUCTION_MIGRATIONS: 'true',
+          },
+          allowProductionMigrations: true,
+          clientFactory: () => client,
+        }),
+      /direct, unpooled Neon connection/
+    );
+
+    const allowedDirectApply = resolveAndClassifyMigrationTarget({
+      target: 'production',
+      mode: 'APPLY',
+      env: {
+        DATABASE_URL: PROD_DIRECT_URL,
+        ALLOW_PRODUCTION_MIGRATIONS: 'true',
+      },
+      allowProductionMigrations: true,
+    });
+    assert.equal(allowedDirectApply.classification.classification, 'PRODUCTION');
+    assert.equal(allowedDirectApply.classification.allowedForMode, true);
+  });
+
   // =========================================================================
   // 2. Migration Integrity & SQL Analysis Tests
   // =========================================================================
   console.log('\n2. Migration Journal Integrity & SQL Policy Tests');
 
-  await test('Journal covers all 16 files (0000..0015) with contiguous idx, strictly increasing when, and deterministic SHA-256', () => {
-    assert.equal(realMigrations.length, 16);
+  const expectedLastIdxPadded = String(realMigrations[realMigrations.length - 1].idx).padStart(4, '0');
+  await test(`Journal covers all ${realMigrations.length} files (0000..${expectedLastIdxPadded}) with contiguous idx, strictly increasing when, and deterministic SHA-256`, () => {
+    const journalPath = path.resolve(process.cwd(), 'drizzle', 'meta', '_journal.json');
+    const rawJournal = JSON.parse(fs.readFileSync(journalPath, 'utf8')) as { entries: Array<{ idx: number; tag: string }> };
+    assert.equal(realMigrations.length, rawJournal.entries.length);
+    assert.equal(realMigrations.length, 26);
+    assert.equal(expectedLastIdxPadded, '0025');
     assert.equal(
       realMigrations[13].hash,
       '67c1df862d5dd7b1f954a976f885cc872490be432d4c663fd83b528996d6568c'
@@ -467,6 +529,7 @@ async function main() {
       '2691450fc6ee24d1523fdfd6e99b4d40c3c835fa4031223359ff3fc540d0ef91'
     );
     assert.equal(realMigrations[15].tag, '0015_visitor_location_intelligence');
+    assert.ok(realMigrations[realMigrations.length - 1].tag.startsWith(`${expectedLastIdxPadded}_`));
     for (const m of realMigrations) {
       assert.equal(m.hasCrLf, false, `${m.tag} unexpectedly has CRLF`);
       const recomputed = crypto.createHash('sha256').update(m.sql, 'utf8').digest('hex');
@@ -541,7 +604,7 @@ async function main() {
 
     assert.equal(res.target.classification, 'VERIFIED_PREVIEW');
     assert.equal(res.applied, 0);
-    assert.equal(res.pending.length, 8); // 0008..0015
+    assert.equal(res.pending.length, realMigrations.length - 8); // 0008..0025 derived from current journal
     assert.ok(res.report);
     assert.equal(res.report.readiness, 'READY_WITH_WARNINGS');
     assert.equal(res.report.phase3Readiness.totalConfigs, 141);

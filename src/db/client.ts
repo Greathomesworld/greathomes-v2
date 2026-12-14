@@ -1,6 +1,22 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
+import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
+import {
+  isAiStudioRuntime,
+  isPreviewRuntime,
+  isProductionRuntime,
+  isPreviewOrProdDeployment,
+  isServerlessRuntime,
+  resolveRuntimeEnvironment,
+} from '../lib/runtimeEnv.mjs';
+
+export {
+  isAiStudioRuntime,
+  isPreviewRuntime,
+  isProductionRuntime,
+  isPreviewOrProdDeployment,
+  isServerlessRuntime,
+};
 
 type DrizzleDb = ReturnType<typeof drizzle<typeof schema>>;
 
@@ -44,69 +60,35 @@ export function redactConnectionSecrets(input: string): string {
 }
 
 /**
- * Explicitly detects AI Studio Cloud Run sandbox/preview runtimes via K_SERVICE prefix
- * (e.g., ais-dev-*, ais-pre-*). Case-insensitive and trimmed.
+ * Builds environment-appropriate pg.Pool options supported by pg@8.x / pg-pool@3.x.
+ *
+ * - Serverless runtimes: smaller max (5), faster idle eviction (10s), explicit TCP keepalive
+ *   initial delay (10s instead of Linux's 2-hour default), and allowExitOnIdle=true.
+ * - Non-serverless runtimes: preserves existing pool sizing and idle timeout behavior.
  */
-export function isAiStudioRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
-  const kService = (env.K_SERVICE || '').trim();
-  return /^ais-(dev|pre)-/i.test(kService);
-}
-
-/**
- * True for AI Studio sandbox/preview, Vercel Preview, and explicit preview/staging runtimes.
- */
-export function isPreviewRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (isAiStudioRuntime(env)) {
-    return true;
-  }
-  const vercelEnv = (env.VERCEL_ENV || '').trim().toLowerCase();
-  const appEnv = (env.APP_ENV || env.GH_DEPLOYMENT_ENV || '').trim().toLowerCase();
-  return vercelEnv === 'preview' || appEnv === 'preview' || appEnv === 'staging';
-}
-
-/**
- * True ONLY when running in an actual Production deployment.
- * AI Studio, Preview, staging, development, test, and local sandboxes always return false.
- * Preview/Staging/AI Studio detection strictly takes precedence over generic NODE_ENV.
- */
-export function isProductionRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (isAiStudioRuntime(env) || isPreviewRuntime(env)) {
-    return false;
+export function buildPgPoolConfig(
+  connectionString: string,
+  env: NodeJS.ProcessEnv = process.env
+): PoolConfig {
+  if (isServerlessRuntime(env)) {
+    return {
+      connectionString,
+      max: 5,
+      idleTimeoutMillis: 10_000,
+      connectionTimeoutMillis: 15_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+      allowExitOnIdle: true,
+    };
   }
 
-  const vercelEnv = (env.VERCEL_ENV || '').trim().toLowerCase();
-  const appEnv = (env.APP_ENV || env.GH_DEPLOYMENT_ENV || '').trim().toLowerCase();
-  const nodeEnv = (env.NODE_ENV || '').trim().toLowerCase();
-
-  if (vercelEnv === 'production' || appEnv === 'production') {
-    return true;
-  }
-  if (vercelEnv === 'development' || appEnv === 'development') {
-    return false;
-  }
-  return nodeEnv === 'production';
-}
-
-export function isPreviewOrProdDeployment(env: NodeJS.ProcessEnv = process.env): boolean {
-  const vercelEnv = (env.VERCEL_ENV || '').trim().toLowerCase();
-  const appEnv = (env.APP_ENV || env.GH_DEPLOYMENT_ENV || '').trim().toLowerCase();
-  const nodeEnv = (env.NODE_ENV || '').trim().toLowerCase();
-
-  if (isProductionRuntime(env)) {
-    return true;
-  }
-
-  // Explicit deployment flags are always preview/prod even under NODE_ENV=test
-  if (vercelEnv === 'preview' || appEnv === 'preview' || appEnv === 'staging') {
-    return true;
-  }
-
-  // AI Studio runtime is a preview deployment (while still permitting isolated NODE_ENV=test unit runs)
-  if (isAiStudioRuntime(env)) {
-    return nodeEnv !== 'test';
-  }
-
-  return false;
+  return {
+    connectionString,
+    max: 10,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 15_000,
+    keepAlive: true,
+  };
 }
 
 /**
@@ -120,16 +102,10 @@ export function isPreviewOrProdDeployment(env: NodeJS.ProcessEnv = process.env):
 export function resolveDatabaseConnection(
   env: NodeJS.ProcessEnv = process.env
 ): ResolvedDatabaseConnection {
-  const appEnv = (env.APP_ENV || env.GH_DEPLOYMENT_ENV || '').trim().toLowerCase();
-  const nodeEnv = (env.NODE_ENV || '').trim().toLowerCase();
+  const environment = resolveRuntimeEnvironment(env);
 
-  if (isPreviewRuntime(env)) {
+  if (environment === 'ai-studio' || environment === 'preview' || environment === 'staging') {
     const previewUrl = sanitizeConnectionString(env.PREVIEW_DATABASE_URL);
-    const environment: DatabaseRuntimeEnvironment = isAiStudioRuntime(env)
-      ? 'ai-studio'
-      : appEnv === 'staging'
-        ? 'staging'
-        : 'preview';
     return {
       url: previewUrl,
       source: previewUrl ? 'PREVIEW_DATABASE_URL' : null,
@@ -138,7 +114,7 @@ export function resolveDatabaseConnection(
     };
   }
 
-  if (isProductionRuntime(env)) {
+  if (environment === 'production') {
     const prodUrl = sanitizeConnectionString(env.DATABASE_URL);
     return {
       url: prodUrl,
@@ -153,7 +129,7 @@ export function resolveDatabaseConnection(
     url: localUrl,
     source: localUrl ? 'DATABASE_URL' : null,
     expectedEnvVar: 'DATABASE_URL',
-    environment: nodeEnv === 'test' ? 'test' : 'development',
+    environment: environment === 'test' ? 'test' : 'development',
   };
 }
 
@@ -312,13 +288,7 @@ export function getDb() {
       connectionString = connectionString.replace(/sslmode=(require|prefer|verify-ca)/g, 'sslmode=verify-full');
     }
     try {
-      pool = new Pool({
-        connectionString,
-        max: 10,
-        idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 15000,
-        keepAlive: true,
-      });
+      pool = new Pool(buildPgPoolConfig(connectionString));
       pool.on('error', (err) => {
         console.warn('PostgreSQL pool idle client error (handled):', redactConnectionSecrets(err?.message || String(err)));
       });

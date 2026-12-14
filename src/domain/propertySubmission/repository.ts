@@ -65,6 +65,7 @@ import { normalizeMediaPublicUrl } from '../../lib/mediaUtils.ts';
 import {
   PersistenceUnavailableError,
   isPersistenceUnavailableError,
+  isStrictTestEnvironment as isCanonicalStrictTestEnvironment,
 } from '../../lib/persistenceGuard.ts';
 import {
   CANONICAL_RESIDENTIAL_AMENITIES,
@@ -1764,7 +1765,7 @@ export class PropertySubmissionRepository {
   static createForTesting(
     options?: Omit<PropertySubmissionRepositoryOptions, 'allowTestMemoryPersistence'>
   ): PropertySubmissionRepository {
-    if (process.env.NODE_ENV !== 'test') {
+    if (!isCanonicalStrictTestEnvironment()) {
       throw new PropertySubmissionPersistenceError(
         'In-memory test repository construction is strictly restricted to NODE_ENV=test.'
       );
@@ -1787,16 +1788,7 @@ export class PropertySubmissionRepository {
   }
 
   private isStrictTestEnvironment(): boolean {
-    if (process.env.NODE_ENV !== 'test') {
-      return false;
-    }
-    if (
-      process.env.VERCEL_ENV === 'production' ||
-      process.env.VERCEL_ENV === 'preview'
-    ) {
-      return false;
-    }
-    return true;
+    return isCanonicalStrictTestEnvironment();
   }
 
   private isTestMemoryActive(): boolean {

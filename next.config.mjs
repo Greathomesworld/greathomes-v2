@@ -1,4 +1,5 @@
 import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js';
+import { isAiStudioRuntime, isProductionRuntime } from './src/lib/runtimeEnv.mjs';
 
 export default function (phase) {
   const isDev = phase === PHASE_DEVELOPMENT_SERVER;
@@ -23,21 +24,40 @@ export default function (phase) {
         },
       ];
 
-      const isProdRuntime =
-        process.env.VERCEL_ENV === 'production' ||
-        process.env.GH_RUNTIME_ENV === 'production';
+      const isAiStudioSandbox = isAiStudioRuntime(process.env);
+      const isProdRuntime = !isDev && isProductionRuntime(process.env);
 
-      const isAiStudioSandbox =
-        Boolean(process.env.K_SERVICE) && !process.env.VERCEL;
+      // Production uses strict active directives with no unsafe-eval and no third-party framing.
+      // Note: Removing 'unsafe-inline' from script-src requires nonce-based rendering across Next.js App Router
+      // and GoogleAnalytics; nonces are tracked as a separate architectural dependency so static/ISR routes remain intact.
+      const productionCspDirectives = [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' https://*.googletagmanager.com https://*.google-analytics.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https://images.unsplash.com https://media.greathomes.co.in https://*.r2.dev https://*.r2.cloudflarestorage.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.google-analytics.com https://*.googletagmanager.com https://img.youtube.com https://i.ytimg.com",
+        "media-src 'self' blob: https://media.greathomes.co.in https://*.r2.dev https://*.r2.cloudflarestorage.com",
+        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com",
+        "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.r2.dev https://*.r2.cloudflarestorage.com https://nominatim.openstreetmap.org",
+        "worker-src 'self' blob:",
+        "object-src 'none'",
+        "frame-ancestors 'self'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        'upgrade-insecure-requests',
+      ].join('; ');
 
       const cspReportOnlyDirectives = [
         "default-src 'self'",
         "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.googletagmanager.com https://*.google-analytics.com",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' data: https://fonts.gstatic.com",
-        "img-src 'self' data: blob: https://images.unsplash.com https://media.greathomes.co.in https://*.r2.dev https://*.r2.cloudflarestorage.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.google-analytics.com https://*.googletagmanager.com",
-        "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.r2.dev https://*.r2.cloudflarestorage.com",
+        "img-src 'self' data: blob: https://images.unsplash.com https://media.greathomes.co.in https://*.r2.dev https://*.r2.cloudflarestorage.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.google-analytics.com https://*.googletagmanager.com https://img.youtube.com https://i.ytimg.com",
+        "media-src 'self' blob: https://media.greathomes.co.in https://*.r2.dev https://*.r2.cloudflarestorage.com",
+        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com",
+        "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.r2.dev https://*.r2.cloudflarestorage.com https://nominatim.openstreetmap.org",
         "worker-src 'self' blob:",
+        "object-src 'none'",
         isAiStudioSandbox
           ? "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com"
           : "frame-ancestors 'self'",
@@ -63,7 +83,16 @@ export default function (phase) {
           value: 'max-age=31536000; includeSubDomains',
         },
         ...(isProdRuntime
-          ? []
+          ? [
+              {
+                key: 'X-Frame-Options',
+                value: 'SAMEORIGIN',
+              },
+              {
+                key: 'Content-Security-Policy',
+                value: productionCspDirectives,
+              },
+            ]
           : [
               {
                 key: 'Content-Security-Policy-Report-Only',

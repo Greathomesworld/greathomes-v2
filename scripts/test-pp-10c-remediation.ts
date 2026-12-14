@@ -41,6 +41,7 @@ import {
   resetRateLimitStoreForTesting,
 } from '../src/lib/rateLimit.ts';
 import { initializeTestRunnerSecret } from '../src/lib/testIsolationContext.ts';
+import { issueContinuationToken } from '../src/domain/enquiry/services/enquiryContinuationToken.ts';
 import { POST as postSiteVisitsRoute } from '../app/api/site-visits/route.ts';
 import { POST as postResaleStatusRoute } from '../app/api/resale/[id]/status/route.ts';
 import { POST as postRentStatusRoute } from '../app/api/rent/[id]/status/route.ts';
@@ -430,7 +431,11 @@ async function runPP10CTests() {
     await withEnv(
       {
         NODE_ENV: 'development',
+        K_SERVICE: undefined,
         VERCEL_ENV: undefined,
+        APP_ENV: undefined,
+        GH_DEPLOYMENT_ENV: undefined,
+        GH_RUNTIME_ENV: undefined,
         PERSISTENCE_PROVIDER: undefined,
         DATABASE_URL: undefined,
         ALLOW_DEV_MEMORY_RATE_LIMIT: undefined,
@@ -447,7 +452,11 @@ async function runPP10CTests() {
     await withEnv(
       {
         NODE_ENV: 'development',
+        K_SERVICE: undefined,
         VERCEL_ENV: undefined,
+        APP_ENV: undefined,
+        GH_DEPLOYMENT_ENV: undefined,
+        GH_RUNTIME_ENV: undefined,
         PERSISTENCE_PROVIDER: undefined,
         DATABASE_URL: undefined,
         ALLOW_DEV_MEMORY_RATE_LIMIT: 'true',
@@ -460,12 +469,15 @@ async function runPP10CTests() {
 
     // 3. Preview/Production WITH ALLOW_DEV_MEMORY_RATE_LIMIT=true -> still fails closed 503
     for (const prodEnv of [
-      { NODE_ENV: 'development', VERCEL_ENV: 'preview' },
-      { NODE_ENV: 'production', VERCEL_ENV: 'production' },
+      { NODE_ENV: 'development', VERCEL_ENV: 'preview', K_SERVICE: undefined },
+      { NODE_ENV: 'production', VERCEL_ENV: 'production', K_SERVICE: undefined },
     ]) {
       await withEnv(
         {
           ...prodEnv,
+          APP_ENV: undefined,
+          GH_DEPLOYMENT_ENV: undefined,
+          GH_RUNTIME_ENV: undefined,
           PERSISTENCE_PROVIDER: undefined,
           DATABASE_URL: undefined,
           ALLOW_DEV_MEMORY_RATE_LIMIT: 'true',
@@ -795,12 +807,37 @@ async function runPP10CTests() {
   siteVisitRepository.enableTestMemoryPersistence(true);
   enableTestMemoryRateLimit(true);
 
-  await test('I-02.1: POST /api/site-visits returns 404 ENQUIRY_NOT_FOUND when parent enquiry does not exist and creates no orphan site visit', async () => {
+  await test('I-02.1: Unauthenticated POST /api/site-visits returns 401 and authenticated staff receives 404 ENQUIRY_NOT_FOUND with no orphan site visit', async () => {
     siteVisitRepository.clearMemoryForTesting();
-    const res = await postSiteVisitsRoute(
+
+    // Unauthenticated mutation is rejected with 401
+    const unauthRes = await postSiteVisitsRoute(
       new NextRequest('http://localhost:3000/api/site-visits', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-test-isolated': 'true' },
+        body: JSON.stringify({
+          enquiryId: 'enq_non_existent_999',
+          visitType: 'IN_PERSON',
+          preferredDate: '2026-12-25',
+          preferredTimeWindow: '10:00 AM - 12:00 PM',
+        }),
+      })
+    );
+    assert.equal(unauthRes.status, 401);
+    const unauthBody = await unauthRes.json();
+    assert.equal(unauthBody.code, 'UNAUTHORIZED');
+
+    // Authenticated staff lookup for non-existent enquiry returns 404 without creating orphans
+    const runnerSecret = initializeTestRunnerSecret();
+    const res = await postSiteVisitsRoute(
+      new NextRequest('http://localhost:3000/api/site-visits', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-test-isolated': 'true',
+          'x-staff-test-token': runnerSecret,
+          'x-staff-role': 'ADMIN',
+        },
         body: JSON.stringify({
           enquiryId: 'enq_non_existent_999',
           visitType: 'IN_PERSON',
@@ -819,6 +856,7 @@ async function runPP10CTests() {
     enquiryRepository.clearMemoryForTesting();
     siteVisitRepository.clearMemoryForTesting();
 
+    const issuedToken = issueContinuationToken();
     const parentEnquiry = await enquiryRepository.create({
       contextType: 'PROJECT',
       projectId: 'proj_sv_test',
@@ -826,14 +864,36 @@ async function runPP10CTests() {
       buyerPhone: '+919830055667',
       preferredContact: 'WHATSAPP',
       requestSiteVisit: false,
+      metadata: {
+        _continuation: issuedToken.record,
+      },
     });
+
+    // Reject unauthenticated call targeting existing enquiry
+    const unauthRes = await postSiteVisitsRoute(
+      new NextRequest('http://localhost:3000/api/site-visits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enquiryId: parentEnquiry.id,
+          projectId: 'proj_sv_test',
+          visitType: 'IN_PERSON',
+          preferredDate: '2026-12-28',
+          preferredTimeWindow: '11:00 AM - 1:00 PM',
+        }),
+      })
+    );
+    assert.equal(unauthRes.status, 401);
 
     const auditBefore = (await auditService.list({ resourceType: 'SITE_VISIT' })).total;
 
     const makeReq = () =>
       new NextRequest('http://localhost:3000/api/site-visits', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-enquiry-token': issuedToken.rawToken,
+        },
         body: JSON.stringify({
           enquiryId: parentEnquiry.id,
           projectId: 'proj_sv_test',

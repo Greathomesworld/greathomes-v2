@@ -16,13 +16,7 @@ const globalForBrochureSecret = globalThis as unknown as {
 };
 
 function getSigningSecret(): string {
-  const configured =
-    process.env.BROCHURE_TOKEN_SECRET?.trim() ||
-    process.env.CUSTOMER_AUTH_SECRET?.trim() ||
-    process.env.GH_STAFF_SESSION_SECRET?.trim() ||
-    process.env.CUSTOMER_SESSION_SECRET?.trim() ||
-    process.env.ADMIN_JWT_SECRET?.trim() ||
-    '';
+  const configured = process.env.BROCHURE_TOKEN_SECRET?.trim() || '';
 
   if (configured.length >= 32) {
     return configured;

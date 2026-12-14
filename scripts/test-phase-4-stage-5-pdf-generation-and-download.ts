@@ -1067,51 +1067,55 @@ async function main() {
       await lifecycleService.failVersionGeneration(portfolio.id, generatingV.id, 'Test cleanup', ownerActor);
     });
 
-    await runTest('C4. Missing stored PDF returns 404 STORED_PDF_MISSING; corrupted stored PDF returns 502 STORED_PDF_CORRUPTED', async () => {
+    await runTest('C4. Missing stored PDF returns 404 STORED_PDF_MISSING; corrupted stored PDF returns 502 STORED_PDF_CORRUPTED pre-header', async () => {
       const key = activeReadyV9.pdfStorageKey!;
       const originalBackup = Buffer.from(sandboxStorage.objects.get(key)!.buffer);
 
-      const bitFlipped = Buffer.from(originalBackup);
-      bitFlipped[Math.floor(bitFlipped.byteLength / 2)] ^= 0x01;
-      sandboxStorage.objects.get(key)!.buffer = bitFlipped;
+      try {
+        // Option A: bit-flipped payload with valid %PDF- header and matching byte length
+        // must be rejected BEFORE emitting HTTP 200 headers or releasing any PDF bytes.
+        const bitFlipped = Buffer.from(originalBackup);
+        bitFlipped[Math.floor(bitFlipped.byteLength / 2)] ^= 0x01;
+        sandboxStorage.objects.get(key)!.buffer = bitFlipped;
 
-      const midCorruptedDl = await genService.openAuthorizedPdfDownload(
-        portfolio.id,
-        activeReadyV9.id,
-        undefined,
-        ownerActor
-      );
-      await assert.rejects(
-        () => readStreamToBuffer(midCorruptedDl.stream),
-        (err: unknown) =>
-          err instanceof PortfolioPdfOperationError &&
-          err.code === 'STORED_PDF_CORRUPTED' &&
-          err.statusCode === 502
-      );
+        await assert.rejects(
+          () =>
+            genService.openAuthorizedPdfDownload(
+              portfolio.id,
+              activeReadyV9.id,
+              undefined,
+              ownerActor
+            ),
+          (err: unknown) =>
+            err instanceof PortfolioPdfOperationError &&
+            err.code === 'STORED_PDF_CORRUPTED' &&
+            err.statusCode === 502
+        );
 
-      sandboxStorage.objects.get(key)!.buffer = Buffer.alloc(originalBackup.byteLength, 0x41);
-      await assert.rejects(
-        () => genService.openAuthorizedPdfDownload(portfolio.id, activeReadyV9.id, undefined, ownerActor),
-        (err: unknown) =>
-          err instanceof PortfolioPdfOperationError &&
-          err.code === 'STORED_PDF_CORRUPTED' &&
-          err.statusCode === 502
-      );
+        sandboxStorage.objects.get(key)!.buffer = Buffer.alloc(originalBackup.byteLength, 0x41);
+        await assert.rejects(
+          () => genService.openAuthorizedPdfDownload(portfolio.id, activeReadyV9.id, undefined, ownerActor),
+          (err: unknown) =>
+            err instanceof PortfolioPdfOperationError &&
+            err.code === 'STORED_PDF_CORRUPTED' &&
+            err.statusCode === 502
+        );
 
-      sandboxStorage.objects.delete(key);
-      await assert.rejects(
-        () => genService.openAuthorizedPdfDownload(portfolio.id, activeReadyV9.id, undefined, ownerActor),
-        (err: unknown) =>
-          err instanceof PortfolioPdfOperationError &&
-          err.code === 'STORED_PDF_MISSING' &&
-          err.statusCode === 404
-      );
-
-      sandboxStorage.objects.set(key, {
-        buffer: originalBackup,
-        contentType: 'application/pdf',
-        cacheControl: 'private, no-cache, no-store, max-age=0',
-      });
+        sandboxStorage.objects.delete(key);
+        await assert.rejects(
+          () => genService.openAuthorizedPdfDownload(portfolio.id, activeReadyV9.id, undefined, ownerActor),
+          (err: unknown) =>
+            err instanceof PortfolioPdfOperationError &&
+            err.code === 'STORED_PDF_MISSING' &&
+            err.statusCode === 404
+        );
+      } finally {
+        sandboxStorage.objects.set(key, {
+          buffer: originalBackup,
+          contentType: 'application/pdf',
+          cacheControl: 'private, no-cache, no-store, max-age=0',
+        });
+      }
     });
 
     await runTest('C5. Cross-user SALES_EXECUTIVE rejected (403) on generate & download; SALES_MANAGER allowed', async () => {

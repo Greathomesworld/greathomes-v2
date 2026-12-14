@@ -313,37 +313,66 @@ function releaseReaderLockSafely(reader: ReadableStreamDefaultReader<Uint8Array>
   }
 }
 
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
+const VERIFIED_PDF_STREAM_CHUNK_BYTES = 64 * 1024; // 64 KB response flush slices
+
+function isValidSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && SHA256_HEX_REGEX.test(value.trim());
+}
+
 /**
- * Inspects ONLY the first chunk(s) sufficient for `%PDF-` magic bytes without buffering
- * the entire PDF in RAM before HTTP 200 headers are sent, then returns a passthrough
- * ReadableStream that hashes SHA-256 and enforces byte bounds chunk-by-chunk.
+ * Reads the complete private PDF object into a strictly bounded buffer BEFORE
+ * any HTTP 200 headers are emitted, enforcing:
+ *  1. Hard byte cap (`MAX_PORTFOLIO_PDF_DOWNLOAD_BYTES`) and `expectedByteLength` before buffering each chunk
+ *  2. Exact byte length match at EOF (detects truncation or unexpected trailing bytes)
+ *  3. Structural `%PDF-` magic header check
+ *  4. Constant-time SHA-256 verification against persisted `portfolio_versions.pdf_checksum_sha256`
+ *
+ * Guarantees corrupted, truncated, or oversized objects fail with HTTP 502 before any PDF byte is sent.
  */
-async function openVerifiedPdfPassthroughStream(
+async function readAndVerifyPrivatePdfBuffer(
   upstreamStream: ReadableStream<Uint8Array>,
   expectedByteLength: number,
   expectedSha256: string,
-  maxBytes: number = MAX_PORTFOLIO_PDF_DOWNLOAD_BYTES,
-  onFinalize?: () => Promise<void>
-): Promise<ReadableStream<Uint8Array>> {
+  maxBytes: number = MAX_PORTFOLIO_PDF_DOWNLOAD_BYTES
+): Promise<Buffer> {
+  if (
+    !Number.isInteger(expectedByteLength) ||
+    expectedByteLength <= 0 ||
+    expectedByteLength > maxBytes
+  ) {
+    await upstreamStream.cancel().catch(() => undefined);
+    throw new PortfolioPdfOperationError(
+      'STORED_PDF_CORRUPTED',
+      'Stored portfolio PDF metadata size is invalid or exceeds maximum permitted download size.',
+      502
+    );
+  }
+
+  if (!isValidSha256Hex(expectedSha256)) {
+    await upstreamStream.cancel().catch(() => undefined);
+    throw new PortfolioPdfOperationError(
+      'STORED_PDF_CORRUPTED',
+      'Persisted portfolio PDF checksum metadata is missing or malformed.',
+      502
+    );
+  }
+
+  const effectiveMaxBytes = Math.min(maxBytes, expectedByteLength);
   const reader = upstreamStream.getReader();
-  const initialChunks: Uint8Array[] = [];
-  let initialBytes = 0;
-  let upstreamDone = false;
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
   const hash = crypto.createHash('sha256');
 
   try {
-    while (initialBytes < 5) {
+    while (true) {
       const { done, value } = await reader.read();
-      if (done) {
-        upstreamDone = true;
-        break;
-      }
+      if (done) break;
       if (!value || value.byteLength === 0) continue;
 
-      initialBytes += value.byteLength;
-      if (initialBytes > maxBytes || (expectedByteLength > 0 && initialBytes > expectedByteLength)) {
+      if (totalBytes + value.byteLength > effectiveMaxBytes) {
+        chunks.length = 0;
         await reader.cancel().catch(() => undefined);
-        releaseReaderLockSafely(reader);
         throw new PortfolioPdfOperationError(
           'STORED_PDF_CORRUPTED',
           'Stored portfolio PDF exceeded expected size bounds and failed integrity verification.',
@@ -351,23 +380,26 @@ async function openVerifiedPdfPassthroughStream(
         );
       }
 
-      hash.update(value);
-      initialChunks.push(value);
+      const chunkBuf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      hash.update(chunkBuf);
+      chunks.push(chunkBuf);
+      totalBytes += chunkBuf.byteLength;
     }
   } catch (err) {
+    chunks.length = 0;
     await reader.cancel().catch(() => undefined);
-    releaseReaderLockSafely(reader);
     if (err instanceof PortfolioPdfOperationError) throw err;
     throw new PortfolioPdfOperationError(
       'STORAGE_READ_FAILED',
-      'Failed to read portfolio PDF stream from private storage.',
+      'Failed to read portfolio PDF from private storage.',
       502
     );
+  } finally {
+    releaseReaderLockSafely(reader);
   }
 
-  if (initialBytes < 5) {
-    await reader.cancel().catch(() => undefined);
-    releaseReaderLockSafely(reader);
+  if (totalBytes < 5) {
+    chunks.length = 0;
     throw new PortfolioPdfOperationError(
       'STORED_PDF_CORRUPTED',
       'Stored portfolio PDF is empty or truncated and failed integrity verification.',
@@ -375,17 +407,19 @@ async function openVerifiedPdfPassthroughStream(
     );
   }
 
-  const headerSample =
-    initialChunks.length === 1
-      ? Buffer.from(initialChunks[0].buffer, initialChunks[0].byteOffset, 5)
-      : Buffer.concat(
-          initialChunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)),
-          initialBytes
-        ).subarray(0, 5);
+  if (totalBytes !== expectedByteLength) {
+    chunks.length = 0;
+    throw new PortfolioPdfOperationError(
+      'STORED_PDF_CORRUPTED',
+      'Stored portfolio PDF byte size does not match persisted version metadata.',
+      502
+    );
+  }
 
-  if (headerSample.toString('ascii') !== '%PDF-') {
-    await reader.cancel().catch(() => undefined);
-    releaseReaderLockSafely(reader);
+  const verifiedBuffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalBytes);
+  chunks.length = 0;
+
+  if (verifiedBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
     throw new PortfolioPdfOperationError(
       'STORED_PDF_CORRUPTED',
       'Stored portfolio PDF binary failed structural PDF validation.',
@@ -393,125 +427,53 @@ async function openVerifiedPdfPassthroughStream(
     );
   }
 
-  let totalBytes = initialBytes;
-  let initialFlushed = false;
-  let finished = false;
+  const actualSha256 = hash.digest('hex');
+  if (!constantTimeHexEqual(actualSha256, expectedSha256)) {
+    throw new PortfolioPdfOperationError(
+      'STORED_PDF_CORRUPTED',
+      'Stored portfolio PDF SHA-256 checksum does not match persisted version metadata.',
+      502
+    );
+  }
 
-  const verifyEndOfStreamIntegrity = async (
-    controller: ReadableStreamDefaultController<Uint8Array>
-  ): Promise<void> => {
-    if (expectedByteLength > 0 && totalBytes !== expectedByteLength) {
-      controller.error(
-        new PortfolioPdfOperationError(
-          'STORED_PDF_CORRUPTED',
-          'Stored portfolio PDF byte size does not match persisted version metadata.',
-          502
-        )
-      );
-      return;
-    }
+  return verifiedBuffer;
+}
 
-    const actualSha256 = hash.digest('hex');
-    if (!constantTimeHexEqual(actualSha256, expectedSha256)) {
-      controller.error(
-        new PortfolioPdfOperationError(
-          'STORED_PDF_CORRUPTED',
-          'Stored portfolio PDF SHA-256 checksum does not match persisted version metadata.',
-          502
-        )
-      );
-      return;
-    }
-
-    if (onFinalize) {
-      await onFinalize().catch(() => undefined);
-    }
-    controller.close();
-  };
+/**
+ * Wraps an already-verified PDF Buffer into a chunked Web ReadableStream so audit logging
+ * truthfully distinguishes complete verified server-side response flush (`success: true`)
+ * from client-cancelled / interrupted streams (`success: false`).
+ */
+function createAuditedVerifiedPdfStream(
+  verifiedBuffer: Buffer,
+  callbacks: {
+    onCompleteDelivery: (bytesFlushed: number) => Promise<void>;
+    onCancelledDelivery: (bytesFlushed: number) => Promise<void>;
+  }
+): ReadableStream<Uint8Array> {
+  let offset = 0;
+  let finalized = false;
 
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      if (finished) return;
+      if (finalized) return;
 
-      if (!initialFlushed) {
-        initialFlushed = true;
-        for (const chunk of initialChunks) {
-          controller.enqueue(chunk);
-        }
-        initialChunks.length = 0;
-        if (!upstreamDone) {
-          return;
-        }
-      }
-
-      if (upstreamDone) {
-        finished = true;
-        releaseReaderLockSafely(reader);
-        await verifyEndOfStreamIntegrity(controller);
+      if (offset >= verifiedBuffer.byteLength) {
+        finalized = true;
+        await callbacks.onCompleteDelivery(offset).catch(() => undefined);
+        controller.close();
         return;
       }
 
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) {
-            upstreamDone = true;
-            finished = true;
-            releaseReaderLockSafely(reader);
-            await verifyEndOfStreamIntegrity(controller);
-            return;
-          }
-
-          if (!value || value.byteLength === 0) continue;
-
-          totalBytes += value.byteLength;
-          if (
-            totalBytes > maxBytes ||
-            (expectedByteLength > 0 && totalBytes > expectedByteLength)
-          ) {
-            finished = true;
-            await reader.cancel().catch(() => undefined);
-            releaseReaderLockSafely(reader);
-            controller.error(
-              new PortfolioPdfOperationError(
-                'STORED_PDF_CORRUPTED',
-                'Stored portfolio PDF exceeded expected size bounds and failed integrity verification.',
-                502
-              )
-            );
-            return;
-          }
-
-          hash.update(value);
-          controller.enqueue(value);
-          return;
-        }
-      } catch (err) {
-        finished = true;
-        await reader.cancel().catch(() => undefined);
-        releaseReaderLockSafely(reader);
-        if (err instanceof PortfolioPdfOperationError) {
-          controller.error(err);
-          return;
-        }
-        controller.error(
-          new PortfolioPdfOperationError(
-            'STORAGE_READ_FAILED',
-            'Failed to stream portfolio PDF from private storage.',
-            502
-          )
-        );
-      }
+      const end = Math.min(offset + VERIFIED_PDF_STREAM_CHUNK_BYTES, verifiedBuffer.byteLength);
+      const slice = verifiedBuffer.subarray(offset, end);
+      offset = end;
+      controller.enqueue(new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength));
     },
-    async cancel(reason) {
-      if (finished) return;
-      finished = true;
-      initialChunks.length = 0;
-      await reader.cancel(reason).catch(() => undefined);
-      releaseReaderLockSafely(reader);
-      if (onFinalize) {
-        await onFinalize().catch(() => undefined);
-      }
+    async cancel() {
+      if (finalized) return;
+      finalized = true;
+      await callbacks.onCancelledDelivery(offset).catch(() => undefined);
     },
   });
 }
@@ -1510,15 +1472,6 @@ export class PortfolioPdfGenerationService {
       );
     }
 
-    // 7. Enforce hard size cap before opening stream
-    if (version.pdfFileSizeBytes > MAX_PORTFOLIO_PDF_DOWNLOAD_BYTES) {
-      throw new PortfolioPdfOperationError(
-        'STORED_PDF_CORRUPTED',
-        'Stored portfolio PDF exceeds maximum permitted download size.',
-        502
-      );
-    }
-
     const safeFilename =
       version.pdfFilename?.trim() ||
       buildSafePortfolioPdfDownloadFilename({
@@ -1527,6 +1480,79 @@ export class PortfolioPdfGenerationService {
       });
     const contentDisposition = buildPortfolioPdfContentDisposition(safeFilename);
 
+    const recordDownloadAudit = async (params: {
+      success: boolean;
+      integrityVerified: boolean;
+      deliverySemantics:
+        | 'PRE_HEADER_REJECTED'
+        | 'VERIFIED_RESPONSE_FLUSHED'
+        | 'CLIENT_CANCELLED_OR_INTERRUPTED';
+      bytesFlushed?: number;
+      failureCode?: string;
+      failureReason?: string;
+    }): Promise<void> => {
+      await auditService
+        .record(
+          req ?? null,
+          { id: actor.staff.id, role: actor.role },
+          {
+            action: 'PORTFOLIO_VERSION_PDF_DOWNLOADED',
+            resourceType: 'PORTFOLIO_VERSION',
+            resourceId: version.id,
+            resourceLabel: `${portfolio.portfolioCode} v${version.versionNumber}`,
+            after: {
+              portfolioId: portfolio.id,
+              versionNumber: version.versionNumber,
+              format: storedFormat,
+              pdfFilename: safeFilename,
+              pdfFileSizeBytes: version.pdfFileSizeBytes,
+              integrityVerified: params.integrityVerified,
+              deliverySemantics: params.deliverySemantics,
+              ...(typeof params.bytesFlushed === 'number'
+                ? { bytesFlushed: params.bytesFlushed }
+                : {}),
+              ...(params.failureCode ? { failureCode: params.failureCode } : {}),
+              ...(params.failureReason ? { failureReason: params.failureReason } : {}),
+            },
+            success: params.success,
+          }
+        )
+        .catch((err) => {
+          console.error('[PortfolioPdfGenerationService] Download audit logging failed:', err);
+        });
+    };
+
+    // 7. Enforce hard size cap & checksum metadata validity before touching storage
+    if (version.pdfFileSizeBytes > MAX_PORTFOLIO_PDF_DOWNLOAD_BYTES) {
+      await recordDownloadAudit({
+        success: false,
+        integrityVerified: false,
+        deliverySemantics: 'PRE_HEADER_REJECTED',
+        failureCode: 'STORED_PDF_CORRUPTED',
+        failureReason: 'Stored portfolio PDF exceeds maximum permitted download size.',
+      });
+      throw new PortfolioPdfOperationError(
+        'STORED_PDF_CORRUPTED',
+        'Stored portfolio PDF exceeds maximum permitted download size.',
+        502
+      );
+    }
+
+    if (!isValidSha256Hex(version.pdfChecksumSha256)) {
+      await recordDownloadAudit({
+        success: false,
+        integrityVerified: false,
+        deliverySemantics: 'PRE_HEADER_REJECTED',
+        failureCode: 'STORED_PDF_CORRUPTED',
+        failureReason: 'Persisted portfolio PDF checksum metadata is missing or malformed.',
+      });
+      throw new PortfolioPdfOperationError(
+        'STORED_PDF_CORRUPTED',
+        'Persisted portfolio PDF checksum metadata is missing or malformed.',
+        502
+      );
+    }
+
     // 8. Open private stream exclusively through Stage 3 PortfolioPdfStorageService
     let streamResult;
     try {
@@ -1534,15 +1560,32 @@ export class PortfolioPdfGenerationService {
         downloadFilename: safeFilename,
       });
     } catch (err) {
-      if (err instanceof PortfolioPdfOperationError) throw err;
-      throw new PortfolioPdfOperationError(
-        'STORAGE_READ_FAILED',
-        'Failed to retrieve portfolio PDF from private storage.',
-        502
-      );
+      const failureErr =
+        err instanceof PortfolioPdfOperationError
+          ? err
+          : new PortfolioPdfOperationError(
+              'STORAGE_READ_FAILED',
+              'Failed to retrieve portfolio PDF from private storage.',
+              502
+            );
+      await recordDownloadAudit({
+        success: false,
+        integrityVerified: false,
+        deliverySemantics: 'PRE_HEADER_REJECTED',
+        failureCode: failureErr.code,
+        failureReason: failureErr.message,
+      });
+      throw failureErr;
     }
 
     if (!streamResult) {
+      await recordDownloadAudit({
+        success: false,
+        integrityVerified: false,
+        deliverySemantics: 'PRE_HEADER_REJECTED',
+        failureCode: 'STORED_PDF_MISSING',
+        failureReason: 'Stored PDF file could not be found in private storage.',
+      });
       throw new PortfolioPdfOperationError(
         'STORED_PDF_MISSING',
         'The stored PDF file for this portfolio version could not be found in private storage.',
@@ -1561,6 +1604,13 @@ export class PortfolioPdfGenerationService {
         streamResult.contentLength !== version.pdfFileSizeBytes)
     ) {
       await streamResult.stream.cancel().catch(() => undefined);
+      await recordDownloadAudit({
+        success: false,
+        integrityVerified: false,
+        deliverySemantics: 'PRE_HEADER_REJECTED',
+        failureCode: 'STORED_PDF_CORRUPTED',
+        failureReason: 'Stored portfolio PDF Content-Length does not match persisted metadata.',
+      });
       throw new PortfolioPdfOperationError(
         'STORED_PDF_CORRUPTED',
         'Stored portfolio PDF length does not match persisted metadata.',
@@ -1568,49 +1618,65 @@ export class PortfolioPdfGenerationService {
       );
     }
 
-    // 9. Inspect chunk-0 %PDF- magic header and stream chunks straight through
-    //    without buffering the full PDF in RAM before emitting HTTP 200 headers.
-    let auditPromise: Promise<unknown> | null = null;
-    const outputStream = await openVerifiedPdfPassthroughStream(
-      streamResult.stream,
-      version.pdfFileSizeBytes,
-      version.pdfChecksumSha256,
-      MAX_PORTFOLIO_PDF_DOWNLOAD_BYTES,
-      async () => {
-        if (auditPromise) {
-          await auditPromise;
-        }
-      }
-    );
-
-    // Trigger audit recording non-blocking on TTFB; awaited only at stream completion/cancel for durability.
-    auditPromise = auditService
-      .record(
-        req ?? null,
-        { id: actor.staff.id, role: actor.role },
-        {
-          action: 'PORTFOLIO_VERSION_PDF_DOWNLOADED',
-          resourceType: 'PORTFOLIO_VERSION',
-          resourceId: version.id,
-          resourceLabel: `${portfolio.portfolioCode} v${version.versionNumber}`,
-          after: {
-            portfolioId: portfolio.id,
-            versionNumber: version.versionNumber,
-            format: storedFormat,
-            pdfFilename: safeFilename,
-            pdfFileSizeBytes: version.pdfFileSizeBytes,
-          },
-          success: true,
-        }
-      )
-      .catch((err) => {
-        console.error('[PortfolioPdfGenerationService] Download audit logging failed:', err);
+    // 9. Option A — Strict pre-header bounded buffering & full cryptographic integrity verification:
+    //    Verify exact byte length, `%PDF-` magic header, and constant-time SHA-256 against
+    //    persisted `version.pdfChecksumSha256` BEFORE emitting HTTP 200 headers or any PDF bytes.
+    let verifiedBuffer: Buffer;
+    try {
+      verifiedBuffer = await readAndVerifyPrivatePdfBuffer(
+        streamResult.stream,
+        version.pdfFileSizeBytes,
+        version.pdfChecksumSha256,
+        MAX_PORTFOLIO_PDF_DOWNLOAD_BYTES
+      );
+    } catch (err) {
+      const failureErr =
+        err instanceof PortfolioPdfOperationError
+          ? err
+          : new PortfolioPdfOperationError(
+              'STORAGE_READ_FAILED',
+              'Failed to verify portfolio PDF from private storage.',
+              502
+            );
+      await recordDownloadAudit({
+        success: false,
+        integrityVerified: false,
+        deliverySemantics: 'PRE_HEADER_REJECTED',
+        failureCode: failureErr.code,
+        failureReason: failureErr.message,
       });
+      throw failureErr;
+    }
+
+    // 10. Prepare verified download stream with truthful delivery vs cancellation audit semantics.
+    //     `success: true` is recorded ONLY once all verified bytes are flushed to the HTTP response
+    //     stream (explicitly marked `VERIFIED_RESPONSE_FLUSHED`, distinct from client disk receipt).
+    //     Cancelled / interrupted downloads are NEVER recorded as `success: true`.
+    const outputStream = createAuditedVerifiedPdfStream(verifiedBuffer, {
+      onCompleteDelivery: async (bytesFlushed) => {
+        await recordDownloadAudit({
+          success: true,
+          integrityVerified: true,
+          deliverySemantics: 'VERIFIED_RESPONSE_FLUSHED',
+          bytesFlushed,
+        });
+      },
+      onCancelledDelivery: async (bytesFlushed) => {
+        await recordDownloadAudit({
+          success: false,
+          integrityVerified: true,
+          deliverySemantics: 'CLIENT_CANCELLED_OR_INTERRUPTED',
+          bytesFlushed,
+          failureCode: 'DOWNLOAD_INTERRUPTED',
+          failureReason: 'Client cancelled or interrupted download stream before full response flush.',
+        });
+      },
+    });
 
     return {
       stream: outputStream,
       contentType: PORTFOLIO_PDF_CONTENT_TYPE,
-      contentLength: version.pdfFileSizeBytes,
+      contentLength: verifiedBuffer.byteLength,
       contentDisposition,
       cacheControl: DEFAULT_PRIVATE_CACHE_CONTROL,
       filename: safeFilename,

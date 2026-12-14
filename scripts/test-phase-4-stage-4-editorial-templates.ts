@@ -24,7 +24,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import sharp from 'sharp';
+import sharp, { type OverlayOptions } from 'sharp';
 import type { FrozenPropertySnapshotDto } from '@/src/domain/portfolios/dto/portfolioDto';
 import type {
   PortfolioComparisonMatrixRow,
@@ -685,7 +685,7 @@ async function renderPdfPagesAndContactSheet(params: {
   const sheetW = pad * 2 + cols * cellW + (cols - 1) * gap;
   const sheetH = pad * 2 + rows * cellH + (rows - 1) * gap;
 
-  const composites: sharp.OverlayOptions[] = resizedPages.map((p, idx) => {
+  const composites: OverlayOptions[] = resizedPages.map((p, idx) => {
     const r = Math.floor(idx / cols);
     const c = idx % cols;
     return {

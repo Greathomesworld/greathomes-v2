@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { isProductionDeployment } from '../../lib/config.ts';
 import {
   AreaBasisType,
   VISITOR_EVENT_TYPES,
@@ -150,14 +151,34 @@ export function normalizeBrowserFamily(userAgent: string | null | undefined): st
 
 const EPHEMERAL_VISITOR_IP_SALT = crypto.randomBytes(32).toString('hex');
 
+function getVisitorIpHashSalt(): string {
+  const configured = process.env.VISITOR_IP_HASH_SALT?.trim() || '';
+  const inProduction = isProductionDeployment();
+
+  if (inProduction) {
+    if (configured.length < 32) {
+      throw Object.assign(
+        new Error(
+          'Visitor IP hashing salt is not configured. Configure VISITOR_IP_HASH_SALT (at least 32 characters).'
+        ),
+        { statusCode: 503, code: 'VISITOR_IP_HASH_SALT_UNCONFIGURED' }
+      );
+    }
+    return configured;
+  }
+
+  if (configured.length > 0) {
+    return configured;
+  }
+
+  return process.env.NODE_ENV === 'test'
+    ? 'gh-v2-test-ip-salt'
+    : EPHEMERAL_VISITOR_IP_SALT;
+}
+
 export function hashVisitorIp(ipAddress: string | null | undefined): string | null {
   if (!ipAddress || ipAddress === 'unknown') return null;
-  const salt =
-    process.env.VISITOR_IP_HASH_SALT?.trim() ||
-    process.env.SESSION_SECRET?.trim() ||
-    process.env.CUSTOMER_AUTH_SECRET?.trim() ||
-    process.env.GH_STAFF_SESSION_SECRET?.trim() ||
-    (process.env.NODE_ENV === 'test' ? 'gh-v2-test-ip-salt' : EPHEMERAL_VISITOR_IP_SALT);
+  const salt = getVisitorIpHashSalt();
   return crypto.createHash('sha256').update(`${ipAddress}:${salt}`).digest('hex').slice(0, 32);
 }
 
@@ -280,7 +301,7 @@ export function setVisitorSessionCookies(
   visitorId: string,
   sessionId: string
 ): void {
-  const secure = process.env.NODE_ENV === 'production';
+  const secure = isProductionDeployment() || process.env.NODE_ENV === 'production';
   response.cookies.set(VISITOR_COOKIE_NAME, visitorId, {
     path: '/',
     httpOnly: false, // First-party cookie readable by client telemetry hook for correlation

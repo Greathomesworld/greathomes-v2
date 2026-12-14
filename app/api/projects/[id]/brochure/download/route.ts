@@ -9,152 +9,17 @@ import { getStorageProvider } from '@/src/domain/media/storage/storageProvider';
 import { verifyInternalStaff } from '@/src/domain/auth/authorizationBoundary';
 import { verifyStaffCapability } from '@/src/domain/auth/capabilities';
 import { verifyBrochureDownloadToken } from '@/src/lib/brochureToken';
-import { MAX_DOCUMENT_SIZE_BYTES, validatePdfContent } from '@/src/lib/fileSecurity';
+import { MAX_DOCUMENT_SIZE_BYTES } from '@/src/lib/fileSecurity';
+import {
+  extractStoredBrochureChecksum,
+  readAndVerifyBrochureStream,
+  verifyBrochureBufferIntegrity,
+} from '@/src/lib/brochureIntegrity';
 import { extractRequestContext, withCorrelationHeaders } from '@/src/lib/requestContext';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
-
-function releaseReaderLockSafely(reader: ReadableStreamDefaultReader<Uint8Array>): void {
-  try {
-    reader.releaseLock();
-  } catch {
-    // Lock already released
-  }
-}
-
-async function openVerifiedBrochureStream(
-  upstreamStream: ReadableStream<Uint8Array>,
-  maxBytes: number,
-  expectedContentLength?: number
-): Promise<ReadableStream<Uint8Array> | null> {
-  const reader = upstreamStream.getReader();
-  const initialChunks: Uint8Array[] = [];
-  let initialBytes = 0;
-  let upstreamDone = false;
-
-  try {
-    while (initialBytes < 5) {
-      const { done, value } = await reader.read();
-      if (done) {
-        upstreamDone = true;
-        break;
-      }
-      if (!value || value.byteLength === 0) continue;
-
-      initialBytes += value.byteLength;
-      if (initialBytes > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        releaseReaderLockSafely(reader);
-        return null;
-      }
-      initialChunks.push(value);
-    }
-  } catch {
-    await reader.cancel().catch(() => undefined);
-    releaseReaderLockSafely(reader);
-    return null;
-  }
-
-  if (initialBytes < 5) {
-    await reader.cancel().catch(() => undefined);
-    releaseReaderLockSafely(reader);
-    return null;
-  }
-
-  const headerSample =
-    initialChunks.length === 1
-      ? Buffer.from(initialChunks[0].buffer, initialChunks[0].byteOffset, 5)
-      : Buffer.concat(
-          initialChunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)),
-          initialBytes
-        ).subarray(0, 5);
-
-  if (headerSample.toString('ascii') !== '%PDF-') {
-    await reader.cancel().catch(() => undefined);
-    releaseReaderLockSafely(reader);
-    return null;
-  }
-
-  let totalBytes = initialBytes;
-  let initialFlushed = false;
-  let finished = false;
-
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (finished) return;
-
-      if (!initialFlushed) {
-        initialFlushed = true;
-        for (const chunk of initialChunks) {
-          controller.enqueue(chunk);
-        }
-        initialChunks.length = 0;
-        if (!upstreamDone) {
-          return;
-        }
-      }
-
-      if (upstreamDone) {
-        finished = true;
-        releaseReaderLockSafely(reader);
-        if (typeof expectedContentLength === 'number' && totalBytes !== expectedContentLength) {
-          controller.error(new Error('Brochure stream length mismatch.'));
-          return;
-        }
-        controller.close();
-        return;
-      }
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) {
-            upstreamDone = true;
-            finished = true;
-            releaseReaderLockSafely(reader);
-            if (typeof expectedContentLength === 'number' && totalBytes !== expectedContentLength) {
-              controller.error(new Error('Brochure stream length mismatch.'));
-              return;
-            }
-            controller.close();
-            return;
-          }
-
-          if (!value || value.byteLength === 0) continue;
-
-          totalBytes += value.byteLength;
-          if (
-            totalBytes > maxBytes ||
-            (typeof expectedContentLength === 'number' && totalBytes > expectedContentLength)
-          ) {
-            finished = true;
-            await reader.cancel().catch(() => undefined);
-            releaseReaderLockSafely(reader);
-            controller.error(new Error('Brochure stream exceeded size bounds.'));
-            return;
-          }
-
-          controller.enqueue(value);
-          return;
-        }
-      } catch (err) {
-        finished = true;
-        await reader.cancel().catch(() => undefined);
-        releaseReaderLockSafely(reader);
-        controller.error(err);
-      }
-    },
-    async cancel(reason) {
-      if (finished) return;
-      finished = true;
-      initialChunks.length = 0;
-      await reader.cancel(reason).catch(() => undefined);
-      releaseReaderLockSafely(reader);
-    },
-  });
-}
 
 function deriveStorageKeyFromUrl(url: string): string {
   const cleanUrl = url.split('?')[0].trim();
@@ -303,12 +168,14 @@ export async function GET(
       );
     }
 
-    // 4. Read PDF bytes from storage provider
+    // 4. Resolve authoritative storage metadata (persisted file size & upload-time SHA-256 when stored)
     let storageKey = deriveStorageKeyFromUrl(activeBrochure.url);
     let rawFilename =
       activeBrochure.caption ||
       activeBrochure.altText ||
       `${project.name}_Brochure.pdf`;
+    let expectedFileSizeBytes: number | null = null;
+    let expectedSha256: string | null = null;
 
     if (activeBrochure.mediaId) {
       const asset = await mediaRepository.findById(activeBrochure.mediaId);
@@ -319,13 +186,22 @@ export async function GET(
         if (asset.filename) {
           rawFilename = asset.filename;
         }
+        if (typeof asset.fileSizeBytes === 'number' && asset.fileSizeBytes > 0) {
+          expectedFileSizeBytes = asset.fileSizeBytes;
+        }
+        expectedSha256 = extractStoredBrochureChecksum(asset.variants);
       }
     }
+
+    const requireChecksum =
+      (process.env.REQUIRE_BROCHURE_SHA256 || '').trim().toLowerCase() === 'true';
 
     const storage = getStorageProvider();
     const safeFilename = sanitizeDownloadFilename(rawFilename, project.slug);
     const dispositionType = isDownloadAttachment ? 'attachment' : 'inline';
 
+    // 5. Read into bounded buffer & verify size, PDF structure, and trusted SHA-256 BEFORE HTTP 200
+    let verificationResult;
     if (typeof storage.readStream === 'function') {
       const streamRes = await storage.readStream(storageKey);
       if (!streamRes) {
@@ -338,66 +214,34 @@ export async function GET(
         );
       }
 
-      if (
-        typeof streamRes.contentLength === 'number' &&
-        (streamRes.contentLength <= 0 || streamRes.contentLength > MAX_DOCUMENT_SIZE_BYTES)
-      ) {
-        await streamRes.stream.cancel().catch(() => undefined);
-        return withCorrelationHeaders(
-          NextResponse.json(
-            { success: false, error: 'Stored brochure document failed integrity verification.' },
-            { status: 502 }
-          ),
-          requestId
-        );
-      }
-
-      const passthroughStream = await openVerifiedBrochureStream(
-        streamRes.stream,
-        MAX_DOCUMENT_SIZE_BYTES,
-        streamRes.contentLength
-      );
-      if (!passthroughStream) {
-        return withCorrelationHeaders(
-          NextResponse.json(
-            { success: false, error: 'Stored brochure document failed integrity verification.' },
-            { status: 502 }
-          ),
-          requestId
-        );
-      }
-
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `${dispositionType}; filename="${safeFilename}"`,
-        'Cache-Control': 'private, no-store, max-age=0',
-        'X-Content-Type-Options': 'nosniff',
-      };
-      if (typeof streamRes.contentLength === 'number') {
-        headers['Content-Length'] = String(streamRes.contentLength);
-      }
-
-      const response = new NextResponse(passthroughStream, {
-        status: 200,
-        headers,
+      verificationResult = await readAndVerifyBrochureStream(streamRes.stream, {
+        maxBytes: MAX_DOCUMENT_SIZE_BYTES,
+        expectedFileSizeBytes,
+        streamContentLength: streamRes.contentLength ?? null,
+        expectedSha256,
+        requireChecksum,
       });
+    } else {
+      const pdfBuffer = await storage.read(storageKey);
+      if (!pdfBuffer) {
+        return withCorrelationHeaders(
+          NextResponse.json(
+            { success: false, error: 'Brochure document file could not be read from storage.' },
+            { status: 404 }
+          ),
+          requestId
+        );
+      }
 
-      return withCorrelationHeaders(response, requestId);
+      verificationResult = verifyBrochureBufferIntegrity(pdfBuffer, {
+        maxBytes: MAX_DOCUMENT_SIZE_BYTES,
+        expectedFileSizeBytes,
+        expectedSha256,
+        requireChecksum,
+      });
     }
 
-    const pdfBuffer = await storage.read(storageKey);
-    if (!pdfBuffer) {
-      return withCorrelationHeaders(
-        NextResponse.json(
-          { success: false, error: 'Brochure document file could not be read from storage.' },
-          { status: 404 }
-        ),
-        requestId
-      );
-    }
-
-    const pdfCheck = validatePdfContent(pdfBuffer);
-    if (!pdfCheck.valid || pdfBuffer.length > MAX_DOCUMENT_SIZE_BYTES) {
+    if (!verificationResult.valid || !verificationResult.buffer) {
       return withCorrelationHeaders(
         NextResponse.json(
           { success: false, error: 'Stored brochure document failed integrity verification.' },
@@ -407,13 +251,14 @@ export async function GET(
       );
     }
 
-    const response = new NextResponse(new Uint8Array(pdfBuffer), {
+    const response = new NextResponse(new Uint8Array(verificationResult.buffer), {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Length': String(pdfBuffer.length),
+        'Content-Length': String(verificationResult.buffer.byteLength),
         'Content-Disposition': `${dispositionType}; filename="${safeFilename}"`,
         'Cache-Control': 'private, no-store, max-age=0',
+        Pragma: 'no-cache',
         'X-Content-Type-Options': 'nosniff',
       },
     });
