@@ -50,7 +50,7 @@ export interface RunMigrationsOptions {
 }
 
 export const MIGRATIONS_REQUIRING_EXPLICIT_APPROVAL = [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25] as const;
-export const PRODUCTION_MAINTENANCE_MIGRATIONS = [19, 20, 25] as const;
+export const PRODUCTION_MAINTENANCE_MIGRATIONS = [15, 16, 17, 18, 19, 20, 25] as const;
 
 /**
  * Enforce documented per-migration approval gates before any schema write.
