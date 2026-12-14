@@ -869,6 +869,40 @@ async function main() {
   // =========================================================================
   console.log('\n5. Production Maintenance Individual & Group Approval Gate Tests');
 
+  const productionMaintenanceIndices = [15, 16, 17, 18, 19, 20, 25];
+
+  for (const idx of productionMaintenanceIndices) {
+    const mig = realMigrations.find((m) => m.idx === idx)!;
+    await test(`Production migration ${String(idx).padStart(4, '0')} requires maintenance approval`, () => {
+      const partialLedger = realMigrations.slice(0, idx).map((m, i) => ({ id: i + 1, hash: m.hash, created_at: m.when }));
+      const audit = reconcileLedgerWithJournal(realMigrations, partialLedger, true);
+      const individualKey = `approve${String(idx).padStart(4, '0')}`;
+      const maintenanceKey = `prodMaintApprove${String(idx).padStart(4, '0')}`;
+      const approvals: Record<string, boolean | string> = {
+        only: mig.tag, isProductionTarget: true, [individualKey]: true, [maintenanceKey]: false,
+      };
+      const blocked = selectMigrationsForExecution(realMigrations, audit, approvals);
+      assert.match(blocked.blockedReason ?? '', /PRODUCTION MAINTENANCE APPROVAL REQUIRED/);
+      approvals[maintenanceKey] = true;
+      const allowed = selectMigrationsForExecution(realMigrations, audit, approvals);
+      assert.equal(allowed.blockedReason, undefined);
+      assert.equal(allowed.selected.length, 1);
+      assert.equal(allowed.selected[0].idx, idx);
+    });
+  }
+
+  await test('Preview migration selection does not require Production maintenance approval', () => {
+    const idx = 15;
+    const mig = realMigrations.find((m) => m.idx === idx)!;
+    const partialLedger = realMigrations.slice(0, idx).map((m, i) => ({ id: i + 1, hash: m.hash, created_at: m.when }));
+    const audit = reconcileLedgerWithJournal(realMigrations, partialLedger, true);
+    const allowed = selectMigrationsForExecution(realMigrations, audit, {
+      only: mig.tag, isProductionTarget: false, approve0015: true,
+    });
+    assert.equal(allowed.blockedReason, undefined);
+    assert.equal(allowed.selected.length, 1);
+  });
+
   const maintenanceMigrationIndices = [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25];
 
   for (const idx of maintenanceMigrationIndices) {
