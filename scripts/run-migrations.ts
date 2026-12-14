@@ -40,11 +40,53 @@ export interface RunMigrationsOptions {
   allowProductionMigrations?: boolean;
   allowProductionRead?: boolean;
   approve0014?: boolean;
+  approveMigrations?: string[];
+  approveProductionMaintenance?: string[];
   json?: boolean;
   redactConnectionLogs?: boolean;
   drizzleDirOverride?: string;
   envOverride?: Partial<NodeJS.ProcessEnv> & Record<string, string | undefined>;
   clientFactory?: (connectionString: string) => MigrationClient;
+}
+
+export const MIGRATIONS_REQUIRING_EXPLICIT_APPROVAL = [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25] as const;
+export const PRODUCTION_MAINTENANCE_MIGRATIONS = [19, 20, 25] as const;
+
+/**
+ * Enforce documented per-migration approval gates before any schema write.
+ * Migration IDs are four-digit journal indexes (for example, "0017").
+ * Preview runs require explicit approval for every gated migration.
+ * Production runs additionally require a separate maintenance approval for
+ * migrations documented as preview-only / requiring Production maintenance review.
+ */
+export function validateMigrationApprovalGates(
+  selected: Array<{ idx: number; tag: string }>,
+  target: TargetClassification['classification'],
+  approvedMigrations: string[] = [],
+  approvedProductionMaintenance: string[] = []
+): void {
+  const approved = new Set(approvedMigrations.map((value) => value.trim()));
+  const maintenanceApproved = new Set(approvedProductionMaintenance.map((value) => value.trim()));
+  const missing = selected.filter((migration) =>
+    (MIGRATIONS_REQUIRING_EXPLICIT_APPROVAL as readonly number[]).includes(migration.idx) &&
+    !approved.has(String(migration.idx).padStart(4, '0'))
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `MIGRATION APPROVAL REQUIRED: Explicit per-migration approval is required for: ${missing.map((m) => m.tag).join(', ')}. Supply --approve-migration=NNNN for each selected migration.`
+    );
+  }
+  if (target === 'PRODUCTION') {
+    const missingMaintenance = selected.filter((migration) =>
+      (PRODUCTION_MAINTENANCE_MIGRATIONS as readonly number[]).includes(migration.idx) &&
+      !maintenanceApproved.has(String(migration.idx).padStart(4, '0'))
+    );
+    if (missingMaintenance.length > 0) {
+      throw new Error(
+        `PRODUCTION MAINTENANCE REVIEW REQUIRED: Production execution of ${missingMaintenance.map((m) => m.tag).join(', ')} requires separate maintenance approval. Supply --approve-production-maintenance=NNNN for each reviewed migration.`
+      );
+    }
+  }
 }
 
 export interface RunMigrationsResult {
@@ -578,6 +620,11 @@ export function parseMigrationCliArgs(argv: string[]): RunMigrationsOptions {
     else if (arg === '--verify-only' || arg === '--verify') opts.verifyOnly = true;
     else if (arg === '--allow-production-read') opts.allowProductionRead = true;
     else if (arg === '--approve-0014') opts.approve0014 = true;
+    else if (arg.startsWith('--approve-migration=')) {
+      opts.approveMigrations = [...(opts.approveMigrations ?? []), arg.slice('--approve-migration='.length).trim()];
+    } else if (arg.startsWith('--approve-production-maintenance=')) {
+      opts.approveProductionMaintenance = [...(opts.approveProductionMaintenance ?? []), arg.slice('--approve-production-maintenance='.length).trim()];
+    }
     else if (arg === '--json') opts.json = true;
     else if (arg.startsWith('--target=')) {
       const val = arg.slice('--target='.length).trim().toLowerCase();
@@ -884,6 +931,12 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
     if (selection.blockedReason) {
       throw new Error(`MIGRATION ABORTED: ${selection.blockedReason}`);
     }
+    validateMigrationApprovalGates(
+      selection.selected,
+      tc.classification,
+      merged.approveMigrations ?? [],
+      merged.approveProductionMaintenance ?? []
+    );
     for (const w of selection.warnings) {
       console.log(`[db:migrate] Note: ${w}`);
     }
