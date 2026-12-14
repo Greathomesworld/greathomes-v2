@@ -199,6 +199,9 @@ export default function (phase) {
       'sharp',
       'pg',
       '@react-pdf/renderer',
+      '@react-pdf/font',
+      'pdfkit',
+      'yoga-layout',
     ],
     productionBrowserSourceMaps: false,
     eslint: {

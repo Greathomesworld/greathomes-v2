@@ -11,7 +11,7 @@ import {
 } from '../entities/portfolioEntities';
 import { isPersistenceUnavailableError } from '@/src/lib/persistenceGuard';
 import { redactPrivateStorageSecrets } from '@/src/domain/media/storage/privateStorageProvider';
-import { PortfolioPdfOperationError } from './portfolioPdfGenerationService';
+import { PortfolioPdfOperationError } from '@/src/domain/portfolios/errors/portfolioPdfErrors';
 
 export type PortfolioActorGateResult =
   | { ok: true; actor: PortfolioActorContext; response?: NextResponse }

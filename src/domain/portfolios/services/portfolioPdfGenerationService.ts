@@ -84,42 +84,11 @@ export const MAX_CONCURRENT_PDF_RENDERS = 2 as const;
 export const DEFAULT_PDF_RENDER_TIMEOUT_MS = 45_000 as const;
 export const MAX_PORTFOLIO_PDF_DOWNLOAD_BYTES = 35 * 1024 * 1024; // 35 MB hard safety cap
 
-export type PortfolioPdfOperationErrorCode =
-  | 'INVALID_PDF_FORMAT'
-  | 'VERSION_NOT_ELIGIBLE_FOR_GENERATION'
-  | 'VERSION_GENERATION_IN_PROGRESS'
-  | 'PDF_FORMAT_MISMATCH'
-  | 'PDF_OPTIONS_MISMATCH'
-  | 'SNAPSHOT_INVALID'
-  | 'PDF_RENDER_FAILED'
-  | 'PDF_RENDER_TIMEOUT'
-  | 'PDF_VALIDATION_FAILED'
-  | 'STORAGE_UPLOAD_FAILED'
-  | 'STORED_PDF_VERIFICATION_FAILED'
-  | 'PDF_NOT_READY'
-  | 'STORED_PDF_MISSING'
-  | 'STORED_PDF_CORRUPTED'
-  | 'STORAGE_READ_FAILED'
-  | 'PRIVATE_STORAGE_UNAVAILABLE';
-
-export class PortfolioPdfOperationError extends Error {
-  public readonly statusCode: number;
-  public readonly code: PortfolioPdfOperationErrorCode;
-  public readonly details?: Record<string, unknown>;
-
-  constructor(
-    code: PortfolioPdfOperationErrorCode,
-    message: string,
-    statusCode: number,
-    details?: Record<string, unknown>
-  ) {
-    super(redactPrivateStorageSecrets(message));
-    this.name = 'PortfolioPdfOperationError';
-    this.code = code;
-    this.statusCode = statusCode;
-    this.details = details;
-  }
-}
+import {
+  PortfolioPdfOperationError,
+  type PortfolioPdfOperationErrorCode,
+} from '../errors/portfolioPdfErrors';
+export { PortfolioPdfOperationError, PortfolioPdfOperationErrorCode };
 
 export const PORTFOLIO_PDF_FORMAT_ALIASES: Readonly<Record<string, PortfolioPdfLayoutFormat>> = {
   desktop: 'DESKTOP_A4',
