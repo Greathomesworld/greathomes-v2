@@ -21,7 +21,7 @@ import {
   type MigrationLedgerRow,
 } from './lib/migration-safety';
 import { formatPreflightReportText } from './migration-preflight';
-import { runMigrations, type MigrationClient } from './run-migrations';
+import { runMigrations, validateMigrationApprovalGates, type MigrationClient } from './run-migrations';
 import {
   isValidHalfBedroomIncrement,
   normalizeBhk,
@@ -333,6 +333,46 @@ async function main() {
 
   const drizzleDir = path.resolve(process.cwd(), 'drizzle');
   const realMigrations = loadAndValidateJournal(drizzleDir);
+
+  await test('Requires explicit per-migration approval for migrations 0015–0025', () => {
+    assert.throws(
+      () => validateMigrationApprovalGates([{ idx: 17, tag: '0017_location_connectivity_governance' }], 'VERIFIED_PREVIEW'),
+      /Explicit per-migration approval is required/
+    );
+    assert.doesNotThrow(() =>
+      validateMigrationApprovalGates(
+        [{ idx: 17, tag: '0017_location_connectivity_governance' }],
+        'VERIFIED_PREVIEW',
+        ['0017']
+      )
+    );
+  });
+
+  await test('Requires separate Production maintenance approval for 0019, 0020 and 0025', () => {
+    const selected = [
+      { idx: 19, tag: '0019_resale_rental_classification_and_config_linkage' },
+      { idx: 20, tag: '0020_furnishings_catalogue_and_listing_inventory' },
+      { idx: 25, tag: '0025_portfolio_perf_indexes' },
+    ];
+    assert.throws(
+      () => validateMigrationApprovalGates(selected, 'PRODUCTION', ['0019', '0020', '0025']),
+      /Production execution.*requires separate maintenance approval/
+    );
+    assert.doesNotThrow(() =>
+      validateMigrationApprovalGates(
+        selected,
+        'PRODUCTION',
+        ['0019', '0020', '0025'],
+        ['0019', '0020', '0025']
+      )
+    );
+  });
+
+  await test('Does not require migration approvals for migrations before 0015', () => {
+    assert.doesNotThrow(() =>
+      validateMigrationApprovalGates([{ idx: 13, tag: '0013_post_property_perf_indexes' }], 'PRODUCTION')
+    );
+  });
 
   // =========================================================================
   // 1. Environment & Target Protection Tests
