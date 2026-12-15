@@ -1851,23 +1851,31 @@ export async function runReadOnlyPreflightReport(params: {
     approve0023: params.approve0023,
     approve0024: params.approve0024,
     approve0025: params.approve0025,
+    prodMaintApprove0015: params.prodMaintApprove0015,
+    prodMaintApprove0016: params.prodMaintApprove0016,
+    prodMaintApprove0017: params.prodMaintApprove0017,
+    prodMaintApprove0018: params.prodMaintApprove0018,
+    prodMaintApprove0019: params.prodMaintApprove0019,
+    prodMaintApprove0020: params.prodMaintApprove0020,
+    prodMaintApprove0025: params.prodMaintApprove0025,
+    isProductionTarget: target.classification === 'PRODUCTION',
   });
   const selectedSet = new Set(selectionPreview.selected.map((m) => m.idx));
   const firstPendingIdx = ledger.pendingMigrations[0]?.idx ?? Infinity;
 
   const maintenanceApprovalsMap: Record<number, { approved: boolean; tag: string }> = {
     14: { approved: Boolean(params.approve0014), tag: '0014_structured_typology_architecture' },
-    15: { approved: Boolean(params.approve0015), tag: '0015_visitor_location_intelligence' },
-    16: { approved: Boolean(params.approve0016), tag: '0016_customer_interests_and_perf_indexes' },
-    17: { approved: Boolean(params.approve0017), tag: '0017_location_connectivity_governance' },
-    18: { approved: Boolean(params.approve0018), tag: '0018_poi_coordinate_precision_governance' },
-    19: { approved: Boolean(params.approve0019), tag: '0019_resale_rental_classification_and_config_linkage' },
-    20: { approved: Boolean(params.approve0020), tag: '0020_furnishings_catalogue_and_listing_inventory' },
+    15: { approved: target.classification === 'PRODUCTION' ? Boolean(params.prodMaintApprove0015) : Boolean(params.approve0015), tag: '0015_visitor_location_intelligence' },
+    16: { approved: target.classification === 'PRODUCTION' ? Boolean(params.prodMaintApprove0016) : Boolean(params.approve0016), tag: '0016_customer_interests_and_perf_indexes' },
+    17: { approved: target.classification === 'PRODUCTION' ? Boolean(params.prodMaintApprove0017) : Boolean(params.approve0017), tag: '0017_location_connectivity_governance' },
+    18: { approved: target.classification === 'PRODUCTION' ? Boolean(params.prodMaintApprove0018) : Boolean(params.approve0018), tag: '0018_poi_coordinate_precision_governance' },
+    19: { approved: target.classification === 'PRODUCTION' ? Boolean(params.prodMaintApprove0019) : Boolean(params.approve0019), tag: '0019_resale_rental_classification_and_config_linkage' },
+    20: { approved: target.classification === 'PRODUCTION' ? Boolean(params.prodMaintApprove0020) : Boolean(params.approve0020), tag: '0020_furnishings_catalogue_and_listing_inventory' },
     21: { approved: Boolean(params.approve0021), tag: '0021_resale_rental_structural_property_specs' },
     22: { approved: Boolean(params.approve0022), tag: '0022_property_portfolio_engine' },
     23: { approved: Boolean(params.approve0023), tag: '0023_portfolio_recommendation_tier' },
     24: { approved: Boolean(params.approve0024), tag: '0024_portfolio_version_lifecycle' },
-    25: { approved: Boolean(params.approve0025), tag: '0025_portfolio_perf_indexes' },
+    25: { approved: target.classification === 'PRODUCTION' ? Boolean(params.prodMaintApprove0025) : Boolean(params.approve0025), tag: '0025_portfolio_perf_indexes' },
   };
 
   const plan: PlannedMigrationStep[] = ledger.pendingMigrations.map((m) => {

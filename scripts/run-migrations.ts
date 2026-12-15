@@ -879,6 +879,13 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
           approve0023,
           approve0024,
           approve0025,
+          prodMaintApprove0015,
+          prodMaintApprove0016,
+          prodMaintApprove0017,
+          prodMaintApprove0018,
+          prodMaintApprove0019,
+          prodMaintApprove0020,
+          prodMaintApprove0025,
         });
 
         let migration0022Integrity: Migration0022IntegritySummary | undefined;
@@ -921,6 +928,14 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
             approve0023,
             approve0024,
             approve0025,
+            prodMaintApprove0015,
+            prodMaintApprove0016,
+            prodMaintApprove0017,
+            prodMaintApprove0018,
+            prodMaintApprove0019,
+            prodMaintApprove0020,
+            prodMaintApprove0025,
+            isProductionTarget: tc.classification === 'PRODUCTION',
           }
         );
 
@@ -988,6 +1003,14 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
       approve0023,
       approve0024,
       approve0025,
+      prodMaintApprove0015,
+      prodMaintApprove0016,
+      prodMaintApprove0017,
+      prodMaintApprove0018,
+      prodMaintApprove0019,
+      prodMaintApprove0020,
+      prodMaintApprove0025,
+      isProductionTarget: tc.classification === 'PRODUCTION',
     });
 
     if (selection.blockedReason) {

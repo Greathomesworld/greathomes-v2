@@ -869,6 +869,56 @@ async function main() {
   // =========================================================================
   console.log('\n5. Production Maintenance Individual & Group Approval Gate Tests');
 
+  const productionMaintenanceIndices = [15, 16, 17, 18, 19, 20, 25];
+
+  for (const idx of productionMaintenanceIndices) {
+    const mig = realMigrations.find((m) => m.idx === idx)!;
+    await test(`Production migration ${String(idx).padStart(4, '0')} requires maintenance approval`, () => {
+      const partialLedger = realMigrations.slice(0, idx).map((m, i) => ({ id: i + 1, hash: m.hash, created_at: m.when }));
+      const audit = reconcileLedgerWithJournal(realMigrations, partialLedger, true);
+      const blocked = selectMigrationsForExecution(realMigrations, audit, {
+        only: mig.tag,
+        isProductionTarget: true,
+        approve0015: true, approve0016: true, approve0017: true, approve0018: true,
+        approve0019: true, approve0020: true, approve0021: true, approve0022: true,
+        approve0023: true, approve0024: true, approve0025: true,
+        prodMaintApprove0015: idx !== 15,
+        prodMaintApprove0016: idx !== 16,
+        prodMaintApprove0017: idx !== 17,
+        prodMaintApprove0018: idx !== 18,
+        prodMaintApprove0019: idx !== 19,
+        prodMaintApprove0020: idx !== 20,
+        prodMaintApprove0025: idx !== 25,
+      });
+      assert.match(blocked.blockedReason ?? '', /PRODUCTION MAINTENANCE APPROVAL REQUIRED/);
+      const allowed = selectMigrationsForExecution(realMigrations, audit, {
+        only: mig.tag,
+        isProductionTarget: true,
+        approve0015: true, approve0016: true, approve0017: true, approve0018: true,
+        approve0019: true, approve0020: true, approve0021: true, approve0022: true,
+        approve0023: true, approve0024: true, approve0025: true,
+        prodMaintApprove0015: true, prodMaintApprove0016: true, prodMaintApprove0017: true,
+        prodMaintApprove0018: true, prodMaintApprove0019: true, prodMaintApprove0020: true,
+        prodMaintApprove0025: true,
+      });
+      assert.equal(allowed.blockedReason, undefined);
+      assert.equal(allowed.selected.length, 1);
+      assert.equal(allowed.selected[0].idx, idx);
+    });
+  }
+
+  await test('Preview migration selection does not require Production maintenance approval', () => {
+    const idx = 15;
+    const mig = realMigrations.find((m) => m.idx === idx)!;
+    const partialLedger = realMigrations.slice(0, idx).map((m, i) => ({ id: i + 1, hash: m.hash, created_at: m.when }));
+    const audit = reconcileLedgerWithJournal(realMigrations, partialLedger, true);
+    const allowed = selectMigrationsForExecution(realMigrations, audit, {
+      only: mig.tag, isProductionTarget: false, approve0015: true,
+    });
+    assert.equal(allowed.blockedReason, undefined);
+    assert.equal(allowed.selected.length, 1);
+  });
+
   const maintenanceMigrationIndices = [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25];
 
   for (const idx of maintenanceMigrationIndices) {
