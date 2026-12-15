@@ -85,10 +85,20 @@ export const DEFAULT_PDF_RENDER_TIMEOUT_MS = 45_000 as const;
 export const MAX_PORTFOLIO_PDF_DOWNLOAD_BYTES = 35 * 1024 * 1024; // 35 MB hard safety cap
 
 import {
+  classifyPortfolioPdfRenderFailure,
+  extractPortfolioPdfInternalErrorSummary,
+  PortfolioPdfDiagnosticError,
   PortfolioPdfOperationError,
+  type PortfolioPdfDiagnosticCategory,
   type PortfolioPdfOperationErrorCode,
 } from '../errors/portfolioPdfErrors';
-export { PortfolioPdfOperationError, PortfolioPdfOperationErrorCode };
+export {
+  classifyPortfolioPdfRenderFailure,
+  PortfolioPdfDiagnosticError,
+  PortfolioPdfOperationError,
+  PortfolioPdfOperationErrorCode,
+  type PortfolioPdfDiagnosticCategory,
+};
 
 export const PORTFOLIO_PDF_FORMAT_ALIASES: Readonly<Record<string, PortfolioPdfLayoutFormat>> = {
   desktop: 'DESKTOP_A4',
@@ -638,7 +648,14 @@ export class PortfolioPdfGenerationService {
       (() => {
         try {
           return loadPortfolioPdfBrandLogo();
-        } catch {
+        } catch (err) {
+          console.warn(
+            '[PortfolioPdfGenerationService] Brand logo unavailable; falling back to text wordmark:',
+            {
+              category: 'PDF_LOGO_ASSET_MISSING' as PortfolioPdfDiagnosticCategory,
+              ...extractPortfolioPdfInternalErrorSummary(err),
+            }
+          );
           return null;
         }
       });
@@ -1210,11 +1227,35 @@ export class PortfolioPdfGenerationService {
           );
         });
       } catch (err) {
+        const diagnosticCategory = classifyPortfolioPdfRenderFailure(err);
+        const rawSummary = extractPortfolioPdfInternalErrorSummary(err);
+        console.error('[PortfolioPdfGenerationService] PDF render failed:', {
+          category: diagnosticCategory,
+          portfolioId,
+          versionId,
+          versionNumber: version.versionNumber,
+          format,
+          itemCount: renderModel.items.length,
+          includeFloorPlanPages: renderModel.includeFloorPlanPages,
+          brandLogoLoaded: renderModel.brandLogo !== null,
+          errorName: rawSummary.errorName,
+          errorCode: rawSummary.errorCode,
+          errorMessage: redactPrivateStorageSecrets(rawSummary.errorMessage),
+          errorStack: rawSummary.errorStack
+            ? redactPrivateStorageSecrets(rawSummary.errorStack)
+            : null,
+          cause: rawSummary.cause
+            ? {
+                errorName: rawSummary.cause.errorName,
+                errorCode: rawSummary.cause.errorCode,
+                errorMessage: redactPrivateStorageSecrets(rawSummary.cause.errorMessage),
+                errorStack: rawSummary.cause.errorStack
+                  ? redactPrivateStorageSecrets(rawSummary.cause.errorStack)
+                  : null,
+              }
+            : null,
+        });
         if (err instanceof PortfolioPdfOperationError) throw err;
-        console.error(
-          '[PortfolioPdfGenerationService] PDF render failed:',
-          err instanceof Error ? `${err.name}: ${err.message}\n${err.stack ?? ''}` : String(err)
-        );
         throw new PortfolioPdfOperationError(
           'PDF_RENDER_FAILED',
           'Failed to render portfolio PDF document from frozen snapshot.',

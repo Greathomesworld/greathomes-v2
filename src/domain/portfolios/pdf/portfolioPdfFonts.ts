@@ -6,6 +6,7 @@ import {
   PORTFOLIO_PDF_FONTS,
   PORTFOLIO_PDF_FONT_WEIGHTS,
 } from '@/src/domain/portfolios/pdf/portfolioPdfTheme';
+import { PortfolioPdfDiagnosticError } from '@/src/domain/portfolios/errors/portfolioPdfErrors';
 import type { ResolvedPdfImage } from '@/src/domain/portfolios/pdf/portfolioPdfTypes';
 
 export interface PortfolioPdfFontAssetSpec {
@@ -160,7 +161,8 @@ export function verifyPortfolioPdfFontAssets(): VerifiedFontAssetPath[] {
   }
 
   if (missing.length > 0) {
-    throw new Error(
+    throw new PortfolioPdfDiagnosticError(
+      'FONT_ASSETS_MISSING',
       `Missing required local portfolio PDF font assets:\n${missing.map((m) => ` - ${m}`).join('\n')}`
     );
   }
@@ -229,12 +231,18 @@ export function loadPortfolioPdfBrandLogo(): ResolvedPdfImage {
 
   const logoPath = resolvePortfolioPdfBrandLogoPath();
   if (!fs.existsSync(logoPath)) {
-    throw new Error(`Missing required Great Homes PDF brand logo asset at: ${logoPath}`);
+    throw new PortfolioPdfDiagnosticError(
+      'PDF_LOGO_ASSET_MISSING',
+      `Missing required Great Homes PDF brand logo asset at: ${logoPath}`
+    );
   }
 
   const buffer = fs.readFileSync(logoPath);
   if (buffer.byteLength < 8 || buffer.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
-    throw new Error(`Invalid PNG signature in Great Homes PDF brand logo asset: ${logoPath}`);
+    throw new PortfolioPdfDiagnosticError(
+      'PDF_LOGO_ASSET_MISSING',
+      `Invalid PNG signature in Great Homes PDF brand logo asset: ${logoPath}`
+    );
   }
 
   cachedBrandLogo = {

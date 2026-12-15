@@ -183,6 +183,11 @@ export function PortfolioGeneratePdfModal({
         setConflictActive(true);
       }
       setErrorMessage(mapPortfolioPdfErrorMessage(err));
+      try {
+        await onRefreshStatus();
+      } catch {
+        // Never mask the primary generation error if background status refresh fails
+      }
     } finally {
       submittingRef.current = false;
       setSubmitting(false);

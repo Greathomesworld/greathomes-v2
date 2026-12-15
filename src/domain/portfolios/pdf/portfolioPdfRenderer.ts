@@ -11,6 +11,10 @@ import {
 } from '@react-pdf/renderer';
 import type { DocumentProps } from '@react-pdf/renderer';
 import {
+  classifyPortfolioPdfRenderFailure,
+  PortfolioPdfDiagnosticError,
+} from '@/src/domain/portfolios/errors/portfolioPdfErrors';
+import {
   loadPortfolioPdfBrandLogo,
   registerPortfolioPdfFonts,
 } from '@/src/domain/portfolios/pdf/portfolioPdfFonts';
@@ -390,8 +394,40 @@ export class ReactPdfPortfolioRenderer implements PortfolioPdfRenderer {
     const format: PortfolioPdfLayoutFormat = options?.format ?? model.format ?? 'DESKTOP_A4';
     registerPortfolioPdfFonts();
     const startedAt = Date.now();
-    const documentElement = this.documentBuilder(model, format);
-    const rawBuffer = await renderToBuffer(documentElement);
+
+    let documentElement: ReturnType<ReactPdfDocumentBuilder>;
+    try {
+      documentElement = this.documentBuilder(model, format);
+    } catch (err) {
+      if (err instanceof PortfolioPdfDiagnosticError) throw err;
+      throw new PortfolioPdfDiagnosticError(
+        'PDF_LAYOUT_EXCEPTION',
+        err instanceof Error
+          ? `Failed to build portfolio PDF document layout: ${err.message}`
+          : 'Failed to build portfolio PDF document layout.',
+        { cause: err }
+      );
+    }
+
+    let rawBuffer: Buffer | Uint8Array;
+    try {
+      rawBuffer = await renderToBuffer(documentElement);
+    } catch (err) {
+      if (err instanceof PortfolioPdfDiagnosticError) throw err;
+      const detected = classifyPortfolioPdfRenderFailure(err);
+      const category =
+        detected === 'PDFKIT_STANDARD_FONT_MISSING' ||
+        detected === 'FONT_ASSETS_MISSING' ||
+        detected === 'PDF_LAYOUT_EXCEPTION'
+          ? detected
+          : 'PDF_RENDER_EXCEPTION';
+      throw new PortfolioPdfDiagnosticError(
+        category,
+        err instanceof Error ? err.message : 'Unexpected React-PDF renderToBuffer failure.',
+        { cause: err }
+      );
+    }
+
     const buffer = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer);
     const validation = validateAndRememberRenderedPdfBinary(buffer);
 

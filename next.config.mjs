@@ -232,6 +232,18 @@ export default function (phase) {
       'pdfkit',
       'yoga-layout',
     ],
+    outputFileTracingIncludes: {
+      '/api/admin/portfolios/[id]/versions/generate': [
+        './src/domain/portfolios/pdf/fonts/**/*',
+        './src/domain/portfolios/pdf/assets/**/*',
+        './node_modules/pdfkit/js/standard-fonts/**/*',
+      ],
+      '/api/admin/portfolios/[id]/versions/[versionId]/generate': [
+        './src/domain/portfolios/pdf/fonts/**/*',
+        './src/domain/portfolios/pdf/assets/**/*',
+        './node_modules/pdfkit/js/standard-fonts/**/*',
+      ],
+    },
     productionBrowserSourceMaps: false,
     eslint: {
       // Typechecking and ESLint run explicitly via `npm run lint` with a bounded 1024MB heap;
